@@ -1,0 +1,8 @@
+{
+  "name": "Zenith Focus",
+  "description": "A high-performance focus timer with distraction shielding and a futuristic aesthetic.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
