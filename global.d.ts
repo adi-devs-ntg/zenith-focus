@@ -13,6 +13,11 @@ declare global {
             extendSession: (appName: string) => Promise<void>;
             onSessionExtended: (callback: (appName: string) => void) => void;
             onWindowChanged: (callback: (win: any) => void) => (() => void);
+            toggleWidget: () => Promise<boolean>;
+            toggleObjectiveWidget: () => Promise<boolean>;
+            toggleHabitWidget: () => Promise<boolean>;
+            getZoomFactor: () => number;
+            setZoomFactor: (factor: number) => void;
         };
     }
 

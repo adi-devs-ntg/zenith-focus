@@ -1,4 +1,21 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+// Set default zoom factor to 76% on load
+try {
+    webFrame.setZoomFactor(0.76);
+} catch (e) {
+    console.error("Failed to set initial zoom factor:", e);
+}
+
+// Listen for set-zoom IPC messages from the main process
+ipcRenderer.on('set-zoom', (_, factor) => {
+    try {
+        webFrame.setZoomFactor(factor);
+        window.dispatchEvent(new Event('resize'));
+    } catch (e) {
+        console.error("Failed to update zoom factor via IPC:", e);
+    }
+});
 
 contextBridge.exposeInMainWorld('electronAPI', {
     getActiveWindow: () => ipcRenderer.invoke('get-active-window'),
@@ -18,4 +35,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     toggleWidget: () => ipcRenderer.invoke('toggle-widget'),
     toggleObjectiveWidget: () => ipcRenderer.invoke('toggle-objective-widget'),
     toggleHabitWidget: () => ipcRenderer.invoke('toggle-habit-widget'),
+    getZoomFactor: () => webFrame.getZoomFactor(),
+    setZoomFactor: (factor) => webFrame.setZoomFactor(factor),
 });

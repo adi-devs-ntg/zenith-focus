@@ -8,6 +8,30 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange }) => {
+  const [zoomFactor, setZoomFactor] = React.useState<number>(() => {
+    if (typeof window !== 'undefined' && window.electronAPI?.getZoomFactor) {
+      return window.electronAPI.getZoomFactor();
+    }
+    return 1.0;
+  });
+
+  React.useEffect(() => {
+    const updateZoom = () => {
+      if (window.electronAPI?.getZoomFactor) {
+        setZoomFactor(window.electronAPI.getZoomFactor());
+      }
+    };
+    updateZoom();
+    window.addEventListener('resize', updateZoom);
+    window.addEventListener('keydown', updateZoom);
+    window.addEventListener('keyup', updateZoom);
+    return () => {
+      window.removeEventListener('resize', updateZoom);
+      window.removeEventListener('keydown', updateZoom);
+      window.removeEventListener('keyup', updateZoom);
+    };
+  }, []);
+
   const navItems = [
     { id: 'home', icon: Clock },
     { id: 'habits', icon: CalendarDays },
@@ -42,6 +66,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange }) => {
           );
         })}
       </div>
+
+      {window.electronAPI?.getZoomFactor && (
+        <div className="mt-auto flex flex-col items-center gap-1 text-[9px] font-black text-gray-500 uppercase tracking-widest">
+          <span className="opacity-40 select-none">SCALE</span>
+          <span className="text-neon border border-neon/20 bg-neon/5 px-2 py-0.5 rounded font-mono shadow-[0_0_10px_rgba(163,230,53,0.05)] select-none">
+            {Math.round(zoomFactor * 100)}%
+          </span>
+        </div>
+      )}
     </div>
   );
 };

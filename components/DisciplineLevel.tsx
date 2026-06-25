@@ -60,7 +60,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
   };
 
   return (
-    <div className="flex flex-col gap-8 w-full">
+    <div className="flex flex-col gap-4 w-full">
       <div className="flex items-center gap-2 text-sm font-bold tracking-[0.2em] text-gray-400 uppercase pl-1">
         <ShieldCheck size={12} />
         <span>Discipline Tier</span>
@@ -80,7 +80,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
         </div>
       </div>
 
-      <div className="space-y-6">
+      <div className="space-y-4">
         <div>
           <div className="flex justify-between text-xs font-bold uppercase tracking-widest text-gray-400 mb-2">
             <span>{progressLabel}</span>
@@ -94,7 +94,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-8 border-t border-white/10 pt-6">
+        <div className="grid grid-cols-2 gap-4">
           <div className="flex flex-col">
             <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-1">
               Rank Level
@@ -104,7 +104,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
             </span>
           </div>
           <div className="flex flex-col items-end">
-            <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-1">Total Lifetime Focus</span>
+            <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-1">Total Focus</span>
             <span className="text-xl text-white font-mono font-bold tracking-tight">
               {formatGoalTime(totalSeconds)}
             </span>
@@ -112,7 +112,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
         </div>
       </div>
 
-
+      <div className="border-t border-white/10 pt-2" />
     </div>
   );
 };

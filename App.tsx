@@ -135,6 +135,10 @@ const App: React.FC = () => {
   const [currentTurn, setCurrentTurn] = useState({ user: '', jarvis: '' });
   const [jarvisTextInput, setJarvisTextInput] = useState('');
 
+  const [textSize, setTextSize] = useState<'normal' | 'large' | 'xl'>(() => {
+    return (localStorage.getItem('zenith_text_size') as 'normal' | 'large' | 'xl') || 'normal';
+  });
+
   const [isVisionEnabled, setIsVisionEnabled] = useState(true);
   const [isUserPresent, setIsUserPresent] = useState(true);
   const [customDuration, setCustomDuration] = useState(DEFAULT_TIMER_TIME);
@@ -413,6 +417,24 @@ const App: React.FC = () => {
   useEffect(() => {
     terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [convHistory, currentTurn]);
+
+  useEffect(() => {
+    if (window.electronAPI?.setZoomFactor) {
+      window.electronAPI.setZoomFactor(0.76);
+    }
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (textSize === 'normal') {
+      root.style.fontSize = '16px';
+    } else if (textSize === 'large') {
+      root.style.fontSize = '18px';
+    } else if (textSize === 'xl') {
+      root.style.fontSize = '20px';
+    }
+    localStorage.setItem('zenith_text_size', textSize);
+  }, [textSize]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -1224,7 +1246,7 @@ const App: React.FC = () => {
   };
 
   const handleSkipBreak = () => {
-    setIsActive(true);
+    setIsActive(false);
     setPomodoroState(PomodoroState.WORK);
 
     if (savedSessionRef.current) {
@@ -1235,7 +1257,7 @@ const App: React.FC = () => {
         setMode(savedSessionRef.current.mode);
       }
       savedSessionRef.current = null;
-      speakAsJarvis("Break skipped. Resuming previous sequence.");
+      speakAsJarvis("Break skipped. Previous sequence ready.");
     } else {
       // Default Pomodoro Resume
       const task = userStats.tasks.find(t => t.id === activeTaskId);
@@ -1244,7 +1266,7 @@ const App: React.FC = () => {
 
       setTimeLeft(nextChunk);
       setSessionStartTimeLeft(nextChunk);
-      speakAsJarvis("Break skipped. Focus protocols re-engaged.");
+      speakAsJarvis("Break skipped. Focus protocols ready.");
     }
   };
 
@@ -1479,6 +1501,25 @@ const App: React.FC = () => {
     speakAsJarvis(`Continuing focus for ${minutes} minutes.`);
   };
 
+  const handleEndSession = () => {
+    setIsActive(false);
+    setPomodoroState(PomodoroState.WORK);
+    if (mode === TimerMode.POMODORO) {
+      setTimeLeft(DEFAULT_WORK_TIME);
+      setSessionStartTimeLeft(DEFAULT_WORK_TIME);
+    } else if (mode === TimerMode.TIMER) {
+      setTimeLeft(customDuration);
+      setSessionStartTimeLeft(customDuration);
+    } else {
+      setTimeLeft(0);
+      setSessionStartTimeLeft(0);
+    }
+    setSessionSecondsElapsed(0);
+    setPresenceSeconds(0);
+    setShowVerdictCard(null);
+    speakAsJarvis("Session ended. Focus protocols offline.");
+  };
+
   // Note: Window monitoring is now handled by the useGuardian and useBackgroundMonitor hooks.
   // The redundant WatchDog event listener has been consolidated to prevent race conditions.
 
@@ -1598,7 +1639,7 @@ const App: React.FC = () => {
           <SafeViewer />
         </div>
 
-        <div className="grid grid-cols-12 gap-6 max-w-[1800px] mx-auto w-full h-full relative" style={{ display: activeTab === 'home' ? 'grid' : 'none' }}>
+        <div className="flex-grow grid grid-cols-12 gap-6 max-w-[1800px] mx-auto w-full h-full relative" style={{ display: activeTab === 'home' ? 'grid' : 'none' }}>
           {/* Vertical Separators - Visible on Large Screens */}
           {!isMinimalView && (
             <>
@@ -1776,7 +1817,7 @@ const App: React.FC = () => {
           <motion.div
             layout
             transition={{ duration: 0.5, ease: "easeInOut" }}
-            className="col-span-12 lg:col-span-3 flex flex-col gap-6 h-full pb-2 overflow-hidden"
+            className="col-span-12 lg:col-span-3 flex flex-col gap-4 h-full pb-2 overflow-hidden"
             style={{ display: isMinimalView ? 'none' : undefined }}
           >
             <div className="flex flex-col gap-2">
@@ -1793,26 +1834,28 @@ const App: React.FC = () => {
               />
             </div>
 
-            <div className="border border-white/5 bg-surface/50 p-6 flex-1 flex flex-col relative overflow-hidden group">
+            {/* Vision Guard Header and button outside the border */}
+            <div className="flex items-center justify-between pl-1">
+              <span className="text-sm tracking-[0.2em] text-gray-400 font-bold uppercase block">Vision Guard</span>
+              <div className="flex items-center gap-3">
+                <span className={`text-[10px] font-bold tracking-widest ${isVisionEnabled ? 'text-neon shadow-glow-sm' : 'text-gray-600'}`}>
+                  {isVisionEnabled ? 'XP x1.5' : 'XP x1.0'}
+                </span>
+                <button
+                  onClick={() => setIsVisionEnabled(!isVisionEnabled)}
+                  className={`w-12 h-6 rounded-full border transition-all relative ${isVisionEnabled ? 'bg-neon/20 border-neon' : 'bg-transparent border-gray-700'}`}
+                >
+                  <div className={`absolute top-0.5 w-5 h-5 rounded-full transition-all ${isVisionEnabled ? 'bg-neon left-[26px] shadow-[0_0_10px_#ccff00]' : 'bg-gray-700 left-0.5'}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Vision Guard Camera Boxed Container (Rectangle, no flex-1) */}
+            <div className="border border-white/5 bg-surface/50 p-6 flex flex-col relative overflow-hidden group">
               <div className="absolute top-0 right-0 p-2 opacity-0 group-hover:opacity-100 transition-opacity">
                 <Eye size={14} className="text-neon animate-pulse" />
               </div>
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-sm tracking-[0.2em] text-gray-400 font-bold uppercase block">Retinal Surveillance</span>
-                <div className="flex items-center gap-3">
-                  <span className={`text-[10px] font-bold tracking-widest ${isVisionEnabled ? 'text-neon shadow-glow-sm' : 'text-gray-600'}`}>
-                    {isVisionEnabled ? 'XP x1.5' : 'XP x1.0'}
-                  </span>
-                  <button
-                    onClick={() => setIsVisionEnabled(!isVisionEnabled)}
-                    className={`w-12 h-6 rounded-full border transition-all relative ${isVisionEnabled ? 'bg-neon/20 border-neon' : 'bg-transparent border-gray-700'}`}
-                  >
-                    <div className={`absolute top-0.5 w-5 h-5 rounded-full transition-all ${isVisionEnabled ? 'bg-neon left-[26px] shadow-[0_0_10px_#ccff00]' : 'bg-gray-700 left-0.5'}`} />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 border border-white/10 relative overflow-hidden bg-black/50">
+              <div className="w-full aspect-[2/1] border border-white/10 relative overflow-hidden bg-black/50">
                 <VisionGuard isActive={isActive} onPresenceChange={setIsUserPresent} isEnabled={isVisionEnabled} />
               </div>
             </div>
@@ -1891,6 +1934,8 @@ const App: React.FC = () => {
             onUpdateStats={(newStats) => { setUserStats(newStats); saveStats(newStats); }}
             blockedApps={blockedApps}
             onUpdateBlockedApps={updateBlockedApps}
+            textSize={textSize}
+            onTextSizeChange={setTextSize}
           />
         </div>
 
@@ -1977,10 +2022,10 @@ const App: React.FC = () => {
                   </button>
                   <div className="grid grid-cols-2 gap-3">
                     <button
-                      onClick={() => handleExtendFocus(5)}
+                      onClick={handleEndSession}
                       className="w-full border border-white/20 py-4 text-[11px] font-black tracking-[0.2em] uppercase hover:bg-white hover:text-black transition-all"
                     >
-                      Extend +5m
+                      End Session
                     </button>
                     <button
                       onClick={() => handleExtendFocus(mode === TimerMode.POMODORO ? 25 : Math.max(5, Math.floor(sessionStartTimeLeft / 60)))}

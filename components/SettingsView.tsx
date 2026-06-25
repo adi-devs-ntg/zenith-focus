@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { UserStats, BlockedApp } from '../types';
-import { Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, Plus, X, Lock, Layout, Target, Zap } from 'lucide-react';
+import { Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, Plus, X, Lock, Layout, Target, Zap, Maximize2, Type } from 'lucide-react';
 import { calculateNextGoal } from '../utils/growth';
 import { saveStats } from '../utils/storage';
 import { BLOCKED_APPS } from '../constants'; // Import default structure generator/cleaner?
@@ -18,6 +18,8 @@ interface SettingsViewProps {
     onUpdateStats: (newStats: UserStats) => void;
     blockedApps: BlockedApp[];
     onUpdateBlockedApps: (apps: BlockedApp[]) => void;
+    textSize: 'normal' | 'large' | 'xl';
+    onTextSizeChange: (size: 'normal' | 'large' | 'xl') => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ 
@@ -32,13 +34,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     stats, 
     onUpdateStats, 
     blockedApps, 
-    onUpdateBlockedApps 
+    onUpdateBlockedApps,
+    textSize,
+    onTextSizeChange
 }) => {
     const [baseline, setBaseline] = useState(stats.baselineDailyGoal / 60);
     const [target, setTarget] = useState(stats.dreamGoalSeconds / 60);
     const [rate, setRate] = useState<0.01 | 0.015 | 0.02>(stats.growthRate || 0.01);
     const [hasChanges, setHasChanges] = useState(false);
     const [newProcess, setNewProcess] = useState('');
+    const [zoomFactor, setZoomFactor] = useState<number>(() => {
+        if (typeof window !== 'undefined' && window.electronAPI?.getZoomFactor) {
+            return window.electronAPI.getZoomFactor();
+        }
+        return 1.0;
+    });
+
+    React.useEffect(() => {
+        const updateZoom = () => {
+            if (window.electronAPI?.getZoomFactor) {
+                setZoomFactor(window.electronAPI.getZoomFactor());
+            }
+        };
+        updateZoom();
+        window.addEventListener('resize', updateZoom);
+        window.addEventListener('keydown', updateZoom);
+        window.addEventListener('keyup', updateZoom);
+        return () => {
+            window.removeEventListener('resize', updateZoom);
+            window.removeEventListener('keydown', updateZoom);
+            window.removeEventListener('keyup', updateZoom);
+        };
+    }, []);
+
+
 
     const handleAddProcess = () => {
         if (!newProcess.trim()) return;
@@ -156,6 +185,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <AlertTriangle size={14} />
                                 <span className="text-[10px] font-black tracking-[0.2em] uppercase text-center">Purge Cache</span>
                             </button>
+                        </div>
+                    </div>
+
+
+                    {/* Display & Accessibility Settings */}
+                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8">
+                        <h3 className="text-sm font-bold text-white uppercase tracking-widest mb-2 flex items-center gap-2">
+                            <Maximize2 size={14} className="text-neon" /> Display & Accessibility
+                        </h3>
+                        <p className="text-xs text-gray-500 mb-6">
+                            Customize your workspace layout scale and typography parameters.
+                        </p>
+
+                        <div className="space-y-4">
+                            {/* Interface Scale (Electron Only) */}
+                            {window.electronAPI?.getZoomFactor && (
+                                <div className="flex items-center justify-between p-4 bg-black/40 border border-[#1a1a1a] hover:border-white/5 transition-all">
+                                    <div className="flex items-center gap-4">
+                                        <div className="p-3 rounded-lg border bg-white/5 border-white/5 text-gray-400">
+                                            <Maximize2 size={18} />
+                                        </div>
+                                        <div>
+                                            <h4 className="text-[11px] font-black text-white uppercase tracking-wider">Interface Scale</h4>
+                                            <p className="text-[9px] text-gray-500 uppercase tracking-widest font-mono">Current: {Math.round(zoomFactor * 100)}%</p>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            onClick={() => {
+                                                window.electronAPI.setZoomFactor(0.69);
+                                                setZoomFactor(0.69);
+                                            }}
+                                            className={`px-4 py-2 border transition-all text-[10px] font-black uppercase tracking-[0.2em] rounded-sm ${Math.round(zoomFactor * 100) === 69 ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                        >
+                                            69%
+                                        </button>
+                                        <button
+                                            onClick={() => {
+                                                window.electronAPI.setZoomFactor(0.76);
+                                                setZoomFactor(0.76);
+                                            }}
+                                            className={`px-4 py-2 border transition-all text-[10px] font-black uppercase tracking-[0.2em] rounded-sm ${Math.round(zoomFactor * 100) === 76 ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                        >
+                                            76%
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Text Size Control */}
+                            <div className="flex items-center justify-between p-4 bg-black/40 border border-[#1a1a1a] hover:border-white/5 transition-all">
+                                <div className="flex items-center gap-4">
+                                    <div className="p-3 rounded-lg border bg-white/5 border-white/5 text-gray-400">
+                                        <Type size={18} />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-[11px] font-black text-white uppercase tracking-wider">Typography Scale</h4>
+                                        <p className="text-[9px] text-gray-500 uppercase tracking-widest font-mono">Current: {textSize === 'normal' ? 'Normal' : textSize === 'large' ? 'Large' : 'Extra Large'}</p>
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        onClick={() => onTextSizeChange('normal')}
+                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'normal' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                    >
+                                        Normal
+                                    </button>
+                                    <button
+                                        onClick={() => onTextSizeChange('large')}
+                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'large' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                    >
+                                        Large
+                                    </button>
+                                    <button
+                                        onClick={() => onTextSizeChange('xl')}
+                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'xl' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                    >
+                                        XL
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
 

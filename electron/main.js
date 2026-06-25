@@ -219,10 +219,43 @@ if (!gotTheLock) {
                 { role: 'forceReload' },
                 { role: 'toggleDevTools' },
                 { type: 'separator' },
-                { label: 'Actual Size', role: 'resetZoom', accelerator: 'CommandOrControl+0' },
-                { label: 'Zoom In', role: 'zoomIn', accelerator: 'CommandOrControl+=' },
-                { label: 'Zoom In (Hidden)', role: 'zoomIn', accelerator: 'CommandOrControl+Shift+=', visible: false },
-                { label: 'Zoom Out', role: 'zoomOut', accelerator: 'CommandOrControl+-' },
+                { 
+                    label: 'Actual Size', 
+                    accelerator: 'CommandOrControl+0',
+                    click: (menuItem, browserWindow) => {
+                        if (browserWindow && !browserWindow.isDestroyed()) {
+                            browserWindow.webContents.send('set-zoom', 0.76);
+                        }
+                    }
+                },
+                { 
+                    label: 'Zoom In', 
+                    accelerator: 'CommandOrControl+=',
+                    click: (menuItem, browserWindow) => {
+                        if (browserWindow && !browserWindow.isDestroyed()) {
+                            browserWindow.webContents.send('set-zoom', 0.76);
+                        }
+                    }
+                },
+                { 
+                    label: 'Zoom In (Hidden)', 
+                    accelerator: 'CommandOrControl+Shift+=',
+                    visible: false,
+                    click: (menuItem, browserWindow) => {
+                        if (browserWindow && !browserWindow.isDestroyed()) {
+                            browserWindow.webContents.send('set-zoom', 0.76);
+                        }
+                    }
+                },
+                { 
+                    label: 'Zoom Out', 
+                    accelerator: 'CommandOrControl+-',
+                    click: (menuItem, browserWindow) => {
+                        if (browserWindow && !browserWindow.isDestroyed()) {
+                            browserWindow.webContents.send('set-zoom', 0.69);
+                        }
+                    }
+                },
                 { type: 'separator' },
                 { role: 'togglefullscreen' }
             ]
