@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import { Task } from '../types';
-import { Plus, Check, Trash2, Repeat, Flag, Target } from 'lucide-react';
+import { Plus, Check, Trash2, Repeat, Flag, Target, X } from 'lucide-react';
 
 interface TaskViewProps {
   tasks: Task[];
@@ -25,7 +25,8 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
       title: newTaskTitle,
       isRepeating,
       priority,
-      color: '#a3e635' // default neon
+      color: '#a3e635', // default neon
+      category: 'objective'
     });
     setNewTaskTitle('');
     setIsAdding(false);
@@ -40,8 +41,8 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
     }
   };
 
-  const activeTasks = tasks.filter(t => !t.completed);
-  const finishedTasks = tasks.filter(t => t.completed);
+  const activeTasks = tasks.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
+  const finishedTasks = tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
 
   return (
     <div className="w-full h-full overflow-y-auto pb-24 px-4 pt-2 animate-[fadeIn_0.3s_ease-out] font-mono">
@@ -138,7 +139,7 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
                 </div>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-3">
                 <div className="flex flex-col items-end">
                   <span className="text-[8px] font-mono text-gray-500">{(task.totalTimeSpent / 60).toFixed(0)}m_SYNCED</span>
                 </div>
@@ -149,6 +150,14 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
                   className={`p-2 rounded-sm border transition-all ${activeTaskId === task.id ? 'bg-neon border-neon text-black' : 'border-white/10 text-gray-600 hover:text-white hover:border-white/30'}`}
                 >
                   <Target size={14} />
+                </button>
+
+                <button
+                  onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
+                  title="DELETE OBJECTIVE"
+                  className="p-2 rounded-sm border border-white/10 text-gray-500 hover:text-red-400 hover:border-red-500/30 hover:bg-red-500/10 transition-all cursor-pointer"
+                >
+                  <X size={14} />
                 </button>
               </div>
             </div>
@@ -191,10 +200,10 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
               </span>
               <button
                 onClick={() => onDeleteTask(task.id)}
-                className="p-1.5 text-gray-700 hover:text-red-500 transition-colors"
+                className="p-1.5 text-gray-600 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
                 title="PURGE IMMEDIATELY"
               >
-                <Trash2 size={12} />
+                <X size={13} />
               </button>
             </div>
           </div>

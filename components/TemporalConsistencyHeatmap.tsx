@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { UserStats } from '../types';
 
 interface TemporalConsistencyHeatmapProps {
@@ -6,6 +6,32 @@ interface TemporalConsistencyHeatmapProps {
 }
 
 export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProps> = ({ stats }) => {
+    const [zoomFactor, setZoomFactor] = useState<number>(() => {
+        if (typeof window !== 'undefined' && (window as any).electronAPI?.getZoomFactor) {
+            return (window as any).electronAPI.getZoomFactor();
+        }
+        return 1;
+    });
+
+    useEffect(() => {
+        const updateZoom = () => {
+            if ((window as any).electronAPI?.getZoomFactor) {
+                setZoomFactor((window as any).electronAPI.getZoomFactor());
+            }
+        };
+        updateZoom();
+        window.addEventListener('resize', updateZoom);
+        window.addEventListener('keydown', updateZoom);
+        window.addEventListener('keyup', updateZoom);
+        return () => {
+            window.removeEventListener('resize', updateZoom);
+            window.removeEventListener('keydown', updateZoom);
+            window.removeEventListener('keyup', updateZoom);
+        };
+    }, []);
+
+    const is69Zoom = Math.round(zoomFactor * 100) === 69;
+
     // Helper to get dates for the current calendar month
     const getCurrentMonthDays = () => {
         const result = [];
@@ -60,16 +86,16 @@ export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProp
     };
 
     return (
-        <div className="w-full shrink-0 animate-fadeIn">
+        <div className="w-full shrink-0 animate-fadeIn px-2">
             <div className="flex justify-between items-start mb-4">
                 <span className="text-sm font-black italic tracking-[0.2em] text-gray-400 uppercase leading-none">CONSISTENCY</span>
             </div>
 
-            <div className="grid grid-cols-7 gap-x-5 gap-y-8 justify-between">
+            <div className={`grid grid-cols-7 justify-between ${is69Zoom ? 'gap-x-5 gap-y-7' : 'gap-x-4 gap-y-6'}`}>
                 {heatmapData.map((data, i) => (
                     <div
                         key={i}
-                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all duration-700 relative ${data.level === 0
+                        className={`${is69Zoom ? 'w-9 h-9' : 'w-7 h-7'} rounded-full flex items-center justify-center transition-all duration-700 relative ${data.level === 0
                             ? 'bg-[#111] shadow-[inset_0_0_5px_rgba(0,0,0,0.8)]'
                             : data.level === 3 ? 'border-2 border-[#3b82f6] bg-[#1a1a1a] shadow-[0_0_10px_rgba(59,130,246,0.3)]' : 'bg-[#1a1a1a] shadow-[0_0_15px_rgba(163,230,53,0.15)]' // Base lit state
                             } ${data.isToday ? 'ring-1 ring-neon/60 ring-offset-4 ring-offset-[#050505] scale-110' : ''}`}
@@ -80,7 +106,7 @@ export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProp
                         )}
 
                         {/* Core emitter */}
-                        <div className={`w-2.5 h-2.5 rounded-full transition-all duration-500 ${data.level === 0 ? 'bg-[#222]' :
+                        <div className={`${is69Zoom ? 'w-3 h-3' : 'w-2.5 h-2.5'} rounded-full transition-all duration-500 ${data.level === 0 ? 'bg-[#222]' :
                             data.level === 1 ? 'bg-white/40 shadow-[0_0_5px_white]' :
                                 data.level === 2 ? 'bg-white/70 shadow-[0_0_10px_white]' :
                                     'bg-gray-300'
@@ -89,7 +115,7 @@ export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProp
                 ))}
             </div>
 
-            <div className="flex justify-between mt-4 text-xs font-bold text-gray-400 uppercase tracking-widest font-mono items-center">
+            <div className="flex justify-between mt-6 text-xs font-bold text-gray-400 uppercase tracking-widest font-mono items-center">
                 <span>LESS FOCUSED</span>
                 <div className="flex gap-2 items-center">
                     <div className="w-3 h-3 bg-[#222] rounded-full"></div>

@@ -1,0 +1,6 @@
+{
+  "name": "Omen Blueprint",
+  "description": "An interactive, highly-detailed vector-based technical schematic blueprint, replicating the complex geometry and aesthetics of the Omen systems development file with mock placeholder lines in place of texts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

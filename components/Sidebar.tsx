@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { Clock, Trophy, Settings, CheckSquare, CalendarDays, BookOpen, Layout, Youtube, PenLine } from 'lucide-react';
+import { Clock, Trophy, Settings, CheckSquare, CalendarDays, BookOpen, Layout, Youtube, PenLine, Bot } from 'lucide-react';
 
 interface SidebarProps {
   activeTab: string;
@@ -34,11 +34,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange }) => {
 
   const navItems = [
     { id: 'home', icon: Clock },
-    { id: 'habits', icon: CalendarDays },
+    { id: 'zeincy', icon: Bot }, // Zeincy AI Discipline Master
+    { id: 'scheduler', icon: CalendarDays }, // Precision AI Scheduler
+    { id: 'habits', icon: CheckSquare },
     { id: 'journal', icon: PenLine },
     { id: 'grid', icon: Layout },
-    { id: 'study', icon: BookOpen },
-    { id: 'safe-viewer', icon: Youtube }, // New Safe Viewer
+    { id: 'safe-viewer', icon: Youtube },
     { id: 'settings', icon: Settings },
   ];
 

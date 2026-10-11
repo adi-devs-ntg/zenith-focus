@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Task } from '../types';
-import { Target, Plus, Check, Play, SlidersHorizontal, X, GripVertical, Trash2, Minus, Maximize2, Zap } from 'lucide-react';
+import { Target, Plus, Check, Play, SlidersHorizontal, X, GripVertical, Trash2, Minus, Maximize2, Zap, Clock, Bell, Calendar } from 'lucide-react';
 import { motion, Reorder } from 'framer-motion';
 
 interface DashboardObjectivesProps {
@@ -33,26 +33,57 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
   const [showCustomDuration, setShowCustomDuration] = useState(false);
   const [customInputOpen, setCustomInputOpen] = useState<Record<string, boolean>>({});
 
+  // Schedule Setter state
+  const [isScheduled, setIsScheduled] = useState(false);
+  const [scheduledTime, setScheduledTime] = useState(() => {
+    const d = new Date(Date.now() + 15 * 60 * 1000);
+    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+  });
+  const [scheduledDate, setScheduledDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = (now.getMonth() + 1).toString().padStart(2, '0');
+    const d = now.getDate().toString().padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  });
+
   // Filter active tasks but DO NOT sort them automatically. Order is now manual.
-  const activeTasks = tasks.filter(t => !t.completed && t.category === 'objective');
+  const activeTasks = tasks.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
   // Filter for session if needed, though usually we want to see all in console
   const displayTasks = isSessionActive ? activeTasks.filter(t => t.id === activeTaskId) : activeTasks;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTaskTitle.trim()) return;
+
+    let formattedTime = '';
+    if (isScheduled && scheduledTime) {
+      const [hStr, mStr] = scheduledTime.split(':');
+      let h = parseInt(hStr, 10);
+      const m = parseInt(mStr, 10);
+      const meridiem = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 || 12;
+      formattedTime = `${h12.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')} ${meridiem}`;
+    }
+
     onAddTask({
       title: newTaskTitle,
       isRepeating: newIsRepeating,
       priority: newPriority,
       color: '#a3e635',
       defaultDuration: newDuration,
-      category: 'objective'
-    });
+      category: 'objective',
+      scheduledTime: isScheduled ? scheduledTime : undefined,
+      scheduledDate: isScheduled ? scheduledDate : undefined,
+      scheduledAlertEnabled: isScheduled,
+      ...(isScheduled ? { scheduledTimeFormatted: formattedTime } : {})
+    } as any);
+
     setNewTaskTitle('');
     setNewPriority('medium');
     setNewIsRepeating(false);
     setNewDuration(45);
+    setIsScheduled(false);
     setIsAdding(false);
   };
 
@@ -233,6 +264,65 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                   DAILY
                 </button>
               </div>
+
+              {/* AI SCHEDULE SETTER & REMINDER */}
+              <div className="border border-white/10 rounded-xl p-3 bg-white/[0.02] flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Clock size={12} className="text-zinc-400" />
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-300">SCHEDULE TIME & AI REMINDER</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsScheduled(!isScheduled)}
+                    className={`px-2.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border transition-all ${
+                      isScheduled 
+                        ? 'bg-white text-black font-bold border-white' 
+                        : 'bg-transparent text-zinc-500 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {isScheduled ? 'ARMED' : 'OFF'}
+                  </button>
+                </div>
+
+                {isScheduled && (
+                  <div className={`grid ${newIsRepeating ? 'grid-cols-1' : 'grid-cols-2'} gap-2.5 pt-1 animate-fadeIn`}>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[9px] font-mono text-zinc-400 uppercase flex items-center justify-between">
+                        <span>Target Time</span>
+                        {newIsRepeating && <span className="text-blue-400 text-[8px] font-bold">REPEATS DAILY</span>}
+                      </span>
+                      <input
+                        type="time"
+                        value={scheduledTime}
+                        onChange={(e) => setScheduledTime(e.target.value)}
+                        className="bg-black/50 border border-white/15 focus:border-white/40 text-white rounded-lg px-2.5 py-1.5 text-xs outline-none font-mono"
+                        required={isScheduled}
+                      />
+                    </div>
+                    {!newIsRepeating && (
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[9px] font-mono text-zinc-400 uppercase">Target Date</span>
+                        <input
+                          type="date"
+                          value={scheduledDate}
+                          onChange={(e) => setScheduledDate(e.target.value)}
+                          className="bg-black/50 border border-white/15 focus:border-white/40 text-white rounded-lg px-2.5 py-1.5 text-xs outline-none font-mono text-zinc-100"
+                          required={isScheduled && !newIsRepeating}
+                        />
+                      </div>
+                    )}
+                    <div className={`${newIsRepeating ? 'col-span-1' : 'col-span-2'} flex items-center gap-1.5 text-[10px] text-zinc-400 font-mono pt-0.5`}>
+                      <Bell size={11} className="text-zinc-400 shrink-0" />
+                      <span>
+                        {newIsRepeating 
+                          ? 'AI will alert you at this exact time every day.' 
+                          : 'AI voice & visual alert will strike at exact second.'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="flex justify-end gap-4">
               <button
@@ -257,7 +347,7 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
             </span>
             <div className="h-[1px] flex-1 bg-white/10 ml-4"></div>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto pr-2 no-scrollbar scroll-smooth space-y-6 pb-4">
+          <div className="max-h-[520px] overflow-y-auto pr-2 no-scrollbar scroll-smooth space-y-6 pb-4">
             {/* Reorder Group needs to control the list */}
             {isSessionActive ? (
               // When session is active, NO dragging allowed, just show the active one
@@ -294,18 +384,27 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center no-drag shrink-0">
-                             <button
-                               onClick={() => onStartFocus(task.id, mins)}
-                               className={`
-                                  h-12 px-7 bg-white text-black rounded-lg
-                                  flex items-center justify-center transition-all font-bold tracking-[0.15em] text-[11px] uppercase
-                                  ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-200 hover:scale-[1.01] active:scale-95 shadow-[0_4px_15px_rgba(255,255,255,0.1)]'}
-                               `}
-                             >
-                                <Play size={14} fill="currentColor" className="mr-2.5" />
-                                {isActive && isTaskActive ? 'RETURN' : 'FOCUS'}
-                             </button>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <div className="no-drag">
+                               <button
+                                 onClick={() => onStartFocus(task.id, mins)}
+                                 className={`
+                                    h-12 px-7 bg-neon/10 border border-neon text-neon rounded-lg
+                                    flex items-center justify-center transition-all font-bold tracking-[0.15em] text-[11px] uppercase
+                                    ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-neon hover:text-black hover:scale-[1.01] active:scale-95 shadow-[0_0_15px_rgba(45,212,191,0.2)] hover:shadow-[0_0_20px_rgba(45,212,191,0.6)]'}
+                                 `}
+                               >
+                                  <Play size={14} fill="currentColor" className="mr-2.5" />
+                                  {isActive && isTaskActive ? 'RETURN' : 'FOCUS'}
+                               </button>
+                            </div>
+                            <button
+                              onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
+                              className="p-2.5 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+                              title="Delete Objective"
+                            >
+                              <X size={18} />
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -332,7 +431,7 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                       className="relative"
                     >
                       <div
-                        className={`relative border px-6 py-8 transition-all duration-300 select-none bg-black/40 rounded-2xl ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
+                        className={`relative border px-6 py-8 transition-all duration-300 select-none bg-black/40 rounded-2xl group ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
                       >
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex items-center gap-6 flex-1">
@@ -353,6 +452,12 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                                 <span className="text-[11px] font-bold tracking-[0.15em] text-gray-400 uppercase whitespace-nowrap">
                                   TARGET: {task.defaultDuration || 45}M
                                 </span>
+                                {task.scheduledTime && (
+                                  <span className="text-[10px] font-mono tracking-wider text-emerald-400 uppercase whitespace-nowrap flex items-center gap-1 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
+                                    <Clock size={10} />
+                                    <span>AI ALERT: {task.scheduledTime}</span>
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -362,9 +467,9 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                                <button
                                  onClick={() => onStartFocus(task.id, mins)}
                                  className={`
-                                    h-12 px-7 bg-white text-black rounded-lg
+                                    h-12 px-7 bg-neon/10 border border-neon text-neon rounded-lg
                                     flex items-center justify-center transition-all font-bold tracking-[0.15em] text-[11px] uppercase
-                                    ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-gray-200 hover:scale-[1.01] active:scale-95 shadow-[0_4px_15px_rgba(255,255,255,0.1)]'}
+                                    ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-neon hover:text-black hover:scale-[1.01] active:scale-95 shadow-[0_0_15px_rgba(45,212,191,0.2)] hover:shadow-[0_0_20px_rgba(45,212,191,0.6)]'}
                                  `}
                                >
                                   <Play size={14} fill="currentColor" className="mr-2.5" />
@@ -372,15 +477,13 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                                </button>
                             </div>
 
-                            {!isSessionActive && (
-                              <button
-                                onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
-                                className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-500 hover:text-red-500 p-2"
-                                title="Delete Objective"
-                              >
-                                <Trash2 size={20} />
-                              </button>
-                            )}
+                            <button
+                              onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
+                              className="p-2.5 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+                              title="Delete Objective"
+                            >
+                              <X size={18} />
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -397,16 +500,16 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
             )}
 
             {/* FINISHED STREAMS SECTION MOVED INSIDE SCROLL AREA */}
-            {tasks.filter(t => t.completed).length > 0 && (
+            {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').length > 0 && (
               <div className="shrink-0 pt-4">
                 <div className="flex items-center justify-between mb-4 shrink-0">
                   <span className="text-[10px] font-black tracking-widest text-gray-600 uppercase">
-                    {tasks.filter(t => t.completed).length} Finished Streams
+                    {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').length} Finished Streams
                   </span>
                   <div className="h-[1px] flex-1 bg-white/5 ml-4"></div>
                 </div>
                 <div className="space-y-4 opacity-60 hover:opacity-100 transition-opacity duration-300">
-                  {tasks.filter(t => t.completed).map(task => (
+                  {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').map(task => (
                     <div
                       key={task.id}
                       className="relative border border-white/5 bg-white/[0.01] p-6 flex justify-between items-center group rounded-2xl"
@@ -424,12 +527,19 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-4">
+                      <div className="flex items-center gap-2">
                         <button
-                          onClick={() => onToggleTask(task.id)} // Re-open or delete?
-                          className="opacity-0 group-hover:opacity-100 transition-opacity text-xs font-bold text-gray-600 hover:text-white uppercase tracking-widest"
+                          onClick={() => onToggleTask(task.id)}
+                          className="text-xs font-bold text-gray-500 hover:text-white uppercase tracking-widest px-2 py-1 transition-colors"
                         >
                           REVIVE
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
+                          className="p-1.5 text-gray-600 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+                          title="Delete Archived Objective"
+                        >
+                          <X size={16} />
                         </button>
                       </div>
                     </div>

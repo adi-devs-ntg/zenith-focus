@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { getStats, getTodayDateString } from '../utils/storage';
 import { UserStats } from '../types';
-import { Target, Play } from 'lucide-react';
+import { Target, Play, X, Zap } from 'lucide-react';
 
 export const WidgetView: React.FC = () => {
     const [stats, setStats] = useState<UserStats | null>(null);
@@ -14,8 +14,7 @@ export const WidgetView: React.FC = () => {
 
     useEffect(() => {
         loadStats();
-        // Refresh every 5 seconds to keep sync
-        const interval = setInterval(loadStats, 5000);
+        const interval = setInterval(loadStats, 3000);
         return () => clearInterval(interval);
     }, []);
 
@@ -24,83 +23,81 @@ export const WidgetView: React.FC = () => {
     const todayStr = getTodayDateString();
     const todaySessions = stats.sessions.filter(s => s.date === todayStr && s.verdict !== 'INVALID');
     const completedSeconds = todaySessions.reduce((acc, s) => acc + s.duration, 0);
-    const targetSeconds = stats.dailyGoalSeconds;
+    const targetSeconds = stats.dailyGoalSeconds || 3600;
     const remainingSeconds = Math.max(0, targetSeconds - completedSeconds);
+    const progressPercent = Math.min(100, Math.round((completedSeconds / targetSeconds) * 100));
 
     const formatTime = (totalSeconds: number) => {
         const hours = Math.floor(totalSeconds / 3600);
         const minutes = Math.floor((totalSeconds % 3600) / 60);
-        return `${hours}H ${minutes}M`;
+        if (hours > 0) {
+            return `${hours}h ${minutes}m`;
+        }
+        return `${minutes}m`;
     };
 
     return (
-        <div className="w-full h-full flex flex-col p-4 select-none drag-region overflow-hidden">
-            {/* Background Glow */}
-            <div className="absolute inset-0 bg-black/40 backdrop-blur-3xl border border-white/10 rounded-2xl overflow-hidden shadow-2xl">
-                <div className="absolute top-0 left-0 w-full h-px bg-gradient-to-r from-transparent via-white/20 to-transparent" />
-                <div className="absolute -top-24 -left-24 w-48 h-48 bg-white/5 blur-[100px] rounded-full" />
-            </div>
-
-            <div className="relative z-10 flex flex-col h-full group">
+        <div className="w-full h-full p-2 select-none font-sans flex flex-col box-border overflow-hidden bg-transparent">
+            {/* Sleek Tactical Obsidian Container */}
+            <div className="w-full h-full bg-[#070709]/95 backdrop-blur-2xl border border-white/[0.12] rounded-2xl flex flex-col justify-between overflow-hidden relative shadow-2xl ring-1 ring-white/5 p-3.5">
+                
                 {/* Header */}
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between drag-region pb-2.5 border-b border-white/[0.08]">
                     <div className="flex items-center gap-2">
-                        <div className="p-1 bg-white/10 rounded-lg">
-                            <Target size={14} className="text-white/70" />
-                        </div>
-                        <span className="text-[10px] uppercase tracking-[0.2em] font-bold text-white/50">
+                        <div className="w-2 h-2 rounded-full bg-[#ccff00] shadow-[0_0_8px_#ccff00]" />
+                        <span className="text-xs font-mono font-bold uppercase tracking-wider text-white">
                             Today's Focus Goal
                         </span>
                     </div>
-                    <button 
-                        onClick={() => (window as any).electronAPI?.toggleWidget()}
-                        className="no-drag opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/10 rounded text-gray-500 hover:text-white"
-                    >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                            <path d="M18 6L6 18M6 6l12 12" />
-                        </svg>
-                    </button>
-                </div>
 
-                {/* Stats Grid */}
-                <div className="flex-1 flex flex-col justify-center">
-                    <div className="grid grid-cols-3 gap-2 items-center">
-                        <div className="flex flex-col items-center justify-center gap-1">
-                            <span className="text-[10px] font-bold text-white/40 tracking-[0.2em] uppercase">Target</span>
-                            <span className="text-lg font-bold text-white/80 tracking-widest leading-none">{formatTime(targetSeconds)}</span>
-                        </div>
-                        <div className="flex flex-col items-center justify-center gap-1">
-                            <span className="text-[10px] font-bold text-white/40 tracking-[0.2em] uppercase">Completed</span>
-                            <span className="text-lg font-bold text-neon tracking-widest drop-shadow-[0_0_8px_rgba(204,255,0,0.3)] leading-none">
-                                {formatTime(completedSeconds)}
-                            </span>
-                        </div>
-                        <div className="flex flex-col items-center justify-center gap-1">
-                            <span className="text-[10px] font-bold text-white/40 tracking-[0.2em] uppercase">Remaining</span>
-                            <span className="text-lg font-bold text-white/80 tracking-widest leading-none">{formatTime(remainingSeconds)}</span>
-                        </div>
+                    <div className="flex items-center gap-1.5 no-drag">
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[#ccff00]">
+                            {progressPercent}%
+                        </span>
+                        <button 
+                            onClick={() => (window as any).electronAPI?.toggleWidget?.()}
+                            className="p-1 text-zinc-500 hover:text-white hover:bg-white/10 rounded-md transition-colors cursor-pointer"
+                            title="Close Goal Widget"
+                        >
+                            <X size={12} />
+                        </button>
                     </div>
                 </div>
 
-                {/* Action Button */}
-                <div className="mt-8 no-drag">
-                    <button 
-                        onClick={() => (window as any).electronAPI?.focusApp()}
-                        className="w-full py-2 bg-white text-black text-[12px] font-black tracking-[0.2em] rounded-xl hover:bg-white/90 active:scale-[0.98] transition-all flex items-center justify-center gap-2 group/btn shadow-[0_10px_30px_rgba(0,0,0,0.5)]"
-                    >
-                        FOCUS NOW
-                        <Play size={12} fill="currentColor" className="group-hover/btn:translate-x-0.5 transition-transform" />
-                    </button>
+                {/* Modular 3-Cell Stats Grid */}
+                <div className="grid grid-cols-3 gap-2 my-auto py-1">
+                    <div className="flex flex-col items-center justify-center p-2 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                        <span className="text-[9.5px] font-mono text-zinc-500 uppercase font-semibold tracking-wider">Target</span>
+                        <span className="text-xs font-mono font-bold text-white tracking-wide mt-0.5">{formatTime(targetSeconds)}</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center p-2 rounded-xl bg-white/[0.05] border border-white/[0.1]">
+                        <span className="text-[9.5px] font-mono text-zinc-400 uppercase font-semibold tracking-wider">Done</span>
+                        <span className="text-xs font-mono font-bold text-[#ccff00] tracking-wide mt-0.5">{formatTime(completedSeconds)}</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center p-2 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                        <span className="text-[9.5px] font-mono text-zinc-500 uppercase font-semibold tracking-wider">Left</span>
+                        <span className="text-xs font-mono font-bold text-zinc-300 tracking-wide mt-0.5">{formatTime(remainingSeconds)}</span>
+                    </div>
                 </div>
 
-                {/* Subtle progress indicator line at the very bottom */}
-                <div className="absolute bottom-0 left-0 right-0 h-px bg-white/5">
+                {/* Progress Bar Strip */}
+                <div className="w-full bg-white/[0.06] h-1.5 rounded-full overflow-hidden relative mb-2.5">
                     <motion.div 
                         initial={{ width: 0 }}
-                        animate={{ width: `${Math.min(100, (completedSeconds / targetSeconds) * 100)}%` }}
-                        className="h-full bg-neon/50 shadow-[0_0_8px_#ccff00]"
+                        animate={{ width: `${progressPercent}%` }}
+                        transition={{ duration: 0.5, ease: 'easeOut' }}
+                        className="h-full bg-gradient-to-r from-[#ccff00] to-emerald-400 rounded-full"
                     />
                 </div>
+
+                {/* High-Contrast Action Button */}
+                <button 
+                    onClick={() => (window as any).electronAPI?.focusApp?.()}
+                    className="no-drag w-full py-2 bg-white hover:bg-zinc-200 active:scale-[0.98] text-black text-[11px] font-mono font-bold uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                    <span>Focus Now</span>
+                    <Play size={11} fill="currentColor" />
+                </button>
             </div>
         </div>
     );

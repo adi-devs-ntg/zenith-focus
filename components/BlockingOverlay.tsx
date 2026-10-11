@@ -1,21 +1,61 @@
 import React, { useState } from 'react';
-import { ShieldAlert, Shield, Lock, RotateCcw, Play } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { ShieldAlert, Shield, Lock, Play } from 'lucide-react';
+import { AnimatePresence } from 'framer-motion';
 import { TypingChallenge } from './TypingChallenge';
+import { GuardianInterrogationModal } from './GuardianInterrogationModal';
 
-export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED';
+export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION';
 
-interface BlockingOverlayProps {
+export interface BlockingOverlayProps {
     type: BlockingType;
     appName: string;
+    processId?: number;
+    winTitle?: string;
+    remainingQuota?: number;
+    appLimit?: number;
+    appUsed?: number;
+    isQuotaExhausted?: boolean;
+    hasCompletedAllObjectives?: boolean;
+    dailyGoalMet?: boolean;
     onIgnore?: () => void;
     onStartFocus?: () => void;
     onClose?: () => void;
+    onGrantAccess?: (appName: string, reminderMinutes?: number, reason?: string) => void;
+    onNavigateSafeViewer?: () => void;
 }
 
-export const BlockingOverlay: React.FC<BlockingOverlayProps> = ({ type, appName, onIgnore, onStartFocus, onClose }) => {
+export const BlockingOverlay: React.FC<BlockingOverlayProps> = (props) => {
+    if (props.type === 'INTERROGATION') {
+        return (
+            <GuardianInterrogationModal
+                appName={props.appName}
+                processId={props.processId}
+                winTitle={props.winTitle}
+                remainingQuota={props.remainingQuota}
+                appLimit={props.appLimit}
+                appUsed={props.appUsed}
+                isQuotaExhausted={props.isQuotaExhausted}
+                hasCompletedAllObjectives={props.hasCompletedAllObjectives}
+                dailyGoalMet={props.dailyGoalMet}
+                onClose={props.onClose}
+                onGrantAccess={props.onGrantAccess}
+                onNavigateSafeViewer={props.onNavigateSafeViewer}
+            />
+        );
+    }
+
+    return <StandardBlockingOverlay {...props} />;
+};
+
+const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({ 
+    type, 
+    appName, 
+    dailyGoalMet,
+    onIgnore, 
+    onStartFocus, 
+    onClose 
+}) => {
     const [showChallenge, setShowChallenge] = useState(false);
-    const isHard = type === 'HARD';
 
     const content = {
         HARD: {
@@ -37,13 +77,13 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = ({ type, appName,
             action: 'ACKNOWLEDGE (INTENT)'
         },
         SOFT_UNMET: {
-            color: 'text-yellow-500',
-            borderColor: 'border-yellow-500',
+            color: dailyGoalMet ? 'text-blue-400' : 'text-yellow-500',
+            borderColor: dailyGoalMet ? 'border-blue-500' : 'border-yellow-500',
             icon: Shield,
-            title: 'MISSION INCOMPLETE',
-            message: 'Your daily focus goal is not yet met. Earn your leisure.',
-            subtext: 'A real soldier finishes the mission before resting.',
-            action: 'IGNORE (WEAKNESS)'
+            title: dailyGoalMet ? 'DAILY GOAL MET' : 'MISSION INCOMPLETE',
+            message: dailyGoalMet ? 'Today’s focus goal is met. Maintain intentionality and standards.' : 'Your daily focus goal is not yet met. Earn your leisure.',
+            subtext: dailyGoalMet ? 'Conscious execution over passive drift.' : 'A real soldier finishes the mission before resting.',
+            action: dailyGoalMet ? 'PROCEED' : 'IGNORE (WEAKNESS)'
         },
         LIMIT_REACHED: {
             color: 'text-red-500',
@@ -62,10 +102,19 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = ({ type, appName,
             message: 'Daily goal met. Proceed with intent, not compulsion.',
             subtext: 'Are you using this for a purpose or wasting time?',
             action: 'PROCEED'
+        },
+        INTERROGATION: {
+            color: 'text-rose-500',
+            borderColor: 'border-rose-500',
+            icon: ShieldAlert,
+            title: 'INTENT AUDIT',
+            message: `Auditing intent for ${appName}.`,
+            subtext: 'State your operational objective.',
+            action: null
         }
     };
 
-    const config = content[type];
+    const config = content[type] || content.HARD;
     const Icon = config.icon;
 
     const handleActionSuccess = () => {
@@ -91,7 +140,7 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = ({ type, appName,
 
                 {/* Animated Scanline */}
                 <div className="absolute inset-0 pointer-events-none opacity-20 bg-[linear-gradient(transparent_50%,rgba(0,0,0,0.5)_50%)] bg-[length:100%_4px]" />
-                <div className={`absolute inset-0 pointer-events-none opacity-10 bg-${config.color.split('-')[1]}-500/20 animate-pulse`} />
+                <div className="absolute inset-0 pointer-events-none opacity-10 bg-red-500/20 animate-pulse" />
 
                 <div className="relative z-10 flex flex-col items-center text-center">
                     <div className={`mb-6 p-6 rounded-full border-4 ${config.borderColor} bg-black/50 shadow-[0_0_30px_currentColor] ${config.color}`}>

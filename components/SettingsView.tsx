@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { UserStats, BlockedApp } from '../types';
-import { Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, Plus, X, Lock, Layout, Target, Zap, Maximize2, Type } from 'lucide-react';
-import { calculateNextGoal } from '../utils/growth';
+import { 
+    Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, 
+    Plus, X, Lock, Layout, Target, Zap, Maximize2, Type, RefreshCw,
+    Bot, Volume2, VolumeX, Key, ShieldAlert, Check
+} from 'lucide-react';
 import { saveStats } from '../utils/storage';
-import { BLOCKED_APPS } from '../constants'; // Import default structure generator/cleaner?
+import { getCohereApiKey, setCohereApiKey, getAvailableVoices } from '../utils/cohere';
 
 interface SettingsViewProps {
     isVisionEnabled: boolean;
@@ -50,6 +53,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return 1.0;
     });
 
+    // AI & Voice Settings State
+    const [apiKey, setApiKey] = useState(getCohereApiKey());
+    const [isEditingKey, setIsEditingKey] = useState(false);
+    const [keySavedToast, setKeySavedToast] = useState(false);
+    const [availableVoices, setAvailableVoices] = useState<{ id: string; name: string }[]>([]);
+    const [selectedVoice, setSelectedVoice] = useState<string>(() => {
+        const saved = localStorage.getItem('zenith_zeincy_voice');
+        if (saved && (saved.startsWith('google_') || saved.includes('Google'))) return saved;
+        return 'google_uk_female';
+    });
+    const [isVoiceEnabled, setIsVoiceEnabled] = useState<boolean>(() => {
+        return localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
+    });
+    const [killFeedback, setKillFeedback] = useState<string | null>(null);
+
+    useEffect(() => {
+        const updateVoices = () => {
+            const voices = getAvailableVoices();
+            setAvailableVoices(voices);
+        };
+        updateVoices();
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            window.speechSynthesis.onvoiceschanged = updateVoices;
+        }
+    }, []);
+
+    const handleSaveKey = () => {
+        setCohereApiKey(apiKey);
+        setIsEditingKey(false);
+        setKeySavedToast(true);
+        setTimeout(() => setKeySavedToast(false), 2000);
+    };
+
+    const handleVoiceToggle = () => {
+        const next = !isVoiceEnabled;
+        setIsVoiceEnabled(next);
+        localStorage.setItem('zenith_zeincy_voice_enabled', next ? 'true' : 'false');
+    };
+
+    const handleVoiceChange = (v: string) => {
+        setSelectedVoice(v);
+        localStorage.setItem('zenith_zeincy_voice', v);
+    };
+
+    const handleKillDistractions = async () => {
+        if (typeof window !== 'undefined' && window.electronAPI?.getActiveWindow) {
+            const win = await window.electronAPI.getActiveWindow();
+            if (win && win.owner?.processId) {
+                await window.electronAPI.killProcess(win.owner.processId);
+                setKillFeedback(`Terminated: ${win.owner?.name || 'Active App'}`);
+                setTimeout(() => setKillFeedback(null), 3000);
+            } else {
+                setKillFeedback('No active window to terminate');
+                setTimeout(() => setKillFeedback(null), 2500);
+            }
+        }
+    };
+
     React.useEffect(() => {
         const updateZoom = () => {
             if (window.electronAPI?.getZoomFactor) {
@@ -67,8 +128,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         };
     }, []);
 
-
-
     const handleAddProcess = () => {
         if (!newProcess.trim()) return;
         const processName = newProcess.toLowerCase().trim();
@@ -78,7 +137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 name: processName,
                 icon: 'AlertTriangle',
                 tier: 'SOFT',
-                limit: 30, // Default 30m Weekly
+                limit: 30,
                 used: 0,
                 weekStartDate: Date.now(),
                 isLocked: true
@@ -90,12 +149,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const handleRemoveProcess = (appId: string) => {
         onUpdateBlockedApps(blockedApps.filter(app => app.id !== appId));
-    };
-
-    const handleUpdateLimit = (appId: string, limit: number) => {
-        onUpdateBlockedApps(blockedApps.map(app =>
-            app.id === appId ? { ...app, limit, weekStartDate: Date.now(), isLocked: true, used: 0 } : app
-        ));
     };
 
     const handleSaveGrowth = () => {
@@ -121,359 +174,482 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const projectedNext = currentGoalPreview * (1 + rate);
 
     return (
-        <div className="w-full h-full overflow-y-auto">
-            <div className="max-w-2xl mx-auto w-full pt-12 animate-fadeIn pb-20">
-                {/* Header */}
-                <div className="flex flex-col items-center mb-12 text-center">
-                    <div className="w-16 h-16 bg-[#0a0a0a] border border-[#1a1a1a] rounded-full flex items-center justify-center mb-6 shadow-2xl">
-                        <Settings2 size={32} className="text-gray-500" />
+        <div className="w-full h-full text-white px-4 md:px-6 pt-2 pb-16 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-6">
+            {/* 🌿 MINIMALIST TOP CONTROLS BAR */}
+            <div className="w-full shrink-0 flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-white/[0.04] border border-white/10 rounded-xl flex items-center justify-center text-blue-400">
+                        <Settings2 size={20} />
                     </div>
-                    <h2 className="text-2xl font-black uppercase tracking-tighter italic text-white mb-2">System Configuration</h2>
-                    <p className="text-xs text-gray-500 font-bold uppercase tracking-widest">Global Parameters & Growth Protocols</p>
+                    <h2 className="text-lg md:text-xl font-extrabold tracking-tight text-white">
+                        Settings & Preferences
+                    </h2>
                 </div>
+            </div>
 
-                <div className="space-y-8">
-                    {/* Widgets Section - Moved to top for visibility */}
-                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8">
-                        <h3 className="text-sm font-bold text-white uppercase tracking-widest mb-6 flex items-center gap-2">
-                            <Layout size={14} className="text-neon" /> Widgets
-                        </h3>
-                        <div className="grid grid-cols-1 gap-4">
-                            {[
-                                { id: 'goal', name: 'Focus Goal Widget', desc: 'Real-time focus progress tracking', icon: Layout, isOpen: isGoalWidgetOpen, toggle: onToggleGoalWidget },
-                                { id: 'objective', name: 'Objective Widget', desc: 'Active mission & target visualization', icon: Target, isOpen: isObjectiveWidgetOpen, toggle: onToggleObjectiveWidget },
-                                { id: 'habit', name: 'Habit Engine Widget', desc: 'Active protocols & daily tracking', icon: Zap, isOpen: isHabitWidgetOpen, toggle: onToggleHabitWidget }
-                            ].map((widget) => (
-                                <div key={widget.id} className="flex items-center justify-between p-4 bg-black/40 border border-[#1a1a1a] hover:border-white/10 transition-all">
-                                    <div className="flex items-center gap-4">
-                                        <div className={`p-3 rounded-lg border ${widget.isOpen ? 'bg-neon/10 border-neon text-neon' : 'bg-white/5 border-white/5 text-gray-500'}`}>
-                                            <widget.icon size={18} />
-                                        </div>
-                                        <div>
-                                            <h4 className="text-[11px] font-black text-white uppercase tracking-wider">{widget.name}</h4>
-                                            <p className="text-[9px] text-gray-500 uppercase tracking-widest">{widget.desc}</p>
-                                        </div>
-                                    </div>
-                                    <button
-                                        onClick={widget.toggle}
-                                        className={`relative w-12 h-6 rounded-full transition-all duration-300 ${widget.isOpen ? 'bg-neon shadow-[0_0_15px_#a3e635]' : 'bg-gray-800'}`}
-                                    >
-                                        <div className={`absolute top-1/2 -translate-y-1/2 w-4 h-4 bg-white rounded-full transition-all duration-300 ${widget.isOpen ? 'left-7' : 'left-1'}`} />
-                                    </button>
-                                </div>
-                            ))}
+            {/* MAIN SETTINGS GRID */}
+            <div className="w-full max-w-5xl mx-auto space-y-6">
+
+                {/* 1. DESKTOP WIDGETS SECTION */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <Layout size={18} className="text-blue-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">Desktop Floating Widgets</h3>
+                            <p className="text-xs text-gray-400">Pop out real-time widgets for quick desktop tracking.</p>
                         </div>
                     </div>
 
-                    {/* Core Systems */}
-                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8">
-                        <h3 className="text-sm font-bold text-gray-400 uppercase tracking-widest mb-6 flex items-center gap-2">
-                            <Shield size={14} /> Core Systems
-                        </h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <button
-                                onClick={() => setIsVisionEnabled(!isVisionEnabled)}
-                                className={`p-6 border flex flex-col items-center gap-3 transition-all ${isVisionEnabled ? 'border-neon bg-neon/5 text-white' : 'border-[#1a1a1a] text-gray-600 hover:border-white/20'}`}
-                            >
-                                <div className={`w-3 h-3 rounded-full ${isVisionEnabled ? 'bg-neon shadow-[0_0_10px_#a3e635]' : 'bg-red-900'}`} />
-                                <span className="text-[10px] font-black tracking-[0.2em] uppercase text-center">Surveillance: {isVisionEnabled ? 'ACTIVE' : 'OFFLINE'}</span>
-                            </button>
-                            <button
-                                onClick={() => { if (confirm('Factory Reset? This cannot be undone.')) { localStorage.clear(); window.location.reload(); } }}
-                                className="p-6 border border-red-900/30 text-red-500 hover:bg-red-900/10 flex flex-col items-center gap-3 transition-all col-span-2"
-                            >
-                                <AlertTriangle size={14} />
-                                <span className="text-[10px] font-black tracking-[0.2em] uppercase text-center">Purge Cache</span>
-                            </button>
-                        </div>
-                    </div>
-
-
-                    {/* Display & Accessibility Settings */}
-                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8">
-                        <h3 className="text-sm font-bold text-white uppercase tracking-widest mb-2 flex items-center gap-2">
-                            <Maximize2 size={14} className="text-neon" /> Display & Accessibility
-                        </h3>
-                        <p className="text-xs text-gray-500 mb-6">
-                            Customize your workspace layout scale and typography parameters.
-                        </p>
-
-                        <div className="space-y-4">
-                            {/* Interface Scale (Electron Only) */}
-                            {window.electronAPI?.getZoomFactor && (
-                                <div className="flex items-center justify-between p-4 bg-black/40 border border-[#1a1a1a] hover:border-white/5 transition-all">
-                                    <div className="flex items-center gap-4">
-                                        <div className="p-3 rounded-lg border bg-white/5 border-white/5 text-gray-400">
-                                            <Maximize2 size={18} />
-                                        </div>
-                                        <div>
-                                            <h4 className="text-[11px] font-black text-white uppercase tracking-wider">Interface Scale</h4>
-                                            <p className="text-[9px] text-gray-500 uppercase tracking-widest font-mono">Current: {Math.round(zoomFactor * 100)}%</p>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-2">
-                                        <button
-                                            onClick={() => {
-                                                window.electronAPI.setZoomFactor(0.69);
-                                                setZoomFactor(0.69);
-                                            }}
-                                            className={`px-4 py-2 border transition-all text-[10px] font-black uppercase tracking-[0.2em] rounded-sm ${Math.round(zoomFactor * 100) === 69 ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
-                                        >
-                                            69%
-                                        </button>
-                                        <button
-                                            onClick={() => {
-                                                window.electronAPI.setZoomFactor(0.76);
-                                                setZoomFactor(0.76);
-                                            }}
-                                            className={`px-4 py-2 border transition-all text-[10px] font-black uppercase tracking-[0.2em] rounded-sm ${Math.round(zoomFactor * 100) === 76 ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
-                                        >
-                                            76%
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Text Size Control */}
-                            <div className="flex items-center justify-between p-4 bg-black/40 border border-[#1a1a1a] hover:border-white/5 transition-all">
-                                <div className="flex items-center gap-4">
-                                    <div className="p-3 rounded-lg border bg-white/5 border-white/5 text-gray-400">
-                                        <Type size={18} />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                        {[
+                            { id: 'goal', name: 'Focus Goal Widget', desc: 'Real-time focus progress', icon: Layout, isOpen: isGoalWidgetOpen, toggle: onToggleGoalWidget },
+                            { id: 'habit', name: 'Habit Widget', desc: 'Daily protocols popout', icon: Zap, isOpen: isHabitWidgetOpen, toggle: onToggleHabitWidget }
+                        ].map((widget) => (
+                            <div key={widget.id} className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
+                                        <widget.icon size={16} />
                                     </div>
                                     <div>
-                                        <h4 className="text-[11px] font-black text-white uppercase tracking-wider">Typography Scale</h4>
-                                        <p className="text-[9px] text-gray-500 uppercase tracking-widest font-mono">Current: {textSize === 'normal' ? 'Normal' : textSize === 'large' ? 'Large' : 'Extra Large'}</p>
+                                        <h4 className="text-xs font-semibold text-white">{widget.name}</h4>
+                                        <p className="text-[10px] text-gray-400">{widget.desc}</p>
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={widget.toggle}
+                                    className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${widget.isOpen ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
+                                >
+                                    <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${widget.isOpen ? 'left-[22px]' : 'left-0.5'}`} />
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+
+                {/* 2. DISPLAY & ACCESSIBILITY */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <Maximize2 size={18} className="text-emerald-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">Display & Scale</h3>
+                            <p className="text-xs text-gray-400">Adjust interface scaling and font proportions.</p>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                        {/* Interface Scale (Electron Only) */}
+                        {window.electronAPI?.getZoomFactor && (
+                            <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
+                                        <Maximize2 size={16} />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-xs font-semibold text-white">Interface Scale</h4>
+                                        <p className="text-[10px] font-mono text-gray-400">Scale: {Math.round(zoomFactor * 100)}%</p>
                                     </div>
                                 </div>
 
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-1.5 font-mono text-xs">
                                     <button
-                                        onClick={() => onTextSizeChange('normal')}
-                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'normal' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                        onClick={() => {
+                                            window.electronAPI.setZoomFactor(0.69);
+                                            setZoomFactor(0.69);
+                                        }}
+                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all ${Math.round(zoomFactor * 100) === 69 ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
                                     >
-                                        Normal
+                                        69%
                                     </button>
                                     <button
-                                        onClick={() => onTextSizeChange('large')}
-                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'large' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
+                                        onClick={() => {
+                                            window.electronAPI.setZoomFactor(0.76);
+                                            setZoomFactor(0.76);
+                                        }}
+                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all ${Math.round(zoomFactor * 100) === 76 ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
                                     >
-                                        Large
-                                    </button>
-                                    <button
-                                        onClick={() => onTextSizeChange('xl')}
-                                        className={`px-3 py-1.5 border transition-all text-[9px] font-black uppercase tracking-[0.2em] rounded-sm ${textSize === 'xl' ? 'border-neon bg-neon text-black font-bold shadow-[0_0_15px_rgba(163,230,53,0.3)]' : 'border-white/10 text-gray-400 hover:border-white/20 hover:text-white'}`}
-                                    >
-                                        XL
+                                        76%
                                     </button>
                                 </div>
+                            </div>
+                        )}
+
+                        {/* Text Size Control */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
+                                    <Type size={16} />
+                                </div>
+                                <div>
+                                    <h4 className="text-xs font-semibold text-white">Font Size</h4>
+                                    <p className="text-[10px] text-gray-400 capitalize">{textSize} size</p>
+                                </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 font-mono text-xs">
+                                {(['normal', 'large', 'xl'] as const).map((s) => (
+                                    <button
+                                        key={s}
+                                        onClick={() => onTextSizeChange(s)}
+                                        className={`px-2.5 py-1.5 rounded-xl border font-semibold capitalize transition-all ${textSize === s ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
+                                    >
+                                        {s}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 3. ZEINCY AI & VOICE STRATEGY */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <Bot size={18} className="text-cyan-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">ZEINCY AI & Voice Strategist</h3>
+                            <p className="text-xs text-gray-400">Configure AI engine token, speech synthesis voices, and distraction kill protocols.</p>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                        {/* Cohere API Key */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl space-y-3">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Key size={15} className="text-amber-400" />
+                                    <h4 className="text-xs font-semibold text-white">Cohere API Key</h4>
+                                </div>
+                                <button
+                                    onClick={() => setIsEditingKey(!isEditingKey)}
+                                    className="text-[10px] font-mono text-cyan-400 hover:underline uppercase font-bold"
+                                >
+                                    {isEditingKey ? 'Cancel' : 'Change Key'}
+                                </button>
+                            </div>
+
+                            {isEditingKey ? (
+                                <div className="flex gap-2">
+                                    <input
+                                        type="password"
+                                        value={apiKey}
+                                        onChange={(e) => setApiKey(e.target.value)}
+                                        placeholder="Enter Cohere API Key..."
+                                        className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-white/40"
+                                    />
+                                    <button
+                                        onClick={handleSaveKey}
+                                        className="px-3.5 py-2 bg-white text-black font-bold text-xs rounded-xl hover:bg-gray-200 transition-all font-mono"
+                                    >
+                                        Save
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="flex items-center justify-between bg-black/40 px-3 py-2 rounded-xl border border-white/5">
+                                    <p className="text-xs font-mono text-gray-400 truncate">
+                                        {apiKey ? `••••••••••••••••${apiKey.slice(-6)}` : 'Default Engine Key'}
+                                    </p>
+                                    {keySavedToast && (
+                                        <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
+                                            <Check size={12} /> Saved
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Voice Profile Selector */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex flex-col justify-between space-y-3">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Volume2 size={15} className="text-cyan-400" />
+                                    <h4 className="text-xs font-semibold text-white">Voice Synthesis Profile</h4>
+                                </div>
+                                <span className="text-[10px] font-mono text-gray-400 uppercase">TTS Engine</span>
+                            </div>
+
+                            <select
+                                value={selectedVoice}
+                                onChange={(e) => handleVoiceChange(e.target.value)}
+                                className="bg-black/60 border border-white/15 hover:border-white/30 text-gray-200 text-xs font-mono rounded-xl px-3 py-2.5 outline-none cursor-pointer w-full truncate transition-colors"
+                            >
+                                {availableVoices.map((voice) => (
+                                    <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white font-mono">
+                                        {voice.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        {/* Voice Speech Toggle */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
+                                    {isVoiceEnabled ? <Volume2 size={16} className="text-emerald-400" /> : <VolumeX size={16} className="text-gray-500" />}
+                                </div>
+                                <div>
+                                    <h4 className="text-xs font-semibold text-white">AI Voice Output</h4>
+                                    <p className="text-[10px] text-gray-400">{isVoiceEnabled ? 'Speaks AI responses aloud' : 'Speech muted (text-only)'}</p>
+                                </div>
+                            </div>
+
+                            <button
+                                onClick={handleVoiceToggle}
+                                className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${isVoiceEnabled ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
+                            >
+                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${isVoiceEnabled ? 'left-[22px]' : 'left-0.5'}`} />
+                            </button>
+                        </div>
+
+                        {/* Emergency Distraction Killer */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400">
+                                    <ShieldAlert size={16} />
+                                </div>
+                                <div>
+                                    <h4 className="text-xs font-semibold text-white">Kill Distraction Process</h4>
+                                    <p className="text-[10px] text-gray-400">{killFeedback || 'Terminate current active window app'}</p>
+                                </div>
+                            </div>
+
+                            <button
+                                onClick={handleKillDistractions}
+                                className="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5"
+                            >
+                                <ShieldAlert size={13} /> Kill Active
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 4. CORE & SURVEILLANCE SYSTEMS */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <Shield size={18} className="text-purple-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">Core Systems</h3>
+                            <p className="text-xs text-gray-400">Manage retinal focus guard and system cache.</p>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div>
+                                <h4 className="text-xs font-semibold text-white">Retinal Surveillance</h4>
+                                <p className="text-[10px] text-gray-400">AI Presence Detection: {isVisionEnabled ? 'Active (XP x1.5)' : 'Offline'}</p>
+                            </div>
+
+                            <button
+                                onClick={() => setIsVisionEnabled(!isVisionEnabled)}
+                                className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${isVisionEnabled ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
+                            >
+                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${isVisionEnabled ? 'left-[22px]' : 'left-0.5'}`} />
+                            </button>
+                        </div>
+
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div>
+                                <h4 className="text-xs font-semibold text-rose-300">Purge Local Cache</h4>
+                                <p className="text-[10px] text-gray-400">Reset all app settings to default</p>
+                            </div>
+
+                            <button
+                                onClick={() => { if (confirm('Purge local cache? This will reset local settings.')) { localStorage.clear(); window.location.reload(); } }}
+                                className="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5"
+                            >
+                                <RefreshCw size={13} /> Purge
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 4. GUARDIAN PROTOCOL (APP BLOCKER) */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                        <div className="flex items-center gap-3">
+                            <Shield size={18} className="text-rose-400" />
+                            <div>
+                                <h3 className="text-sm font-bold text-white tracking-wide">Guardian Protocol</h3>
+                                <p className="text-xs text-gray-400">Terminate distracting desktop applications during focus sessions.</p>
                             </div>
                         </div>
                     </div>
 
+                    <div className="flex gap-2 pt-2">
+                        <input
+                            type="text"
+                            value={newProcess}
+                            onChange={(e) => setNewProcess(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && handleAddProcess()}
+                            placeholder="Add app process name (e.g. chrome, steam)..."
+                            className="bg-black/40 border border-white/10 px-4 py-2.5 text-xs text-white rounded-xl flex-1 outline-none focus:border-white/30 font-mono"
+                        />
+                        <button 
+                            onClick={handleAddProcess} 
+                            className="px-4 bg-white text-black font-bold text-xs rounded-xl hover:bg-gray-200 transition-all flex items-center gap-1.5"
+                        >
+                            <Plus size={15} /> Add
+                        </button>
+                    </div>
 
-                    {/* Guardian Protocol Config */}
-                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8">
-                        <h3 className="text-sm font-bold text-red-500 uppercase tracking-widest mb-6 flex items-center gap-2">
-                            <Shield size={14} /> Guardian Protocol
-                        </h3>
-                        <p className="text-xs text-gray-500 mb-6">
-                            Active countermeasures will terminate these processes during Focus Sessions.
-                            <br /><span className="text-[10px] opacity-50">*Configuring limits coming in v2*</span>
-                        </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                        {blockedApps.map(app => {
+                            const isLocked = app.isLocked;
+                            const usedVal = app.used || 0;
+                            const limitVal = app.limit || 1;
+                            const usedPercent = Math.min(100, (usedVal / limitVal) * 100);
 
-                        <div className="flex gap-2 mb-6">
-                            <input
-                                type="text"
-                                value={newProcess}
-                                onChange={(e) => setNewProcess(e.target.value)}
-                                onKeyDown={(e) => e.key === 'Enter' && handleAddProcess()}
-                                placeholder="Add process keyword (e.g., steam)"
-                                className="bg-black border border-white/10 px-4 py-3 text-xs text-white uppercase tracking-widest flex-1 outline-none focus:border-red-500 transition-colors placeholder:text-gray-700"
-                            />
-                            <button onClick={handleAddProcess} className="px-4 border border-white/10 hover:bg-white hover:text-black transition-all flex items-center justify-center">
-                                <Plus size={16} />
-                            </button>
-                        </div>
-
-                        <div className="flex flex-col gap-3">
-                            {blockedApps.map(app => {
-                                const isLocked = app.isLocked;
-                                // Reset happens the next day
-                                const unlockDateObj = app.weekStartDate ? new Date(app.weekStartDate + 24 * 60 * 60 * 1000) : null;
-                                const unlockDate = unlockDateObj ? unlockDateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : null;
-
-                                const usedVal = app.used || 0;
-                                const limitVal = app.limit || 1;
-                                const usedPercent = Math.min(100, (usedVal / limitVal) * 100);
-
-                                return (
-                                    <div key={app.id} className="p-6 bg-red-900/10 border border-red-500/20 rounded-lg flex flex-col gap-4">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-4">
-                                                <div className="w-10 h-10 bg-red-900/20 rounded-lg flex items-center justify-center border border-red-500/30">
-                                                    <Shield size={20} className="text-red-500" />
-                                                </div>
-                                                <div>
-                                                    <span className="text-sm text-red-100 font-bold uppercase tracking-wider block mb-1">{app.name}</span>
-                                                    {isLocked && (
-                                                        <span className="text-[10px] text-red-500/80 font-bold uppercase tracking-widest flex items-center gap-1.5">
-                                                            <Lock size={10} /> Locked until tomorrow
-                                                        </span>
-                                                    )}
-                                                </div>
+                            return (
+                                <div key={app.id} className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-2.5">
+                                            <div className="w-8 h-8 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-rose-300">
+                                                <Shield size={16} />
                                             </div>
-                                            <div className="flex items-center gap-6">
-                                                <div className="flex flex-col items-end gap-1">
-                                                    <span className="text-[10px] text-gray-500 font-bold uppercase tracking-widest">Daily Limit</span>
-                                                    <div className="relative group">
-                                                        <select
-                                                            value={app.limit}
-                                                            disabled={isLocked}
-                                                            onChange={(e) => {
-                                                                const limit = parseInt(e.target.value);
-                                                                if (confirm(`Set daily limit to ${limit}m? This controls your access for today and CANNOT be changed once locked.`)) {
-                                                                    onUpdateBlockedApps(blockedApps.map(a =>
-                                                                        a.id === app.id ? { ...a, limit, weekStartDate: Date.now(), isLocked: true, used: 0 } : a
-                                                                    ));
-                                                                }
-                                                            }}
-                                                            className={`bg-black border border-white/10 text-white text-xs py-1.5 px-2 rounded uppercase font-mono font-bold outline-none focus:border-neon ${isLocked ? 'opacity-50 cursor-not-allowed pr-8 appearance-none' : 'hover:border-white/30 cursor-pointer'}`}
-                                                        >
-                                                            <option value={15}>15m</option>
-                                                            <option value={30}>30m</option>
-                                                            <option value={45}>45m</option>
-                                                            <option value={60}>1h</option>
-                                                            <option value={90}>1.5h</option>
-                                                            <option value={120}>2h</option>
-                                                            <option value={180}>3h</option>
-                                                            <option value={300}>5h</option>
-                                                        </select>
-                                                        {isLocked && <Lock size={10} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />}
-                                                    </div>
-                                                </div>
-                                                {!isLocked && (
-                                                    <button
-                                                        onClick={() => handleRemoveProcess(app.id)}
-                                                        className="w-8 h-8 flex items-center justify-center rounded hover:bg-white/10 text-gray-500 hover:text-white transition-colors"
-                                                    >
-                                                        <X size={16} />
-                                                    </button>
+                                            <div>
+                                                <span className="text-xs font-semibold text-white uppercase tracking-wider block">{app.name}</span>
+                                                {isLocked && (
+                                                    <span className="text-[10px] text-gray-400 flex items-center gap-1">
+                                                        <Lock size={9} /> Daily Limit
+                                                    </span>
                                                 )}
                                             </div>
                                         </div>
 
-                                        <div className="space-y-2">
-                                            <div className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-gray-500">
-                                                <span>Used: <span className="text-white">{Math.floor(usedVal)}m</span></span>
-                                                <span>Remaining: <span className={limitVal - usedVal < 10 ? 'text-red-500' : 'text-neon'}>{Math.max(0, limitVal - usedVal).toFixed(0)}m</span></span>
-                                            </div>
+                                        <div className="flex items-center gap-2">
+                                            <select
+                                                value={app.limit}
+                                                disabled={isLocked}
+                                                onChange={(e) => {
+                                                    const limit = parseInt(e.target.value);
+                                                    onUpdateBlockedApps(blockedApps.map(a =>
+                                                        a.id === app.id ? { ...a, limit, weekStartDate: Date.now(), isLocked: true, used: 0 } : a
+                                                    ));
+                                                }}
+                                                className={`bg-black/50 border border-white/10 text-white text-xs py-1 px-2 rounded-xl outline-none font-mono ${isLocked ? 'opacity-50 cursor-not-allowed' : 'hover:border-white/30 cursor-pointer'}`}
+                                            >
+                                                <option value={15}>15m</option>
+                                                <option value={30}>30m</option>
+                                                <option value={45}>45m</option>
+                                                <option value={60}>1h</option>
+                                                <option value={90}>1.5h</option>
+                                                <option value={120}>2h</option>
+                                            </select>
 
-                                            <div className="w-full h-3 bg-gray-800 rounded-full overflow-hidden relative shadow-inner">
-                                                <div
-                                                    className={`h-full ${usedPercent >= 100 ? 'bg-red-600' : 'bg-neon'} transition-all duration-700 ease-out relative`}
-                                                    style={{ width: `${usedPercent}%` }}
+                                            {!isLocked && (
+                                                <button
+                                                    onClick={() => handleRemoveProcess(app.id)}
+                                                    className="p-1 text-gray-400 hover:text-rose-400 rounded-lg transition-colors"
                                                 >
-                                                    {usedPercent > 10 && (
-                                                        <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[8px] font-black text-black leading-none">{usedPercent.toFixed(0)}%</span>
-                                                    )}
-                                                </div>
-                                            </div>
+                                                    <X size={14} />
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
-                                );
-                            })}
-                        </div>
-                    </div>
 
-                    {/* Growth Settings */}
-                    <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-sm p-8 relative overflow-hidden">
-                        <div className="absolute top-0 right-0 p-4 opacity-5">
-                            <TrendingUp size={120} />
-                        </div>
-
-                        <h3 className="text-sm font-bold text-white uppercase tracking-widest mb-2 flex items-center gap-2 relative z-10">
-                            <TrendingUp size={14} className="text-neon" /> Progressive Growth
-                        </h3>
-                        <p className="text-xs text-gray-500 mb-8 max-w-lg leading-relaxed relative z-10">
-                            Configure your compound growth trajectory. Adjustments to these parameters will take effect starting from the <strong className="text-white">next solar cycle</strong>. Historical data remains immutable.
-                        </p>
-
-                        <div className="space-y-8 relative z-10">
-                            {/* Range Sliders */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                                <div>
-                                    <label className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-gray-500 mb-3">
-                                        <span>Baseline Capacity</span>
-                                        <span className="text-white">{baseline}m</span>
-                                    </label>
-                                    <input
-                                        type="range"
-                                        min="15"
-                                        max="480"
-                                        step="15"
-                                        value={baseline}
-                                        onChange={(e) => handleChange(setBaseline, parseInt(e.target.value))}
-                                        className="w-full accent-neon h-1 bg-gray-800 rounded-lg appearance-none cursor-pointer"
-                                    />
+                                    <div className="space-y-1">
+                                        <div className="flex justify-between text-[10px] font-mono text-gray-400">
+                                            <span>Used: {Math.floor(usedVal)}m</span>
+                                            <span>Limit: {limitVal}m</span>
+                                        </div>
+                                        <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                            <div
+                                                className="h-full bg-rose-400 rounded-full transition-all duration-300"
+                                                style={{ width: `${usedPercent}%` }}
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
-                                <div>
-                                    <label className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-gray-500 mb-3">
-                                        <span>Dream Target</span>
-                                        <span className="text-white">{target}m</span>
-                                    </label>
-                                    <input
-                                        type="range"
-                                        min={baseline}
-                                        max="720"
-                                        step="15"
-                                        value={target}
-                                        onChange={(e) => handleChange(setTarget, parseInt(e.target.value))}
-                                        className="w-full accent-neon h-1 bg-gray-800 rounded-lg appearance-none cursor-pointer"
-                                    />
-                                </div>
-                            </div>
-
-                            {/* Growth Rate Selection */}
-                            <div>
-                                <label className="block text-[10px] font-bold uppercase tracking-widest text-gray-500 mb-3">Growth Velocity</label>
-                                <div className="grid grid-cols-3 gap-4">
-                                    {[0.01, 0.015, 0.02].map((r) => (
-                                        <button
-                                            key={r}
-                                            onClick={() => handleChange(setRate, r)}
-                                            className={`py-3 border text-center transition-all ${rate === r ? 'border-neon bg-neon text-black font-bold' : 'border-[#1a1a1a] text-gray-600 hover:border-white/30'}`}
-                                        >
-                                            <span className="text-xs tracking-wider">{(r * 100).toFixed(1)}%</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-
-                            {/* Projection Box */}
-                            <div className="bg-black/40 border border-[#1a1a1a] p-4 flex items-center justify-between">
-                                <div className="flex flex-col">
-                                    <span className="text-[9px] text-gray-600 font-bold uppercase tracking-widest mb-1">Current Daily Goal</span>
-                                    <span className="text-lg font-mono font-bold text-gray-400">{(currentGoalPreview / 3600).toFixed(1)}h</span>
-                                </div>
-                                <ArrowRight size={16} className="text-gray-700" />
-                                <div className="flex flex-col items-end">
-                                    <span className="text-[9px] text-gray-600 font-bold uppercase tracking-widest mb-1">Next Projection</span>
-                                    <span className="text-lg font-mono font-bold text-neon">{(projectedNext / 3600).toFixed(1)}h</span>
-                                </div>
-                            </div>
-
-                            {/* Save Button */}
-                            <button
-                                onClick={handleSaveGrowth}
-                                disabled={!hasChanges}
-                                className="w-full bg-white text-black font-black uppercase tracking-[0.3em] py-4 hover:bg-neon transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                                <Save size={16} /> Save Configuration
-                            </button>
-                        </div>
+                            );
+                        })}
                     </div>
                 </div>
+
+                {/* 5. PROGRESSIVE GROWTH SETTINGS */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-6">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <TrendingUp size={18} className="text-amber-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">Progressive Target Growth</h3>
+                            <p className="text-xs text-gray-400">Configure daily focus targets and progressive velocity.</p>
+                        </div>
+                    </div>
+
+                    <div className="space-y-6">
+                        {/* Range Sliders */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="space-y-2">
+                                <div className="flex justify-between text-xs font-mono text-gray-300">
+                                    <span>Baseline Daily Goal</span>
+                                    <span className="font-bold text-white">{baseline}m</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="15"
+                                    max="480"
+                                    step="15"
+                                    value={baseline}
+                                    onChange={(e) => handleChange(setBaseline, parseInt(e.target.value))}
+                                    className="w-full accent-white h-1.5 bg-white/10 rounded-lg cursor-pointer"
+                                />
+                            </div>
+
+                            <div className="space-y-2">
+                                <div className="flex justify-between text-xs font-mono text-gray-300">
+                                    <span>Target Goal</span>
+                                    <span className="font-bold text-white">{target}m</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={baseline}
+                                    max="720"
+                                    step="15"
+                                    value={target}
+                                    onChange={(e) => handleChange(setTarget, parseInt(e.target.value))}
+                                    className="w-full accent-white h-1.5 bg-white/10 rounded-lg cursor-pointer"
+                                />
+                            </div>
+                        </div>
+
+                        {/* Growth Rate Selection */}
+                        <div className="space-y-2">
+                            <label className="block text-xs font-mono text-gray-300">Growth Velocity Rate</label>
+                            <div className="grid grid-cols-3 gap-3">
+                                {[0.01, 0.015, 0.02].map((r) => (
+                                    <button
+                                        key={r}
+                                        onClick={() => handleChange(setRate, r)}
+                                        className={`py-2.5 rounded-xl border text-center transition-all text-xs font-mono font-bold ${rate === r ? 'bg-white text-black border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
+                                    >
+                                        {(r * 100).toFixed(1)}% / day
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Projection Box */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
+                            <div className="flex flex-col">
+                                <span className="text-[10px] text-gray-400 font-mono uppercase">Current Target</span>
+                                <span className="text-base font-mono font-bold text-gray-200">{(currentGoalPreview / 3600).toFixed(1)}h</span>
+                            </div>
+                            <ArrowRight size={16} className="text-gray-500" />
+                            <div className="flex flex-col items-end">
+                                <span className="text-[10px] text-gray-400 font-mono uppercase">Next Projection</span>
+                                <span className="text-base font-mono font-bold text-emerald-400">{(projectedNext / 3600).toFixed(1)}h</span>
+                            </div>
+                        </div>
+
+                        {/* Save Button */}
+                        <button
+                            onClick={handleSaveGrowth}
+                            disabled={!hasChanges}
+                            className="w-full bg-white hover:bg-gray-200 text-black font-bold uppercase tracking-wider py-3 rounded-2xl transition-all flex items-center justify-center gap-2 text-xs font-mono disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                            <Save size={15} /> Save Settings
+                        </button>
+                    </div>
+                </div>
+
             </div>
         </div>
     );

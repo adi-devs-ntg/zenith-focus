@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, Youtube, ShieldCheck, Lock, AlertTriangle, ArrowLeft } from 'lucide-react';
+import { Search, ShieldCheck, Lock, AlertTriangle, ArrowLeft } from 'lucide-react';
+import { isAdultContentDetected } from '../constants';
 
 export const SafeViewer: React.FC = () => {
     const [query, setQuery] = useState('');
@@ -7,14 +8,24 @@ export const SafeViewer: React.FC = () => {
     const [url, setUrl] = useState<string | null>(null);
     const webviewRef = useRef<any>(null);
     const [status, setStatus] = useState<'IDLE' | 'SEARCHING' | 'WATCHING' | 'BLOCKED'>('IDLE');
+    const [blockedReason, setBlockedReason] = useState<string>('');
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
         if (!query.trim()) return;
 
-        const q = query.trim();
+        const q = query.trim().toLowerCase();
+        const containsAdultContent = isAdultContentDetected(q);
+
+        if (containsAdultContent) {
+            setBlockedReason('Adult Content Intercepted - Zero Tolerance Policy Active');
+            setStatus('BLOCKED');
+            return;
+        }
+
         setActiveKeyword(q);
-        setUrl(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
+        // Force SafeSearch / Restricted Mode in YouTube Search query
+        setUrl(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&safe=active`);
         setStatus('SEARCHING');
     };
 
@@ -23,6 +34,7 @@ export const SafeViewer: React.FC = () => {
         setUrl(null);
         setQuery('');
         setStatus('IDLE');
+        setBlockedReason('');
     };
 
     useEffect(() => {
@@ -30,9 +42,9 @@ export const SafeViewer: React.FC = () => {
         if (!webview) return;
 
         const onDidFinishLoad = () => {
-            // 1. Inject Aggressive CSS
+            // 1. Inject CSS to hide feeds, shorts, recommendations
             webview.insertCSS(`
-                /* Aggressive Shorts Hiding (Persistent) */
+                /* Shorts & Feed Removal */
                 ytd-reel-shelf-renderer, 
                 ytd-rich-shelf-renderer[is-shorts],
                 ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
@@ -57,7 +69,6 @@ export const SafeViewer: React.FC = () => {
                 
                 /* UI Cleanup */
                 .ytp-autonav-endscreen-button-container { display: none !important; }
-                /* Ensure video is centralized if sidebar is gone in watch mode */
                 body[video-id] #primary { max-width: 100% !important; margin: 0 auto !important; }
                 body[video-id] #columns { max-width: 1200px !important; margin: 0 auto !important; }
              `);
@@ -66,15 +77,13 @@ export const SafeViewer: React.FC = () => {
             const watchdogScript = `
                 (function() {
                     const blockShorts = () => {
-                        // URL Check: Only block if it is explicitly a Short
                         if (window.location.pathname.startsWith('/shorts/')) {
-                            console.warn("[SafeViewer] Shorts URL Intercepted");
+                            console.warn("[SafeViewer] Shorts Intercepted");
                             window.stop();
                             window.history.back();
                             return;
                         }
 
-                        // Element Removal: Keep cleaning up Shorts elements
                         const selectors = [
                             'ytd-reel-shelf-renderer',
                             'ytd-rich-shelf-renderer[is-shorts]',
@@ -105,21 +114,27 @@ export const SafeViewer: React.FC = () => {
         };
 
         const onWillNavigate = (e: any) => {
-            const destUrl = e.url;
+            const destUrl = (e.url || "").toLowerCase();
 
-            // Block ONLY Shorts path
+            const isAdult = isAdultContentDetected('', destUrl);
+
+            if (isAdult) {
+                setBlockedReason('Adult Content Navigation Intercepted');
+                setStatus('BLOCKED');
+                webview.stop();
+                return;
+            }
+
             if (destUrl.includes('/shorts/')) {
                 setStatus('BLOCKED');
                 webview.stop();
                 setTimeout(() => {
-                    // Go back if it was an internal nav, or just reload search
                     webview.goBack();
-                    setStatus('WATCHING'); // Resume normal status
+                    setStatus('WATCHING');
                 }, 800);
                 return;
             }
 
-            // Update status based on destination for UI feedback
             if (destUrl.includes('/watch?v=')) {
                 setStatus('WATCHING');
             } else if (destUrl.includes('/results?')) {
@@ -141,18 +156,19 @@ export const SafeViewer: React.FC = () => {
     }, [activeKeyword]);
 
     return (
-        <div className="w-full h-full flex flex-col bg-black text-white animate-fadeIn">
+        <div className="w-full h-full flex flex-col bg-transparent text-white font-sans overflow-hidden">
             {/* Header / Control Bar */}
-            <div className="h-16 border-b border-zinc-800 flex items-center px-6 justify-between bg-zinc-900/50 backdrop-blur-md z-10">
-                <div className="flex items-center gap-4">
-                    <div className="flex items-center gap-2 text-red-500">
-                        <ShieldCheck size={18} />
-                        <span className="font-black uppercase tracking-widest text-xs">Safe Viewer 2.0</span>
+            <div className="h-14 border border-white/10 flex items-center px-5 justify-between bg-black/30 backdrop-blur-xl rounded-2xl mb-4 shrink-0 shadow-lg">
+                <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/15 text-emerald-400 flex items-center justify-center shadow-sm">
+                        <ShieldCheck size={16} />
                     </div>
+                    <span className="font-mono font-bold uppercase tracking-wider text-xs text-gray-200">Intentional Search</span>
+                    
                     {activeKeyword && (
-                        <div className="flex items-center gap-2 px-3 py-1 bg-zinc-800 rounded-full border border-zinc-700">
-                            <Lock size={10} className="text-green-500" />
-                            <span className="text-xs text-gray-300 font-mono">Focus: <span className="text-white font-bold">"{activeKeyword}"</span></span>
+                        <div className="flex items-center gap-2 px-3 py-1 bg-white/[0.08] rounded-xl border border-white/15">
+                            <Lock size={11} className="text-emerald-400" />
+                            <span className="text-xs text-gray-200 font-mono">Focusing on: <span className="text-white font-bold">"{activeKeyword}"</span></span>
                         </div>
                     )}
                 </div>
@@ -161,9 +177,9 @@ export const SafeViewer: React.FC = () => {
                     {activeKeyword && (
                         <button
                             onClick={handleReset}
-                            className="text-xs text-zinc-500 hover:text-white uppercase tracking-wider font-bold px-3 py-2 hover:bg-zinc-800 rounded transition-colors flex items-center gap-2"
+                            className="text-xs text-gray-200 hover:text-white uppercase tracking-wider font-semibold px-3 py-1.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl transition-all flex items-center gap-2 font-mono shadow-sm"
                         >
-                            <ArrowLeft size={12} /> New Search
+                            <ArrowLeft size={13} /> New Search
                         </button>
                     )}
                 </div>
@@ -172,47 +188,65 @@ export const SafeViewer: React.FC = () => {
             {/* Main Area */}
             <div className="flex-1 relative overflow-hidden">
                 {!activeKeyword ? (
-                    // Search Mode
-                    <div className="absolute inset-0 flex flex-col items-center justify-center p-8">
-                        <div className="w-20 h-20 bg-red-900/10 rounded-3xl flex items-center justify-center border border-red-500/20 mb-8 animate-pulse text-red-500">
-                            <Search size={40} />
-                        </div>
-                        <h2 className="text-3xl font-black uppercase tracking-tighter mb-2">Search with <span className="text-red-500">Intention</span></h2>
-                        <p className="text-zinc-500 mb-10 max-w-md text-center text-sm">The algorithm is neutralized. Feeds, Shorts, and Recommendations are disabled. Only what you seek will be found.</p>
-
-                        <form onSubmit={handleSearch} className="w-full max-w-xl relative group">
-                            <div className="absolute inset-0 bg-red-500/20 blur-xl opacity-0 group-hover:opacity-100 transition-opacity rounded-full" />
-                            <div className="relative flex items-center bg-zinc-900 border border-zinc-800 rounded-full p-2 transition-colors focus-within:border-red-500/50">
-                                <Search size={20} className="ml-4 text-zinc-500" />
-                                <input
-                                    type="text"
-                                    value={query}
-                                    onChange={(e) => setQuery(e.target.value)}
-                                    placeholder="Enter search keyword..."
-                                    className="flex-1 bg-transparent border-none px-4 py-3 text-lg font-medium text-white placeholder:text-zinc-700 focus:ring-0 outline-none"
-                                    autoFocus
-                                />
-                                <button type="submit" className="bg-red-600 hover:bg-red-500 text-white px-6 py-3 rounded-full font-bold uppercase tracking-wide text-xs transition-transform active:scale-95">
-                                    Engage
-                                </button>
+                    /* Search Mode */
+                    <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center max-w-2xl mx-auto">
+                        <div className="w-full bg-black/30 border border-white/10 backdrop-blur-2xl rounded-3xl p-8 md:p-12 shadow-2xl flex flex-col items-center">
+                            <div className="w-14 h-14 bg-white/[0.06] rounded-2xl flex items-center justify-center border border-white/15 mb-5 text-emerald-400 shadow-md">
+                                <Search size={26} />
                             </div>
-                        </form>
+                            
+                            <h2 className="text-2xl md:text-3xl font-extrabold text-white tracking-tight mb-2">
+                                Search with Intention
+                            </h2>
+                            <p className="text-gray-300 text-xs md:text-sm mb-8 max-w-md leading-relaxed font-normal">
+                                Distractions, algorithms, feeds, and recommendations are stripped away. Enter your topic to search intentionally.
+                            </p>
+
+                            <form onSubmit={handleSearch} className="w-full relative group">
+                                <div className="relative flex items-center bg-black/50 border border-white/15 rounded-2xl p-2 focus-within:border-white/40 transition-all shadow-xl backdrop-blur-xl">
+                                    <Search size={18} className="ml-3 text-gray-400" />
+                                    <input
+                                        type="text"
+                                        value={query}
+                                        onChange={(e) => setQuery(e.target.value)}
+                                        placeholder="What do you want to learn today?"
+                                        className="flex-1 bg-transparent border-none px-4 py-2.5 text-sm font-medium text-white placeholder:text-gray-400 outline-none"
+                                        autoFocus
+                                    />
+                                    <button 
+                                        type="submit" 
+                                        className="bg-white hover:bg-zinc-200 text-black px-5 py-2.5 rounded-xl font-bold text-xs uppercase font-mono tracking-wider transition-all shadow-md active:scale-95"
+                                    >
+                                        Search
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
                     </div>
                 ) : (
-                    // Webview Container
-                    <div className="w-full h-full relative bg-white">
+                    /* Webview Container */
+                    <div className="w-full h-full relative rounded-2xl overflow-hidden border border-white/10 bg-black/80 backdrop-blur-md shadow-2xl">
                         {status === 'BLOCKED' && (
-                            <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur flex items-center justify-center flex-col animate-in fade-in zoom-in duration-300">
-                                <AlertTriangle size={48} className="text-red-500 mb-4" />
-                                <h3 className="text-xl font-bold text-white uppercase tracking-widest">Distraction Intercepted</h3>
-                                <p className="text-zinc-500 mt-2">Returning to safety...</p>
+                            <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center flex-col animate-fadeIn text-center p-6">
+                                <AlertTriangle size={44} className="text-rose-500 mb-3" />
+                                <h3 className="text-base font-bold text-white font-mono uppercase tracking-widest">
+                                    {blockedReason || 'Restricted Content Intercepted'}
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-2 font-mono">
+                                    Zero tolerance policy active. Please search for productive topics.
+                                </p>
+                                <button
+                                    onClick={handleReset}
+                                    className="mt-6 px-4 py-2 bg-white text-black font-bold text-xs rounded-xl font-mono uppercase tracking-wider"
+                                >
+                                    Return to Search
+                                </button>
                             </div>
                         )}
                         <webview
                             ref={webviewRef}
                             src={url || ''}
                             className="w-full h-full"
-                        // allowpopups="false" // Not a valid React prop for webview tag mostly, handled by main process if strictly needed.
                         />
                     </div>
                 )}

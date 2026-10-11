@@ -17,30 +17,7 @@ export const FocusCore: React.FC<FocusCoreProps> = ({ isActive, progress, timeDi
 
     return (
         <div className="relative w-[500px] h-[500px] flex items-center justify-center">
-            {/* Outer Glow Ring (Subtle Frame) */}
-            <motion.div
-                className="absolute inset-0 rounded-full border border-white/5"
-                animate={{
-                    scale: isActive ? [1, 1.02, 1] : 1,
-                    opacity: isActive ? [0.3, 0.5, 0.3] : 0.2
-                }}
-                transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-            />
 
-            {/* Subtle Progress Arc */}
-            <svg className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none opacity-20" viewBox="0 0 100 100">
-                <motion.circle
-                    cx="50"
-                    cy="50"
-                    r="48"
-                    fill="none"
-                    stroke="#ffffff"
-                    strokeWidth="0.5"
-                    strokeDasharray="301.59"
-                    strokeDashoffset={301.59 * (1 - progress)}
-                    className="drop-shadow-[0_0_10px_rgba(255,255,255,0.3)]"
-                />
-            </svg>
 
             {/* Inner Content */}
             <div className="flex flex-col items-center z-10 w-full">

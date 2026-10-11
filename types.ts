@@ -74,6 +74,9 @@ export interface Task {
   subtasks: { id: string; title: string; completed: boolean }[];
   tags: string[];
   category?: 'objective' | 'mission'; // null/undefined -> Default/Legacy behavior
+  scheduledTime?: string; // e.g. "14:30" or "02:30 PM"
+  scheduledDate?: string; // e.g. "2026-10-11"
+  scheduledAlertEnabled?: boolean;
 }
 
 export interface Habit {
@@ -137,6 +140,22 @@ export interface UserStats {
   showGoalWidget: boolean;
   showObjectiveWidget: boolean;
   showHabitWidget: boolean;
+  scheduledItems?: ScheduledItem[];
+}
+
+export interface ScheduledItem {
+  id: string;
+  title: string;
+  targetDateTime: string; // ISO 8601 string (e.g., '2026-10-11T14:30:00')
+  timeFormatted: string; // e.g., '14:30' or '2:30 PM'
+  dateFormatted: string; // e.g., '2026-10-11'
+  description?: string;
+  category?: 'focus' | 'work' | 'study' | 'habit' | 'break' | 'urgent';
+  priority?: 'low' | 'medium' | 'high';
+  durationMinutes?: number;
+  completed?: boolean;
+  alerted?: boolean;
+  createdAt: number;
 }
 
 

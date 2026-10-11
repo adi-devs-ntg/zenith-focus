@@ -32,9 +32,7 @@ export const INITIAL_STATS: UserStats = {
   dailyGoalSeconds: 1 * 60 * 60, // 1 hour
   dreamGoalSeconds: 7 * 60 * 60,
   sessions: [],
-  tasks: [
-    { id: '1', title: 'Primary Directive', isRepeating: true, priority: 'high', totalTimeSpent: 0, completed: false, color: '#a3e635', status: 'todo', subtasks: [], tags: [] }
-  ],
+  tasks: [],
   habits: [
     { id: 'h1', name: 'Running', goal: 16, color: '#ef4444', records: {} },
     { id: 'h2', name: 'Meditation', goal: 25, color: '#8b5cf6', records: {} },
@@ -45,7 +43,11 @@ export const INITIAL_STATS: UserStats = {
     { id: 'h7', name: 'Stretching', goal: 28, color: '#a3e635', records: {} }
   ],
   journalEntries: [],
-  userProfile: null
+  userProfile: null,
+  showGoalWidget: false,
+  showObjectiveWidget: false,
+  showHabitWidget: false,
+  scheduledItems: []
 };
 
 export const getStats = async (): Promise<UserStats> => {
@@ -57,9 +59,10 @@ export const getStats = async (): Promise<UserStats> => {
         ...INITIAL_STATS,
         ...parsed,
         sessions: parsed.sessions || INITIAL_STATS.sessions,
-        tasks: parsed.tasks || INITIAL_STATS.tasks,
+        tasks: (parsed.tasks || INITIAL_STATS.tasks).filter((t: any) => t.title !== 'Primary Directive'),
         habits: parsed.habits || INITIAL_STATS.habits,
         journalEntries: parsed.journalEntries || INITIAL_STATS.journalEntries,
+        scheduledItems: parsed.scheduledItems || [],
         xp: parsed.xp ?? INITIAL_STATS.xp // Ensure xp is not undefined
       };
     }

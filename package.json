@@ -1,7 +1,7 @@
 {
   "name": "zenith-focus",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "main": "electron/main.js",
   "author": "User",
   "description": "Zenith Focus Desktop App",
@@ -9,8 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "electron:dev": "concurrently \"vite\" \"wait-on tcp:3005 && cross-env NODE_ENV=development electron .\"",
-    "electron:build": "vite build && electron-builder",
+    "electron:dev": "concurrently \"vite\" \"wait-on http-get://localhost:3005/ && cross-env NODE_ENV=development electron .\"",
+    "electron:build": "node generate-ico.js && vite build && electron-builder",
     "electron:publish": "vite build && electron-builder -p always"
   },
   "dependencies": {
@@ -26,12 +26,19 @@
     "react-dom": "^19.2.3"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^22.14.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "^5.0.0",
+    "app-builder-bin": "^4.2.0",
+    "autoprefixer": "^10.5.4",
     "concurrently": "^8.2.2",
     "cross-env": "^7.0.3",
     "electron": "^28.2.0",
     "electron-builder": "^24.9.1",
+    "postcss": "^8.5.26",
+    "tailwindcss": "^3.4.19",
     "typescript": "~5.8.2",
     "vite": "^6.2.0",
     "vite-plugin-pwa": "^0.21.1",
@@ -44,19 +51,31 @@
       {
         "provider": "github",
         "owner": "logixslayer",
-        "repo": "Zenith-Focus"
+        "repo": "zenith-focus---Copy"
       }
     ],
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "public/**/*",
+      "build/**/*"
     ],
     "directories": {
       "output": "release"
     },
     "win": {
       "target": "nsis",
-      "icon": "public/favicon.ico"
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Zenith Focus",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     },
     "cscLink": null
   }

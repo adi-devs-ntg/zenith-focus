@@ -14,10 +14,14 @@ module.exports = {
                 secondary: "#888888",
                 neon: "#CCFF00", // Acid green for accents
                 danger: "#FF3333",
+                'blueprint-dark': '#04080D',
+                'blueprint-blue': '#0B1520',
+                'blueprint-cyan': '#22d3ee',
+                'blueprint-teal': '#2dd4bf',
             },
             fontFamily: {
                 mono: ['"JetBrains Mono"', "monospace"],
-                sans: ['"Inter"', "sans-serif"],
+                sans: ['"Inter"', '"Space Grotesk"', "sans-serif"],
             },
             boxShadow: {
                 'glow': '0 0 20px rgba(204, 255, 0, 0.1)',
