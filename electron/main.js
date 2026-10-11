@@ -102,18 +102,25 @@ function saveWindowState() {
 
 function getAppIcon() {
     const candidatePaths = [
-        path.join(__dirname, '../build/icon.ico'),
-        path.join(__dirname, '../public/favicon.ico'),
-        path.join(__dirname, '../dist/favicon.ico'),
-        path.join(process.resourcesPath, 'app.asar/build/icon.ico'),
-        path.join(process.resourcesPath, 'app.asar/public/favicon.ico'),
-        path.join(process.resourcesPath, 'app.asar/dist/favicon.ico'),
         path.join(app.getAppPath(), 'build/icon.ico'),
+        path.join(app.getAppPath(), 'build/icon.png'),
+        path.join(app.getAppPath(), 'dist/favicon.ico'),
         path.join(app.getAppPath(), 'public/favicon.ico'),
-        path.join(app.getAppPath(), 'dist/favicon.ico')
+        path.join(__dirname, '../build/icon.ico'),
+        path.join(__dirname, '../build/icon.png'),
+        path.join(__dirname, '../dist/favicon.ico'),
+        path.join(__dirname, '../public/favicon.ico'),
+        path.join(process.resourcesPath, 'app.asar/build/icon.ico'),
+        path.join(process.resourcesPath, 'app.asar/build/icon.png'),
+        path.join(process.resourcesPath, 'app.asar/dist/favicon.ico'),
+        path.join(process.resourcesPath, 'app.asar/public/favicon.ico')
     ];
     for (const p of candidatePaths) {
-        if (fs.existsSync(p)) return p;
+        if (fs.existsSync(p)) {
+            const img = nativeImage.createFromPath(p);
+            if (!img.isEmpty()) return img;
+            return p;
+        }
     }
     return path.join(__dirname, '../public/favicon.ico');
 }
@@ -487,12 +494,13 @@ function createSingleHabitWidgetWindow(habitId = 'default') {
 }
 
 function createTray() {
-    const iconPath = getAppIcon();
+    const appIcon = getAppIcon();
 
     // Fallback if icon doesn't exist (avoid crash)
-    let icon = nativeImage.createFromPath(iconPath);
-    if (icon.isEmpty()) {
-        console.warn("Tray icon not found at:", iconPath);
+    let icon = typeof appIcon === 'string' ? nativeImage.createFromPath(appIcon) : appIcon;
+    if (!icon || icon.isEmpty()) {
+        console.warn("Tray icon not found, using empty/fallback");
+        icon = nativeImage.createEmpty();
     }
 
     tray = new Tray(icon);

@@ -34,6 +34,7 @@ import { SafeViewer as SafeViewerComponent } from './components/SafeViewer';
 import { ModeSelectionModal } from './components/ModeSelectionModal';
 import { ZeincyAssistant } from './components/ZeincyAssistant';
 import { speakZeincy } from './utils/cohere';
+import minimalBg from './public/minimal-bg.png';
 // Memoized heavy components to prevent interaction lag
 const Sidebar = React.memo(SidebarComponent);
 const SafeViewer = React.memo(SafeViewerComponent);
@@ -1834,13 +1835,13 @@ const App: React.FC = () => {
       <AnimatePresence>
         {isMinimalView && (
           <motion.img
-            src="/minimal-bg.png"
+            src={minimalBg}
             alt="Minimalist Background"
             initial={{ opacity: 0 }}
             animate={{ opacity: 0.4 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 1 }}
-            className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none"
+            className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none select-none"
           />
         )}
       </AnimatePresence>
