@@ -34,14 +34,45 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     onToggleTask, 
     onAddTask 
 }) => {
-    const defaultGreeting: Message = {
-        id: 'init-1',
-        sender: 'zeincy',
-        text: "Well, look who finally decided to show up. I was wondering how long you were planning to negotiate with your own potential today. I'm ZEINCY — your cognitive strategist, psychological mirror, and execution partner.\n\nI'm not here to play productivity theater or flatter your hesitation with generic cheerleading. I'm here to make you formidable. So tell me: what excuse are you currently entertaining, or are we ready to strike?",
-        timestamp: new Date()
+    // Determine greeting: First-time intro vs daily friendly check-in
+    const getInitialGreeting = (): Message => {
+        const hasIntroduced = localStorage.getItem('zenith_has_introduced') === 'true';
+        const pendingTasks = stats.tasks?.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission') || [];
+        
+        const now = new Date();
+        const hour = now.getHours();
+        const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+        if (!hasIntroduced) {
+            // First time signup / intro
+            localStorage.setItem('zenith_has_introduced', 'true');
+            return {
+                id: 'init-intro',
+                sender: 'zeincy',
+                text: "Hey! I'm ZEINCY — your personal focus companion and accountability partner.\n\nI'm here to help you stay on track, cut out distractions, and hit your goals every single day. Let's make today count! What are you planning to work on first?",
+                timestamp: new Date()
+            };
+        }
+
+        // Returning sessions: Friendly, human, contextual greeting
+        let greetingText = `${timeGreeting}! The current time is ${timeStr}.`;
+        if (pendingTasks.length > 0) {
+            const taskTitles = pendingTasks.slice(0, 3).map(t => `"${t.title}"`).join(', ');
+            greetingText += ` You have ${pendingTasks.length} objective${pendingTasks.length > 1 ? 's' : ''} on your list: ${taskTitles}. Which one should we focus on right now?`;
+        } else {
+            greetingText += " All your current objectives are clear. Ready to set a new goal or start a focus session?";
+        }
+
+        return {
+            id: 'init-daily',
+            sender: 'zeincy',
+            text: greetingText,
+            timestamp: new Date()
+        };
     };
 
-    const [messages, setMessages] = useState<Message[]>([defaultGreeting]);
+    const [messages, setMessages] = useState<Message[]>(() => [getInitialGreeting()]);
     const [input, setInput] = useState('');
     const [newObjectiveInput, setNewObjectiveInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -142,7 +173,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     const handleClearChat = () => {
         stopZeincySpeech();
         setIsSpeaking(false);
-        setMessages([{ ...defaultGreeting, timestamp: new Date() }]);
+        setMessages([getInitialGreeting()]);
     };
 
     const handleCopy = (id: string, text: string) => {

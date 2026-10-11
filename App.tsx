@@ -577,6 +577,29 @@ const App: React.FC = () => {
 
       if (stats.userProfile) setCurrentUser(stats.userProfile);
       setUserStats(stats);
+
+      // Play human startup greeting once per app launch session
+      const hasGreetedThisSession = sessionStorage.getItem('zenith_startup_greeted') === 'true';
+      const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
+      if (!hasGreetedThisSession && isVoiceOn && stats.onboardingComplete) {
+        sessionStorage.setItem('zenith_startup_greeted', 'true');
+        setTimeout(() => {
+          const now = new Date();
+          const hour = now.getHours();
+          const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+          const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const pending = (stats.tasks || []).filter(t => !t.completed && t.title !== 'Primary Directive');
+
+          let greeting = `${timeGreeting}! The current time is ${timeFormatted}.`;
+          if (pending.length > 0) {
+            const firstTask = pending[0].title;
+            greeting += ` You have ${pending.length} objective${pending.length > 1 ? 's' : ''} pending. Focus on ${firstTask} first.`;
+          } else {
+            greeting += ` All objectives are clear. Ready to begin your day?`;
+          }
+          speakZeincy(greeting);
+        }, 1200);
+      }
     };
     loadData();
   }, []);
@@ -618,6 +641,16 @@ const App: React.FC = () => {
     const newStats = { ...userStats, ...updatedFields };
     setUserStats(newStats);
     saveStats(newStats);
+
+    const hasIntroduced = localStorage.getItem('zenith_has_introduced') === 'true';
+    const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
+    if (!hasIntroduced && isVoiceOn) {
+      localStorage.setItem('zenith_has_introduced', 'true');
+      sessionStorage.setItem('zenith_startup_greeted', 'true');
+      setTimeout(() => {
+        speakZeincy("Welcome to Zenith Focus! I'm Zeincy, your personal focus buddy and thinking partner. Let's make every session count!");
+      }, 500);
+    }
   };
 
   /*
