@@ -156,6 +156,7 @@ export interface ScheduledItem {
   completed?: boolean;
   alerted?: boolean;
   createdAt: number;
+  isRepeating?: boolean; // Repeat daily
 }
 
 

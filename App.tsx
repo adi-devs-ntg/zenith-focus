@@ -15,6 +15,7 @@ import { HabitTracker } from './components/HabitTracker';
 import { JournalView as JournalViewComponent } from './components/JournalView';
 import { TacticalGrid } from './components/TacticalGrid';
 import { FocusGoal } from './components/FocusGoal';
+import { WindowControls } from './components/WindowControls';
 import { Scheduler } from './components/Scheduler';
 import { ScheduleAlertModal } from './components/ScheduleAlertModal';
 import { ScheduledItem } from './types';
@@ -51,7 +52,7 @@ const BackgroundAlert = React.lazy(() => import('./components/BackgroundAlert').
 const MiniTimerWidget = React.lazy(() => import('./components/MiniTimerWidget').then(m => ({ default: m.MiniTimerWidget })));
 // const WallpaperApp = React.lazy(() => import('./wallpaper/WallpaperApp'));
 
-import { Settings2, ShieldCheck, Zap, ShieldAlert, Activity, Skull, Mic2, ShieldX, Radio, Volume2, Loader2, MessageSquareText, Cpu, Terminal, Waves, Layout, SendHorizontal, Timer, Target, Plus, Eye, Power, TrendingUp, Maximize2, Minimize2 } from 'lucide-react';
+import { Settings2, ShieldCheck, Zap, ShieldAlert, Activity, Skull, Mic2, ShieldX, Radio, Volume2, Loader2, MessageSquareText, Terminal, Waves, Layout, SendHorizontal, Timer, Target, Plus, Eye, Power, TrendingUp, Maximize2, Minimize2 } from 'lucide-react';
 // import { GoogleGenAI, Type, FunctionDeclaration, Modality, LiveServerMessage } from "@google/genai";
 // import { Modality } from "@google/genai";
 // Temporary fix for crash:
@@ -121,6 +122,57 @@ const App: React.FC = () => {
   const [isActive, setIsActive] = useState(false);
   const [userStats, setUserStats] = useState<UserStats>(INITIAL_STATS);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+
+  // App Wallpaper & Background States
+  const [customBackground, setCustomBackground] = useState<string | null>(() => {
+    return localStorage.getItem('zenith_custom_background');
+  });
+  const [bgOpacity, setBgOpacity] = useState<number>(() => {
+    const saved = localStorage.getItem('zenith_bg_opacity');
+    return saved ? parseFloat(saved) : 0.4;
+  });
+  const [bgScope, setBgScope] = useState<'minimal' | 'all'>(() => {
+    return (localStorage.getItem('zenith_bg_scope') as 'minimal' | 'all') || 'all';
+  });
+
+  // Sidebar Glassmorphism & Text Contrast Mode (Dark vs Light Wallpapers)
+  const [isSidebarGlass, setIsSidebarGlass] = useState<boolean>(() => {
+    return localStorage.getItem('zenith_sidebar_glass') !== 'false';
+  });
+  const [textColorMode, setTextColorMode] = useState<'white' | 'black'>(() => {
+    return (localStorage.getItem('zenith_text_color_mode') as 'white' | 'black') || 'white';
+  });
+  const isBlackText = textColorMode === 'black';
+
+  // Focus Timer Display Size State
+  const [timerSize, setTimerSize] = useState<'normal' | 'large' | 'xl' | 'huge'>(() => {
+    return (localStorage.getItem('zenith_timer_size') as 'normal' | 'large' | 'xl' | 'huge') || 'normal';
+  });
+
+  const handleTimerSizeChange = (size: 'normal' | 'large' | 'xl' | 'huge') => {
+    setTimerSize(size);
+    localStorage.setItem('zenith_timer_size', size);
+  };
+
+  const handleToggleSidebarGlass = () => {
+    setIsSidebarGlass(prev => {
+      const next = !prev;
+      localStorage.setItem('zenith_sidebar_glass', next.toString());
+      return next;
+    });
+  };
+
+  const handleSetTextColorMode = (mode: 'white' | 'black') => {
+    setTextColorMode(mode);
+    localStorage.setItem('zenith_text_color_mode', mode);
+  };
+
+  // Sync Electron titleBarOverlay theme with text color mode
+  useEffect(() => {
+    if ((window as any).electronAPI?.updateTitlebarTheme) {
+      (window as any).electronAPI.updateTitlebarTheme(isBlackText);
+    }
+  }, [isBlackText]);
 
   // NOTE: backgroundDistractionAlert state removed as we use separate window now.
 
@@ -637,6 +689,64 @@ const App: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
+  // Idle Focus Nudge Watchdog: Fires every 5 minutes when user is in standby
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+    if (isActive) {
+      // Whenever a session becomes active, refresh the idle marker
+      localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    // Initialize idle start time if not already present
+    if (!localStorage.getItem('zenith_last_active_session_time')) {
+      localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+    }
+
+    const idleCheckInterval = setInterval(() => {
+      // If user is currently focusing, update the timestamp so idle countdown resets
+      if (isActiveRef.current) {
+        localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+        return;
+      }
+
+      const lastActiveTime = parseInt(localStorage.getItem('zenith_last_active_session_time') || Date.now().toString(), 10);
+      const now = Date.now();
+      const elapsedMs = now - lastActiveTime;
+      const fiveMinutesMs = 5 * 60 * 1000;
+
+      if (elapsedMs >= fiveMinutesMs) {
+        // Reset timestamp for next 5 minute interval
+        localStorage.setItem('zenith_last_active_session_time', now.toString());
+
+        const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
+        console.log(`[Idle Watchdog] 5 minutes idle threshold reached. Voice enabled: ${isVoiceOn}`);
+
+        const currentTasks = userStatsRef.current?.tasks || [];
+        const pending = currentTasks.filter(t => !t.completed && t.title !== 'Primary Directive');
+        const firstTaskName = pending[0]?.title || 'your pending objective';
+
+        const idlePrompts = [
+          `You still have not initiated any focus session. Why are you waiting? Start ${firstTaskName} right now. Lock in and see what happens.`,
+          `The clock is ticking and you are sitting in standby. No focus session is running. Attack ${firstTaskName} immediately. No drift.`,
+          `Zero minutes focused in the last interval. Stop hesitating. Hit Initiate and prove your discipline right now.`
+        ];
+        const chosenPrompt = idlePrompts[Math.floor(Math.random() * idlePrompts.length)];
+
+        setAwarenessMessage("IDLE ALERT: INITIATE FOCUS SESSION");
+        setTimeout(() => setAwarenessMessage(null), 6000);
+
+        if (isVoiceOn) {
+          speakZeincy(chosenPrompt);
+        }
+      }
+    }, 10000); // Check every 10 seconds
+
+    return () => clearInterval(idleCheckInterval);
+  }, []);
+
   const handleOnboardingComplete = (updatedFields: Partial<UserStats>) => {
     const newStats = { ...userStats, ...updatedFields };
     setUserStats(newStats);
@@ -694,7 +804,7 @@ const App: React.FC = () => {
     }
   }, []);
 
-  const triggerVerdict = useCallback((verdict: SessionVerdict) => {
+  const triggerVerdict = useCallback((verdict: SessionVerdict, suppressVoice: boolean = false) => {
     setIsActive(false);
     setSessionSecondsElapsed(0);
     const sessionType = (mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK) ? 'BREAK' : 'WORK';
@@ -853,10 +963,12 @@ const App: React.FC = () => {
     setPresenceSeconds(0);
     setTabViolations(0);
 
-    if (verdict === 'VERIFIED') {
-      speakAsJarvis("Status: Verified. Protocol complete.");
-    } else {
-      speakAsJarvis("Breach detected. Integrity compromised.");
+    if (!suppressVoice) {
+      if (verdict === 'VERIFIED') {
+        speakAsJarvis("Status: Verified. Protocol complete.");
+      } else {
+        speakAsJarvis("Breach detected. Integrity compromised.");
+      }
     }
     // Return the updated stats to allow chaining
     return newStats;
@@ -1070,7 +1182,7 @@ const App: React.FC = () => {
     setJarvisTextInput('');
   };
 
-  const handleAddTask = (taskData: any) => {
+  const handleAddTask = useCallback((taskData: any) => {
     const newTask: Task = {
       category: 'objective',
       ...taskData,
@@ -1084,116 +1196,109 @@ const App: React.FC = () => {
     };
 
     // If task has a scheduled time/date, automatically create a linked ScheduledItem so AI alerts fire at exact time
-    let updatedScheduledItems = userStats.scheduledItems || [];
-    if (taskData.scheduledTime) {
-      const today = getTodayDateString();
-      const targetDate = taskData.scheduledDate || today;
-      const targetDateTimeStr = `${targetDate}T${taskData.scheduledTime}:00`;
-      
-      const newScheduleItem: ScheduledItem = {
-        id: `sched-task-${newTask.id}`,
-        title: newTask.title,
-        targetDateTime: targetDateTimeStr,
-        timeFormatted: taskData.scheduledTimeFormatted || taskData.scheduledTime,
-        dateFormatted: targetDate,
-        description: `Objective target execution: ${newTask.title}`,
-        category: 'focus',
-        priority: newTask.priority,
-        durationMinutes: newTask.defaultDuration || 45,
-        completed: false,
-        alerted: false,
-        createdAt: Date.now()
-      };
-      updatedScheduledItems = [...updatedScheduledItems, newScheduleItem];
-    }
+    setUserStats(prev => {
+      let updatedScheduledItems = prev.scheduledItems || [];
+      if (taskData.scheduledTime) {
+        const today = getTodayDateString();
+        const targetDate = taskData.scheduledDate || today;
+        const targetDateTimeStr = `${targetDate}T${taskData.scheduledTime}:00`;
+        
+        const newScheduleItem: ScheduledItem = {
+          id: `sched-task-${newTask.id}`,
+          title: newTask.title,
+          targetDateTime: targetDateTimeStr,
+          timeFormatted: taskData.scheduledTimeFormatted || taskData.scheduledTime,
+          dateFormatted: targetDate,
+          description: `Objective target execution: ${newTask.title}`,
+          category: 'focus',
+          priority: newTask.priority,
+          durationMinutes: newTask.defaultDuration || 45,
+          completed: false,
+          alerted: false,
+          createdAt: Date.now()
+        };
+        updatedScheduledItems = [...updatedScheduledItems, newScheduleItem];
+      }
 
-    // Insert new task at the BEGINNING (Top of list)
-    const newStats = { 
-      ...userStats, 
-      tasks: [newTask, ...userStats.tasks],
-      scheduledItems: updatedScheduledItems
-    };
-    setUserStats(newStats);
-    saveStats(newStats);
+      // Insert new task at the BEGINNING (Top of list)
+      const newStats = { 
+        ...prev, 
+        tasks: [newTask, ...prev.tasks],
+        scheduledItems: updatedScheduledItems
+      };
+      saveStats(newStats);
+      return newStats;
+    });
     
     if (taskData.scheduledTime) {
       speakAsJarvis(`Objective indexed and scheduled for ${taskData.scheduledTimeFormatted || taskData.scheduledTime}. AI alert armed.`);
     } else {
       speakAsJarvis("Objective indexed.");
     }
-  };
+  }, [speakAsJarvis]);
 
-  const handleUpdateHabits = (habits: Habit[]) => {
-    const newStats = { ...userStats, habits };
-    setUserStats(newStats);
-    saveStats(newStats);
-  };
-
-  const handleToggleTask = (id: string, currentStats?: UserStats) => {
-    // Use provided stats or current state as base
-    const baseStats = currentStats || userStats;
-
-    const newTasks = baseStats.tasks.map(t => {
-      if (t.id === id) {
-        const isCompleted = !t.completed;
-        return { ...t, completed: isCompleted, completedAt: isCompleted ? Date.now() : undefined };
-      }
-      return t;
+  const handleUpdateHabits = useCallback((habits: Habit[]) => {
+    setUserStats(prev => {
+      const newStats = { ...prev, habits };
+      saveStats(newStats);
+      return newStats;
     });
+  }, []);
 
-    const newStats: UserStats = {
-      ...baseStats,
-      tasks: newTasks,
-      // XP is already updated in baseStats if passed from triggerVerdict, or stays same if just toggling
-    };
+  const handleToggleTask = useCallback((id: string, currentStats?: UserStats) => {
+    setUserStats(prev => {
+      const baseStats = currentStats || prev;
+      const newTasks = baseStats.tasks.map(t => {
+        if (t.id === id) {
+          const isCompleted = !t.completed;
+          return { ...t, completed: isCompleted, completedAt: isCompleted ? Date.now() : undefined };
+        }
+        return t;
+      });
 
-    setUserStats(newStats);
-    saveStats(newStats);
-  };
+      const newStats: UserStats = {
+        ...baseStats,
+        tasks: newTasks,
+      };
+      saveStats(newStats);
+      return newStats;
+    });
+  }, []);
 
-  const handleDeleteTask = (id: string) => {
-    const newStats = { ...userStats, tasks: userStats.tasks.filter(t => t.id !== id) };
-    if (activeTaskId === id) setActiveTaskId(null);
-    setUserStats(newStats);
-    saveStats(newStats);
-  };
+  const handleDeleteTask = useCallback((id: string) => {
+    setUserStats(prev => {
+      const newStats = { ...prev, tasks: prev.tasks.filter(t => t.id !== id) };
+      saveStats(newStats);
+      return newStats;
+    });
+    setActiveTaskId(prev => (prev === id ? null : prev));
+  }, []);
 
-  const handleUpdateTask = (updatedTask: Task) => {
-    const newStats = {
-      ...userStats,
-      tasks: userStats.tasks.map(t => t.id === updatedTask.id ? updatedTask : t)
-    };
-    setUserStats(newStats);
-    saveStats(newStats);
-  };
+  const handleUpdateTask = useCallback((updatedTask: Task) => {
+    setUserStats(prev => {
+      const newStats = {
+        ...prev,
+        tasks: prev.tasks.map(t => t.id === updatedTask.id ? updatedTask : t)
+      };
+      saveStats(newStats);
+      return newStats;
+    });
+  }, []);
 
-  const handleReorderTasks = (reorderedActiveTasks: Task[]) => {
-    // reorderedActiveTasks contains only the active objectives currently displayed.
-    // We need to merge this new order into the master list without losing completed tasks or other categories.
+  const handleReorderTasks = useCallback((reorderedActiveTasks: Task[]) => {
+    setUserStats(prev => {
+      const reorderedIds = new Set(reorderedActiveTasks.map(t => t.id));
+      const otherTasks = prev.tasks.filter(t => !reorderedIds.has(t.id));
+      const newMasterList = [...reorderedActiveTasks, ...otherTasks];
+      const newStats = { ...prev, tasks: newMasterList };
+      saveStats(newStats);
+      return newStats;
+    });
+  }, []);
 
-    // 1. Extract IDs of reordered items
-    const reorderedIds = new Set(reorderedActiveTasks.map(t => t.id));
-
-    // 2. Filter out the reordered items from the current master list
-    const otherTasks = userStats.tasks.filter(t => !reorderedIds.has(t.id));
-
-    // 3. Combine: Reordered Items (Top) + Others (Bottom/Hidden)? 
-    // Usually we want to keep the relative position of active vs inactive?
-    // Actually, DashboardObjectives shows ALL active objectives.
-    // So 'otherTasks' are basically completed tasks or non-objectives.
-
-    // We put reordered active tasks FIRST, then others. 
-    // This effectively saves the drag order.
-
-    const newMasterList = [...reorderedActiveTasks, ...otherTasks];
-
-    setUserStats({ ...userStats, tasks: newMasterList });
-    saveStats({ ...userStats, tasks: newMasterList });
-  };
-
-  const handleSelectTask = (id: string) => {
+  const handleSelectTask = useCallback((id: string) => {
     setActiveTaskId(id);
-  };
+  }, []);
 
   const handleObjectiveComplete = useCallback((stats?: UserStats) => {
     setIsActive(false);
@@ -1260,7 +1365,6 @@ const App: React.FC = () => {
     // Handle WORK session completion
     if (mode === TimerMode.POMODORO) {
       // Work Session Complete
-
       const currentSessionDuration = sessionSecondsElapsed;
 
       // Fix: Calculate total progress based on Task's real data + current session
@@ -1272,10 +1376,13 @@ const App: React.FC = () => {
 
       const ratio = presenceSeconds / (currentSessionDuration || 1);
       const verdict = calculateVerdict(ratio, currentSessionDuration, mode === TimerMode.STOPWATCH ? 0 : sessionStartTimeLeft, userStats.trustScore);
-      triggerVerdict(verdict);
+      
+      const isObjectiveMet = objectiveTargetSeconds > 0 && totalProgress >= objectiveTargetSeconds;
+      // Suppress verdict speech so only one clean announcement plays
+      triggerVerdict(verdict, true);
 
       // Check against Objective Target (target is total target for the objective)
-      if (objectiveTargetSeconds > 0 && totalProgress >= objectiveTargetSeconds) {
+      if (isObjectiveMet) {
         handleObjectiveComplete(undefined);
         return;
       }
@@ -1285,25 +1392,22 @@ const App: React.FC = () => {
       setSessionStartTimeLeft(DEFAULT_BREAK_TIME);
 
       setIsActive(true);
-      speakAsJarvis("Break protocols initiated.");
+      speakAsJarvis("Focus session verified. Break protocols initiated.");
     } else {
       const ratio = presenceSeconds / (sessionSecondsElapsed || 1);
       const verdict = calculateVerdict(ratio, sessionSecondsElapsed, mode === TimerMode.STOPWATCH ? 0 : sessionStartTimeLeft, userStats.trustScore);
-      const updatedStats = triggerVerdict(verdict);
+      // Suppress verdict speech to prevent back-to-back voice collision
+      const updatedStats = triggerVerdict(verdict, true);
 
       setIsActive(false);
       if (mode === TimerMode.STOPWATCH) {
         setTimeLeft(0);
         setSessionSecondsElapsed(0);
         setPresenceSeconds(0);
-        speakAsJarvis("Session completed.");
-      } else if (mode === TimerMode.TIMER) {
-        // The timer just reached 0 or was halted via objective
-        speakAsJarvis("Timer sequence complete.");
       }
 
       if (objectiveTargetSeconds > 0) {
-        // Fix: Still check total progress before completing even in non-Pomodoro mode!
+        // Check total progress before completing even in non-Pomodoro mode
         const activeTask = updatedStats.tasks.find(t => t.id === activeTaskId);
         const totalProgress = activeTask ? activeTask.totalTimeSpent : accumulatedSeconds;
         
@@ -1311,6 +1415,12 @@ const App: React.FC = () => {
           handleObjectiveComplete(updatedStats);
         } else {
           speakAsJarvis(`Session complete. ${Math.ceil((objectiveTargetSeconds - totalProgress) / 60)} minutes remaining for objective.`);
+        }
+      } else {
+        if (mode === TimerMode.STOPWATCH) {
+          speakAsJarvis("Session completed. Focus protocols verified.");
+        } else if (mode === TimerMode.TIMER) {
+          speakAsJarvis("Timer sequence complete. Protocol verified.");
         }
       }
     }
@@ -1808,7 +1918,7 @@ const App: React.FC = () => {
   if (!currentUser) return <LoginView onLogin={(user) => { setCurrentUser(user); setUserStats(prev => ({ ...prev, userProfile: user })); }} />;
 
   return (
-    <div className="flex h-screen bg-[#050505] text-white font-mono overflow-hidden select-none">
+    <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#050505] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
 
 
       {blockingState && (
@@ -1864,23 +1974,31 @@ const App: React.FC = () => {
         defaultDuration={pendingSelectionDuration}
       />
 
-      {/* Dynamic Background for Minimal View */}
+      {/* Dynamic Background Wallpaper (Minimal View & Everywhere) */}
       <AnimatePresence>
-        {isMinimalView && (
+        {(isMinimalView || bgScope === 'all') && (
           <motion.img
-            src={minimalBg}
-            alt="Minimalist Background"
+            key={customBackground || 'default-zenith-bg'}
+            src={customBackground || minimalBg}
+            alt="App Wallpaper"
             initial={{ opacity: 0 }}
-            animate={{ opacity: 0.4 }}
+            animate={{ opacity: isMinimalView ? bgOpacity : (bgScope === 'all' ? bgOpacity : bgOpacity * 0.7) }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 1 }}
+            transition={{ duration: 0.5 }}
             className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none select-none"
           />
         )}
       </AnimatePresence>
 
 
-      <Sidebar activeTab={activeTab} onTabChange={setActiveTab} />
+      <WindowControls isBlackText={isBlackText} />
+
+      <Sidebar 
+        activeTab={activeTab} 
+        onTabChange={setActiveTab} 
+        isGlassmorphism={isSidebarGlass}
+        isBlackText={isBlackText}
+      />
 
       <main className="flex-1 flex flex-col p-4 md:p-8 overflow-hidden relative z-10 bg-transparent transition-colors duration-500">
         <div className="flex-1 w-full h-full overflow-hidden" style={{ display: activeTab === 'safe-viewer' ? 'block' : 'none' }}>
@@ -1925,6 +2043,9 @@ const App: React.FC = () => {
                 onToggleHabitWidget={handleToggleHabitWidget}
               />
             </div>
+
+            <div className="w-full border-t border-white/10 my-3 shrink-0" />
+
             <div className="mt-auto">
               <TemporalConsistencyHeatmap stats={userStats} />
             </div>
@@ -1936,70 +2057,74 @@ const App: React.FC = () => {
             transition={{ duration: 0.5, ease: "easeInOut" }}
             className={`flex flex-col items-center h-full overflow-hidden relative ${isMinimalView ? 'col-span-12 max-w-4xl mx-auto' : 'col-span-12 lg:col-span-6'}`}
           >
-            <div className="mt-8 mb-8 text-xs tracking-[0.3em] text-secondary font-bold uppercase flex items-center gap-2 opacity-50 z-20">
-              <Cpu size={12} /> ZENITH OS V5.1.5
-            </div>
-
             <button
               onClick={(e) => { e.stopPropagation(); setIsMinimalView(!isMinimalView); }}
-              className="absolute top-0 right-0 p-3 text-gray-400 hover:text-white hover:bg-white/10 rounded-full transition-all z-50 cursor-pointer"
+              className="absolute top-2 right-2 p-2.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-full transition-all z-50 cursor-pointer"
               title={isMinimalView ? "Expand View (Show Objectives)" : "Minimal View (Focus Mode)"}
             >
               {isMinimalView ? <Maximize2 size={20} /> : <Minimize2 size={20} />}
             </button>
 
-            <motion.div layout className="flex-1 flex flex-col items-center justify-center relative">
-
-              {/* Active Objective Display */}
-              {activeTaskId && isActive && (mode === TimerMode.TIMER || mode === TimerMode.POMODORO) && !userStats.tasks.find(t => t.id === activeTaskId)?.completed && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="mb-12 mt-[-2rem] text-center"
-                >
-                  <span className="text-xs text-gray-500 font-bold uppercase tracking-[0.3em] block mb-1">Target Objective</span>
-                  <div className="text-2xl font-black uppercase tracking-widest text-white shadow-glow-sm">
-                    {userStats.tasks.find(t => t.id === activeTaskId)?.title || "UNKNOWN VECTOR"}
-                  </div>
-                </motion.div>
-              )}
-
-              {/* Timer Mode Selectors */}
-              <div className="flex gap-4 mb-8">
-                {[TimerMode.POMODORO, TimerMode.TIMER, TimerMode.STOPWATCH].map((m) => (
-                  <button
-                    key={m}
-                    disabled={isActive}
-                    onClick={() => {
-                      if (isActive) return;
-                      if (m === TimerMode.TIMER) {
-                        setMode(m);
-                        setPomodoroState(PomodoroState.WORK); // Reset any residual break state
-                        setIsTimerModalOpen(true);
-                      } else {
-                        setMode(m);
-                        setPomodoroState(PomodoroState.WORK); // Reset any residual break state
-                        handleReset(m);
-                      }
-                    }}
-                    className={`text-xs font-bold tracking-[0.2em] uppercase transition-all px-6 py-3 border rounded-sm ${mode === m ? 'text-neon border-neon/50 bg-neon/10 shadow-[0_0_15px_rgba(45,212,191,0.2)]' : 'border-transparent text-gray-500 hover:text-white hover:bg-white/5'}`}
+            <motion.div 
+              layout 
+              className={`flex-1 w-full flex flex-col items-center justify-between relative transition-all duration-300 ${
+                isMinimalView ? 'py-6 md:py-10' : 'py-3 md:py-5'
+              }`}
+            >
+              {/* TOP: Active Objective & Mode Selectors */}
+              <div className="flex flex-col items-center gap-3.5 w-full shrink-0">
+                {activeTaskId && isActive && (mode === TimerMode.TIMER || mode === TimerMode.POMODORO) && !userStats.tasks.find(t => t.id === activeTaskId)?.completed && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="text-center"
                   >
-                    {m === TimerMode.TIMER ? 'CUSTOM' : m}
-                  </button>
-                ))}
+                    <span className="text-xs text-gray-500 font-bold uppercase tracking-[0.3em] block mb-1">Target Objective</span>
+                    <div className="text-2xl font-black uppercase tracking-widest text-white shadow-glow-sm">
+                      {userStats.tasks.find(t => t.id === activeTaskId)?.title || "UNKNOWN VECTOR"}
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* Timer Mode Selectors */}
+                <div className="flex gap-4">
+                  {[TimerMode.POMODORO, TimerMode.TIMER, TimerMode.STOPWATCH].map((m) => (
+                    <button
+                      key={m}
+                      disabled={isActive}
+                      onClick={() => {
+                        if (isActive) return;
+                        if (m === TimerMode.TIMER) {
+                          setMode(m);
+                          setPomodoroState(PomodoroState.WORK); // Reset any residual break state
+                          setIsTimerModalOpen(true);
+                        } else {
+                          setMode(m);
+                          setPomodoroState(PomodoroState.WORK); // Reset any residual break state
+                          handleReset(m);
+                        }
+                      }}
+                      className={`text-xs font-bold tracking-[0.2em] uppercase transition-all px-6 py-3 border rounded-sm ${mode === m ? 'text-neon border-neon/50 bg-neon/10 shadow-[0_0_15px_rgba(45,212,191,0.2)]' : 'border-transparent text-gray-500 hover:text-white hover:bg-white/5'}`}
+                    >
+                      {m === TimerMode.TIMER ? 'CUSTOM' : m}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <FocusCore
-                isActive={isActive}
-                progress={progressRatio}
-                timeDisplay={`${Math.floor(timeLeft / 60).toString().padStart(2, '0')}:${(timeLeft % 60).toString().padStart(2, '0')}`}
-                onFastForward={handleDebugForward}
-                onRewind={handleDebugRewind}
-                statusText={isActive ? (pomodoroState === PomodoroState.WORK ? 'WORK' : 'BREAK') : undefined}
-              />
+              {/* CENTER: Main Timer Display */}
+              <div className="flex-1 flex items-center justify-center w-full my-auto py-2">
+                <FocusCore
+                  isActive={isActive}
+                  progress={progressRatio}
+                  timeDisplay={`${Math.floor(timeLeft / 60).toString().padStart(2, '0')}:${(timeLeft % 60).toString().padStart(2, '0')}`}
+                  statusText={isActive ? (pomodoroState === PomodoroState.WORK ? 'WORK' : 'BREAK') : undefined}
+                  size={timerSize}
+                />
+              </div>
 
-              {/* Manual Controls */}
-              <div className="mt-8 w-full max-w-sm">
+              {/* BOTTOM: Manual Controls */}
+              <div className="w-full max-w-sm shrink-0 pb-1 sm:pb-2">
 
                 <div className="w-full">
                   {!isActive ? (
@@ -2068,10 +2193,10 @@ const App: React.FC = () => {
             transition={{ duration: 0.5, ease: "easeInOut" }}
             className={isMinimalView 
               ? "absolute -left-[9999px] top-0 opacity-0 pointer-events-none w-[320px] h-[240px] overflow-hidden" 
-              : "col-span-12 lg:col-span-3 flex flex-col justify-between gap-4 h-full pb-2 overflow-hidden"
+              : "col-span-12 lg:col-span-3 flex flex-col justify-between gap-3 h-full pb-2 overflow-y-auto custom-scrollbar pr-0.5"
             }
           >
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2 shrink-0">
               <DisciplineLevel
                 trustScore={userStats.trustScore}
                 streak={userStats.streak || 0}
@@ -2084,6 +2209,8 @@ const App: React.FC = () => {
                 dailyGoalSeconds={userStats.dailyGoalSeconds}
               />
             </div>
+
+            <div className="w-full border-t border-white/10 shrink-0" />
 
             <div className="flex flex-col w-full animate-fadeIn shrink-0">
               <div className="flex items-center justify-between mb-4">
@@ -2114,7 +2241,9 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            <div className="relative group/goal">
+            <div className="w-full border-t border-white/10 shrink-0" />
+
+            <div className="relative group/goal shrink-0">
               <FocusGoal
                 targetSeconds={userStats.dailyGoalSeconds}
                 completedSeconds={
@@ -2132,6 +2261,8 @@ const App: React.FC = () => {
                 <Maximize2 size={14} />
               </button>
             </div>
+
+            <div className="w-full border-t border-white/10 shrink-0" />
 
             <div className="shrink-0">
               <span className="text-sm tracking-[0.2em] text-gray-400 font-bold uppercase mb-2 block">Guardian Protocol</span>
@@ -2156,6 +2287,7 @@ const App: React.FC = () => {
             stats={userStats}
             onUpdateHabits={handleUpdateHabits}
             onToggleHabitWidget={handleToggleHabitWidget}
+            isBlackText={isBlackText}
           />
         </div>
 
@@ -2188,6 +2320,31 @@ const App: React.FC = () => {
             onUpdateBlockedApps={updateBlockedApps}
             textSize={textSize}
             onTextSizeChange={setTextSize}
+            customBackground={customBackground}
+            onUpdateCustomBackground={(img) => {
+              if (img) {
+                localStorage.setItem('zenith_custom_background', img);
+              } else {
+                localStorage.removeItem('zenith_custom_background');
+              }
+              setCustomBackground(img);
+            }}
+            bgOpacity={bgOpacity}
+            onUpdateBgOpacity={(opacity) => {
+              localStorage.setItem('zenith_bg_opacity', opacity.toString());
+              setBgOpacity(opacity);
+            }}
+            bgScope={bgScope}
+            onUpdateBgScope={(scope) => {
+              localStorage.setItem('zenith_bg_scope', scope);
+              setBgScope(scope);
+            }}
+            isSidebarGlass={isSidebarGlass}
+            onToggleSidebarGlass={handleToggleSidebarGlass}
+            textColorMode={textColorMode}
+            onSetTextColorMode={handleSetTextColorMode}
+            timerSize={timerSize}
+            onTimerSizeChange={handleTimerSizeChange}
           />
         </div>
 
@@ -2242,6 +2399,13 @@ const App: React.FC = () => {
             onDeleteTask={handleDeleteTask}
             onToggleTask={handleToggleTask}
             onAddTask={handleAddTask}
+            scheduledItems={userStats.scheduledItems || []}
+            onUpdateSchedule={(updated) => {
+              const next = { ...userStats, scheduledItems: updated };
+              setUserStats(next);
+              saveStats(next);
+            }}
+            onNavigateToScheduler={() => setActiveTab('scheduler')}
           />
         </div>
 

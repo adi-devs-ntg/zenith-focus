@@ -22,7 +22,7 @@ interface DashboardObjectivesProps {
   };
 }
 
-export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
+const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
   tasks, activeTaskId, onSelectTask, onToggleTask, onAddTask, onStartFocus, isActive, onReorderTasks, onDeleteTask, onOpenCustomTimer, isSessionActive, onToggleHabitWidget, sessionContext
 }) => {
   const [isAdding, setIsAdding] = useState(false);
@@ -347,7 +347,7 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
             </span>
             <div className="h-[1px] flex-1 bg-white/10 ml-4"></div>
           </div>
-          <div className="max-h-[520px] overflow-y-auto pr-2 no-scrollbar scroll-smooth space-y-6 pb-4">
+          <div className="max-h-[520px] overflow-y-auto pr-2 no-scrollbar scroll-smooth space-y-6 pb-4 transform-gpu">
             {/* Reorder Group needs to control the list */}
             {isSessionActive ? (
               // When session is active, NO dragging allowed, just show the active one
@@ -359,7 +359,7 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                   return (
                     <div key={task.id} className="relative">
                       <div
-                        className={`relative border px-6 py-8 transition-all duration-300 select-none rounded-2xl ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
+                        className={`relative border px-6 py-8 transition-colors duration-150 select-none rounded-2xl ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
                       >
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex items-center gap-6 flex-1">
@@ -431,7 +431,7 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
                       className="relative"
                     >
                       <div
-                        className={`relative border px-6 py-8 transition-all duration-300 select-none bg-black/40 rounded-2xl group ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
+                        className={`relative border px-6 py-8 transition-colors duration-150 select-none bg-black/40 rounded-2xl group ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
                       >
                         <div className="flex items-center justify-between gap-4">
                           <div className="flex items-center gap-6 flex-1">
@@ -553,3 +553,5 @@ export const DashboardObjectives: React.FC<DashboardObjectivesProps> = ({
     </div>
   );
 };
+
+export const DashboardObjectives = React.memo(DashboardObjectivesComponent);

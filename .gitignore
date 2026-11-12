@@ -25,3 +25,7 @@ dist-ssr
 *.zip
 release/
 *.wav
+
+# Agent artifacts
+.agents/
+

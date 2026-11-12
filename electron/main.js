@@ -140,11 +140,6 @@ function createWindow() {
         minWidth: 800,
         minHeight: 600,
         show: true,
-        titleBarOverlay: {
-            color: '#050505',
-            symbolColor: '#ffffff',
-            height: 30
-        },
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
@@ -174,6 +169,18 @@ function createWindow() {
     mainWindow.on('minimize', () => {
         console.log('[Main] Main window minimized - showing mini timer');
         createMiniTimerWindow();
+    });
+
+    mainWindow.on('maximize', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('window-maximize-changed', true);
+        }
+    });
+
+    mainWindow.on('unmaximize', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('window-maximize-changed', false);
+        }
     });
 
     mainWindow.on('hide', () => {
@@ -725,6 +732,34 @@ if (gotTheLock) {
         }
     });
 
+    ipcMain.handle('window-minimize', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.minimize();
+        }
+    });
+
+    ipcMain.handle('window-maximize', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMaximized()) {
+                mainWindow.unmaximize();
+            } else {
+                mainWindow.maximize();
+            }
+            return mainWindow.isMaximized();
+        }
+        return false;
+    });
+
+    ipcMain.handle('window-close', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.close();
+        }
+    });
+
+    ipcMain.handle('is-window-maximized', () => {
+        return mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false;
+    });
+
     ipcMain.handle('focus-app', () => {
         if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
             miniTimerWindow.destroy();
@@ -898,8 +933,8 @@ if (gotTheLock) {
 
     ipcMain.handle('cohere-chat', async (event, { message, preamble, apiKey, chatHistory }) => {
         const key = apiKey || 'gyBVExmGXvTtNVK0FXkqmAelIdlbxj52FKt5hKJu';
-        // Ultra-fast low latency models first (<800ms)
-        const models = ['command-r7b-12-2024', 'c4ai-aya-23', 'command-r-08-2024'];
+        // High instruction-following models prioritized
+        const models = ['command-r-08-2024', 'command-r7b-12-2024', 'c4ai-aya-23'];
         
         for (const model of models) {
             try {
@@ -910,8 +945,8 @@ if (gotTheLock) {
                     message,
                     preamble,
                     model,
-                    temperature: 0.5,
-                    max_tokens: 300
+                    temperature: 0.7,
+                    max_tokens: 160
                 };
                 if (Array.isArray(chatHistory) && chatHistory.length > 0) {
                     payload.chat_history = chatHistory;
@@ -989,34 +1024,36 @@ if (gotTheLock) {
             };
 
             const chunks = splitTextIntoTTSChunks(cleanText, 140);
-            const audioUrls = [];
 
-            for (const chunk of chunks) {
+            // Fetch all chunks in parallel for near-instant latency
+            const fetchChunk = async (chunk) => {
                 const gapisUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${targetLang}&q=${encodeURIComponent(chunk)}`;
                 let res = await fetch(gapisUrl, {
                     headers: {
                         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
                     }
-                });
+                }).catch(() => null);
 
-                if (!res.ok) {
+                if (!res || !res.ok) {
                     const fallbackUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${targetLang}&client=tw-ob`;
                     res = await fetch(fallbackUrl, {
                         headers: {
                             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
                             'Referer': 'https://translate.google.com/'
                         }
-                    });
+                    }).catch(() => null);
                 }
 
-                if (res.ok) {
+                if (res && res.ok) {
                     const arrayBuffer = await res.arrayBuffer();
                     const base64Audio = Buffer.from(arrayBuffer).toString('base64');
-                    audioUrls.push(`data:audio/mp3;base64,${base64Audio}`);
-                } else {
-                    console.error(`[Google TTS Main] Failed to fetch chunk status ${res.status}`);
+                    return `data:audio/mp3;base64,${base64Audio}`;
                 }
-            }
+                return null;
+            };
+
+            const chunkResults = await Promise.all(chunks.map(chunk => fetchChunk(chunk)));
+            const audioUrls = chunkResults.filter(Boolean);
 
             if (audioUrls.length === 0) {
                 return { success: false, error: 'Failed to synthesize Google voice chunks' };
@@ -1127,6 +1164,43 @@ if (gotTheLock) {
         }
     }, 5000); // 5s interval to save massive CPU cycles (was 1.5s)
 });
+
+    // ── Payment: open checkout URL in system browser ──────────────────────
+    const { shell } = require('electron');
+
+    ipcMain.handle('open-external', async (event, url) => {
+        // Whitelist only trusted domains for security
+        const allowedHosts = [
+            'checkout.stripe.com',
+            'razorpay.com',
+            'api.razorpay.com',
+            'github.com',
+            'zenithfocus.app',
+            'localhost'
+        ];
+        try {
+            const parsed = new URL(url);
+            const isAllowed = allowedHosts.some(host => parsed.hostname === host || parsed.hostname.endsWith('.' + host));
+            if (!isAllowed) {
+                console.warn('[Main] Blocked external URL (not whitelisted):', url);
+                return { success: false, error: 'URL not in whitelist' };
+            }
+            await shell.openExternal(url);
+            return { success: true };
+        } catch (e) {
+            console.error('[Main] Failed to open external URL:', e);
+            return { success: false, error: e.message };
+        }
+    });
+
+    // ── Subscription status refresh IPC ───────────────────────────────────
+    ipcMain.handle('subscription-updated', async () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('subscription-updated');
+        }
+        return { success: true };
+    });
+    // ─────────────────────────────────────────────────────────────────────
 
     app.on('window-all-closed', () => {
         if (process.platform !== 'darwin' && !goalWidgetWindow && !objectiveWidgetWindow && !habitWidgetWindow) {

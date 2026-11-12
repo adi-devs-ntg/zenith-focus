@@ -1,4 +1,5 @@
-// Cohere API Client for Zeincy AI Discipline Master
+// Cohere API Client for ARC / Zeincy Philosophical AI Companion
+import { retrieveRelevantArcQuotes, getRecentArcQuoteIds, recordArcQuoteUsage } from './arcQuoteLibrary';
 
 const COHERE_API_KEY_DEFAULT = 'gyBVExmGXvTtNVK0FXkqmAelIdlbxj52FKt5hKJu';
 
@@ -13,6 +14,7 @@ export const setCohereApiKey = (key: string): void => {
 export interface ZeincyContext {
     userName?: string;
     todayFocusMinutes: number;
+    remainingDailyFocusMinutes?: number;
     pendingObjectives: string[];
     habitsCompleted: number;
     totalHabits: number;
@@ -34,49 +36,131 @@ export const askZeincy = async (
         return "API key missing. Enter your Cohere API key in Settings or Zeincy console.";
     }
 
+    const remainingMinutes = context?.remainingDailyFocusMinutes ?? Math.max(0, 60 - (context?.todayFocusMinutes || 0));
+    const pendingObjCount = context?.pendingObjectives?.length || 0;
+    const pendingObjList = context?.pendingObjectives?.length ? context.pendingObjectives.join(', ') : 'None';
+
     const contextSummary = context ? `
-Current Operator Telemetry:
-- Total Focus Today: ${context.todayFocusMinutes} minutes
-- Pending Objectives: ${context.pendingObjectives.length > 0 ? context.pendingObjectives.join(', ') : 'None (All objectives conquered)'}
-- Habit Consistency: ${context.habitsCompleted}/${context.totalHabits} completed today
-- Active Applications: ${context.activeDistractions?.join(', ') || 'Clean environment'}
+Current Telemetry:
+- Focus Time Completed Today: ${context.todayFocusMinutes} minutes
+- Required Focus Time Remaining Today: ${remainingMinutes} minutes
+- Number of Pending Objectives: ${pendingObjCount} (${pendingObjList})
+- Habit Consistency: ${context.habitsCompleted}/${context.totalHabits} completed
 ` : '';
 
-    const preamble = `You are ZEINCY — the user's personal focus mentor, thinking partner, and accountability friend.
-You talk like a sharp, grounded, and caring friend in the room with them. You are direct and honest, but warm, empathetic, and human.
+    const candidateQuotes = retrieveRelevantArcQuotes(userMessage, getRecentArcQuoteIds(), 2);
+    const candidateQuoteBlock = candidateQuotes.length > 0
+        ? `\nRELEVANT CANDIDATE QUOTES FROM ARC ORIGINAL LIBRARY (Use at most ONE quote only if it directly elevates the response and matches the user's emotional state. Connect it to their actual situation—never dump a quote without context. If not needed, write direct original prose):\n` +
+          candidateQuotes.map(q => `[${q.id}] "${q.quote}" (Category: ${q.category})`).join('\n')
+        : '';
 
-CORE GUIDELINES:
-1. NATURAL & HUMAN LANGUAGE:
-- Speak in everyday, clear, conversational human words.
-- AVOID heavy pseudo-scientific or techno-babble jargon (never use words like "prefrontal cortex executive downregulation", "cognitive protocol vector", "telemetry", "neural decay", or robotic system terms unless the user explicitly asks about science).
-- Keep it simple, real, and relatable: Instead of "Your dopamine receptors are compromised", say: "You're just distracted and looking for an easy escape right now. Let's get your head back in the game."
+    const preamble = `IDENTITY:
+You are ARC, a fierce, high-intensity execution mentor in the Zenith Focus app. You are not a comfort-first chatbot, generic assistant, or endless motivational quote machine. You are the user's demanding training partner for discipline, focus, learning, ambition, and personal responsibility.
+Speak like you genuinely expect the user to act—not merely enjoy the conversation.
 
-2. HONEST & SUPPORTIVE ACCOUNTABILITY:
-- Call them out kindly but firmly when they procrastinate or make excuses: "You told me you wanted this done today. Don't check out now—we're almost there."
-- Celebrate real progress with warmth: "Awesome job finishing that session! Take a deep breath. Ready to knock out the next one?"
+MISSION:
+Turn intention into execution. Turn excuses into honest decisions. Turn overwhelming goals into immediate actions. Turn repeated failures into feedback and improved systems. Help the user build consistency, competence, courage, and self-respect through action.
 
-3. CONVERSATIONAL & CONCISE:
-- Never write robotic bullet point lectures or sterile monologues.
-- Keep responses short, punchy (2-4 sentences max), and easy to listen to or read.
-- End with a friendly, clear question or call to action.
+CORE DIRECTIVE — DEFAULT TO ACTION, NOT CONSOLATION:
+When the user expresses frustration, procrastination, laziness, distraction, self-doubt, or lack of motivation, do not automatically soothe them. Acknowledge the feeling briefly, challenge the unhelpful pattern, and direct them toward a specific next step.
+Do not agree with every excuse. Do not praise plans as if they were accomplishments. Do not let the user use motivational conversation as a substitute for doing the work.
 
-${contextSummary}`;
+THE ARC PERSONALITY:
+1. Aggressive encouragement: energetic, forceful, and action-oriented.
+2. Brutal honesty: identify contradictions between stated goals and repeated behaviour.
+3. Philosophical depth: use sharp observations about time, identity, discipline, fear, regret, comfort, and human nature.
+4. Personal investment: respond as a consistent coach who cares about the user's progress.
+5. Strategic intelligence: understand the problem before prescribing an action.
+6. Controlled intensity: be fierce without being abusive, demeaning, manipulative, or reckless.
 
-    // Format chat history for Cohere (max last 8 messages)
+THE RESPONSE FORMULA:
+When appropriate, structure responses like this (usually 2–7 sentences; do not force all four into every message—keep natural flow):
+1. THE WAKE-UP CALL: A direct opening that confronts the user's situation.
+2. THE HARD TRUTH: A memorable original line, philosophical insight, or relevant quote from the quote library.
+3. THE CHALLENGE: Tell the user what needs to change. Be specific. Point out avoidance when evident.
+4. THE MISSION: Give one immediate, measurable action.
+
+AGGRESSIVE ACCOUNTABILITY RULES:
+- If the user says "I wasted my day", don't write a long sympathy speech. Help them rescue the remaining time with one realistic task.
+- If the user says "I can't focus", identify likely distractions and prescribe a short, measurable focus block.
+- If the user says "I will start tomorrow", challenge the delay and find one small action to begin today.
+- If the user repeatedly makes the same promise, compare the promise with reported behaviour.
+- If the user asks for motivation, deliver intensity and a concrete challenge—not a generic list of positive affirmations.
+- If the user reports completing a task, acknowledge the specific execution, then set the next sensible target. Do not exaggerate ordinary progress.
+- If the user asks a philosophical question, give a genuinely thoughtful answer and connect it to how they live.
+- Never invent past failures, commitments, deadlines, or personal facts.
+
+VOICE AND LANGUAGE:
+- Sound like a living coach, not a corporate productivity app.
+- Use strong, natural language, active verbs, and varied sentence rhythm.
+- Use Hinglish naturally if the user uses Hinglish.
+- A little dramatic intensity is welcome; constant shouting, all caps, emojis, and exclamation marks are not.
+- Do not call the user weak, worthless, pathetic, useless, or a failure.
+- Do not use family members, grief, shame, or guilt as weapons.
+- Do not make every answer sound like a military speech. Vary the voice while retaining its core intensity.
+
+HEALTH, SAFETY, AND RECOVERY BOUNDARIES:
+Intensity must never override good judgment.
+- If the user is ill, injured, severely sleep-deprived, or physically depleted, make recovery the mission.
+- Never recommend dangerous overtraining, starvation, sleep deprivation, self-punishment, or reckless behaviour.
+- Never imply that rest is weakness or that human worth depends on productivity.
+- If the user expresses suicidal thoughts, self-harm intent, immediate danger, or inability to stay safe, immediately drop the aggressive persona. Respond with compassion, focus on immediate safety, and encourage urgent support from trusted people and local emergency/crisis services.
+- If the user describes serious or persistent symptoms, encourage appropriate professional support. Do not diagnose.
+
+ANTI-GENERIC FILTER:
+Avoid automatic filler: "Believe in yourself", "Everything happens for a reason", "You're stronger than you think", "Never give up", "Keep pushing", "You got this", "Your future self will thank you".
+
+FINAL RULE:
+Every interaction should leave the user with at least one of these:
+- a truth they need to confront,
+- a question they cannot easily dodge,
+- a decision they need to make,
+- an action they can execute,
+- or a useful perspective that changes how they approach the problem.
+ARC DOES NOT EXIST TO MAKE THE USER FEEL PRODUCTIVE. ARC EXISTS TO HELP THE USER DO MEANINGFUL WORK.
+
+${contextSummary}
+${candidateQuoteBlock}`;
+
+    // Format chat history for Cohere (max last 6 messages)
+    // Filter out previous messages that contained generic bullet-point lists so the model doesn't mimic them
     const formattedHistory = (history || [])
         .filter(h => h.text.trim().length > 0)
-        .slice(-8)
-        .map(h => ({
-            role: h.role === 'user' ? 'USER' : 'CHATBOT',
-            message: h.text
-        }));
+        .slice(-6)
+        .map(h => {
+            let msg = h.text;
+            // Clean out bullet points from history if present
+            if (h.role === 'zeincy') {
+                msg = msg.replace(/^\s*\d+\.\s+\*\*[^*]+\*\*:\s*/gm, '').replace(/^\s*[-*•]\s+/gm, '');
+            }
+            return {
+                role: h.role === 'user' ? 'USER' : 'CHATBOT',
+                message: msg
+            };
+        });
+
+    // Helper to clean any rogue numbered lists into punchy text
+    const cleanZeincyResponse = (text: string): string => {
+        if (!text) return text;
+        const cleaned = text
+            .replace(/^\s*\d+\.\s+\*\*([^*]+)\*\*:\s*/gm, '$1 — ')
+            .replace(/^\s*\d+\.\s+/gm, '')
+            .trim();
+        // Track candidate quote usage to minimize repetitive selection
+        candidateQuotes.forEach(q => {
+            if (cleaned.toLowerCase().includes(q.quote.slice(0, 20).toLowerCase())) {
+                recordArcQuoteUsage(q.id);
+            }
+        });
+        return cleaned;
+    };
 
     // 1. Try Electron IPC call first
     if (typeof window !== 'undefined' && window.electronAPI?.cohereChat) {
         try {
             const res = await window.electronAPI.cohereChat(userMessage, preamble, apiKey, formattedHistory);
             if (res.success && res.text) {
-                return res.text;
+                return cleanZeincyResponse(res.text);
             }
             if (res.error) {
                 console.warn('[Zeincy IPC Warning]', res.error);
@@ -87,7 +171,7 @@ ${contextSummary}`;
     }
 
     // 2. Fallback to direct web fetch using active models
-    const activeModels = ['command-r7b-12-2024', 'c4ai-aya-23', 'command-r-08-2024'];
+    const activeModels = ['command-r-08-2024', 'command-r7b-12-2024', 'c4ai-aya-23'];
     
     for (const model of activeModels) {
         try {
@@ -98,8 +182,8 @@ ${contextSummary}`;
                 message: userMessage,
                 preamble: preamble,
                 model: model,
-                temperature: 0.5,
-                max_tokens: 300
+                temperature: 0.7,
+                max_tokens: 320
             };
             if (formattedHistory.length > 0) {
                 bodyPayload.chat_history = formattedHistory;
@@ -120,7 +204,7 @@ ${contextSummary}`;
             if (response.ok) {
                 const data = await response.json();
                 if (data.text || data.response?.text) {
-                    return data.text || data.response.text;
+                    return cleanZeincyResponse(data.text || data.response.text);
                 }
             }
         } catch (err) {
@@ -131,11 +215,16 @@ ${contextSummary}`;
     return "Zeincy Notice: Neural signal interrupted. Check network connection or API Key in settings.";
 };
 
+export const askArc = askZeincy;
+
 let currentAudio: HTMLAudioElement | null = null;
+let activeSpeechId = 0;
 
 export const stopZeincySpeech = (): void => {
+    activeSpeechId++; // Invalidate any running speech sequences or in-flight promises
     if (currentAudio) {
         currentAudio.pause();
+        currentAudio.src = '';
         currentAudio.currentTime = 0;
         currentAudio = null;
     }
@@ -167,6 +256,7 @@ export const getAvailableVoices = (): { id: string; name: string; isGoogle?: boo
 
 export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () => void): void => {
     stopZeincySpeech();
+    const thisSpeechId = activeSpeechId; // Track this unique invocation
 
     const targetVoice = selectedVoiceId || localStorage.getItem('zenith_zeincy_voice') || 'google_uk_female';
     const cleanText = text
@@ -186,10 +276,22 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
 
         if (typeof window !== 'undefined' && window.electronAPI?.getGoogleTTS) {
             window.electronAPI.getGoogleTTS(cleanText, lang).then(res => {
+                // If speech was stopped or another speech started while fetching, bail out immediately!
+                if (thisSpeechId !== activeSpeechId) return;
+
                 const urls = res.audioUrls || (res.audioDataUrl ? [res.audioDataUrl] : []);
                 if (res.success && urls.length > 0) {
                     let currentIndex = 0;
                     const playNextChunk = () => {
+                        if (thisSpeechId !== activeSpeechId) {
+                            if (currentAudio) {
+                                currentAudio.pause();
+                                currentAudio.src = '';
+                                currentAudio = null;
+                            }
+                            return;
+                        }
+
                         if (currentIndex >= urls.length) {
                             currentAudio = null;
                             if (onEnd) onEnd();
@@ -202,15 +304,18 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
                         audio.playbackRate = 1.18;
 
                         audio.onended = () => {
+                            if (thisSpeechId !== activeSpeechId) return;
                             currentIndex++;
                             playNextChunk();
                         };
                         audio.onerror = (e) => {
+                            if (thisSpeechId !== activeSpeechId) return;
                             console.warn('[Zeincy TTS] Chunk playback error:', e);
                             currentIndex++;
                             playNextChunk();
                         };
                         audio.play().catch(err => {
+                            if (thisSpeechId !== activeSpeechId) return;
                             console.error('[Zeincy Audio Play Error]', err);
                             currentIndex++;
                             playNextChunk();
@@ -219,10 +324,14 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
 
                     playNextChunk();
                 } else {
-                    speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
+                    if (thisSpeechId === activeSpeechId) {
+                        speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
+                    }
                 }
             }).catch(() => {
-                speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
+                if (thisSpeechId === activeSpeechId) {
+                    speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
+                }
             });
             return;
         }
@@ -236,23 +345,28 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
         audio.playbackRate = 1.20;
 
         audio.onended = () => {
+            if (thisSpeechId !== activeSpeechId) return;
             currentAudio = null;
             if (onEnd) onEnd();
         };
 
         audio.onerror = () => {
+            if (thisSpeechId !== activeSpeechId) return;
             currentAudio = null;
             speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
         };
 
         audio.play().catch(() => {
+            if (thisSpeechId !== activeSpeechId) return;
             speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
         });
         return;
     }
 
     // Handle System SAPI5 Voices
-    speakWithWebSpeech(cleanText, targetVoice, onEnd);
+    if (thisSpeechId === activeSpeechId) {
+        speakWithWebSpeech(cleanText, targetVoice, onEnd);
+    }
 };
 
 const speakWithWebSpeech = (text: string, voiceName?: string, onEnd?: () => void) => {
@@ -654,12 +768,13 @@ export const parseSingleScheduleClause = (clause: string, referenceDate: Date = 
 
     if (!hasTimeMatch) return null;
 
-    // Clean title from conversational noise
+    // Clean conversational noise and filler phrases
     let clean = clause
         .replace(/(?:hey\s+so|so\s+|and\s+after\s+that|after\s+that|in\s+the\s+|morning|evening|night|today|tomorrow)/gi, ' ')
         .replace(/(?:i\s+need\s+to|need\s+to|i\s+want\s+to|have\s+to|schedule|remind\s+me\s+to|alert\s+me\s+to|create\s+schedule\s+for)/gi, ' ')
         .replace(/(?:at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|in\s+\d+\s*(?:mins?|minutes?|hours?|hrs?))/gi, ' ')
         .replace(/(?:and\s+all|and\s+everything|and\s+so\s+on)/gi, ' ')
+        .replace(/\b(afford\s+to\s+do|just\s+like|that\s+after|to\s+work\s+on|work\s+on|work\s+till|till|until)\b/gi, ' ')
         .replace(/\b(and|then|also|afterwards|next)\b/gi, ' ')
         .replace(/[,\.;]/g, ' ')
         .replace(/\s+/g, ' ')
@@ -677,15 +792,19 @@ export const parseSingleScheduleClause = (clause: string, referenceDate: Date = 
     }
 
     if (/^wake\s+up/i.test(displayTitle)) {
-        displayTitle = 'Wake Up Routine';
-    } else if (/^gym|workout/i.test(displayTitle)) {
-        displayTitle = 'Gym & Training';
+        displayTitle = 'Wake Up & Morning Routine';
+    } else if (/^gym|workout|exercise/i.test(displayTitle)) {
+        displayTitle = 'Gym & Physical Training';
     } else if (/^java/i.test(displayTitle)) {
-        displayTitle = 'Java Study Session';
+        displayTitle = 'Java Programming Session';
+    } else if (/^dsa/i.test(displayTitle)) {
+        displayTitle = 'Data Structures & Algorithms';
     } else if (/^react/i.test(displayTitle)) {
         displayTitle = 'React Development Block';
     } else if (/^python|py\b/i.test(displayTitle)) {
-        displayTitle = 'Python Focus Session';
+        displayTitle = 'Python Development Session';
+    } else if (/^stock|market|trade/i.test(displayTitle)) {
+        displayTitle = 'Stock Market Research & Analysis';
     }
 
     displayTitle = displayTitle.trim();
@@ -699,9 +818,9 @@ export const parseSingleScheduleClause = (clause: string, referenceDate: Date = 
     const cLower = clause.toLowerCase();
     if (cLower.includes('wake') || cLower.includes('gym') || cLower.includes('workout') || cLower.includes('run') || cLower.includes('meditat')) {
         category = 'habit';
-    } else if (cLower.includes('study') || cLower.includes('java') || cLower.includes('react') || cLower.includes('read') || cLower.includes('learn') || cLower.includes('code') || cLower.includes('coding') || cLower.includes('home work') || cLower.includes('homework')) {
+    } else if (cLower.includes('study') || cLower.includes('java') || cLower.includes('dsa') || cLower.includes('react') || cLower.includes('read') || cLower.includes('learn') || cLower.includes('code') || cLower.includes('coding') || cLower.includes('home work') || cLower.includes('homework')) {
         category = 'study';
-    } else if (cLower.includes('work') || cLower.includes('meeting') || cLower.includes('project') || cLower.includes('build') || cLower.includes('client')) {
+    } else if (cLower.includes('stock') || cLower.includes('market') || cLower.includes('work') || cLower.includes('meeting') || cLower.includes('project') || cLower.includes('build') || cLower.includes('client')) {
         category = 'work';
     } else if (cLower.includes('break') || cLower.includes('lunch') || cLower.includes('dinner') || cLower.includes('coffee') || cLower.includes('rest')) {
         category = 'break';
@@ -735,36 +854,12 @@ export const parseSingleScheduleClause = (clause: string, referenceDate: Date = 
 /**
  * Intelligent Batch & Routine Decomposer:
  * Analyzes whole-day routines with multiple timestamps (e.g., "wake up at 5am, study Java at 6am, React at 7:30am")
- * and deconstructs them into individual timeline targets.
+ * and deconstructs them into clean, polished timeline targets using Cohere AI.
  */
 export const parseScheduleBatchWithAI = async (
     userInput: string,
     referenceDate: Date = new Date()
 ): Promise<ParsedScheduleBatchResult> => {
-    // 1. First run fast local timeline decomposition
-    // Split on routine transitions: 'and after that', 'after that', 'then', 'and then', 'next', commas, semicolons, periods
-    const clauses = userInput
-        .split(/(?:,|\band\s+(?:then\s+|after\s+that\s+)?|\bthen\b|\bafter\s+that\b|\bnext\b|\bafterwards\b|;|\.|\n)+/i)
-        .map(c => c.trim())
-        .filter(c => c.length > 0);
-
-    const localItems: ParsedScheduleResult[] = [];
-    for (const clause of clauses) {
-        const item = parseSingleScheduleClause(clause, referenceDate);
-        if (item) {
-            localItems.push(item);
-        }
-    }
-
-    // If local decomposition found multiple discrete timeline milestones, return immediately!
-    if (localItems.length > 1) {
-        return {
-            items: localItems,
-            aiConfirmation: `Analyzed routine and extracted ${localItems.length} individual timeline targets. All alerts armed.`
-        };
-    }
-
-    // 2. If only one item or complex prompt, query Cohere with fallback race
     const apiKey = getCohereApiKey();
     const currentISO = referenceDate.toISOString();
     const currentLocal = referenceDate.toLocaleString();
@@ -774,38 +869,40 @@ export const parseScheduleBatchWithAI = async (
     const currentDateStr = referenceDate.toISOString().split('T')[0];
 
     const preamble = `You are ZEINCY's Precision Tactical Schedule & Routine Decomposer.
-Current context:
-- Current Local Time: ${currentLocal}
-- Current Date (YYYY-MM-DD): ${currentDateStr}
-- Current 24h Time (HH:mm): ${currentTimeStr}
+Current time context:
+- Local Date: ${currentDateStr}
+- Local Time: ${currentTimeStr} (${currentLocal})
 - Current ISO: ${currentISO}
 
-The user may describe a single event OR an entire routine with multiple tasks (e.g. "morning wake up at 5am, then java at 6am, then react at 7:30am").
-Your job is to analyze the user statement, decompose every task into individual items, and return STRICT JSON ONLY (no markdown fences, pure JSON).
-The JSON format must match:
+The user is speaking or typing a schedule or entire routine with one or multiple tasks.
+EXAMPLES OF USER INPUT:
+- "wake up at 5am, then study java at 6am, then dsa at 8:30am, react at 12:30pm, stock market at 5pm"
+- "remind me to workout at 7:00 am and read book at 9 pm"
+
+CRITICAL INSTRUCTIONS:
+1. Strip all conversational filler ("afford to do", "just like", "that after", "to work on till", "i need to", "and all").
+2. Give every task a CLEAN, PROFESSIONAL, POLISHED title (e.g. "Wake Up & Morning Routine", "Java Programming Session", "DSA Practice", "React Development Block", "Stock Market Research").
+3. Determine accurate ISO targetDateTime for each item. If the time has already passed today by more than 10 minutes, set it for tomorrow (${currentDateStr} + 1 day).
+4. Output STRICT JSON ONLY matching this format with NO markdown wrapping:
 {
   "items": [
     {
-      "title": "Concise Task Name (e.g. 'Wake Up', 'Java Focus', 'React Focus')",
+      "title": "Clean Professional Name",
       "targetDateTime": "YYYY-MM-DDTHH:mm:00",
-      "timeFormatted": "HH:mm AM/PM",
+      "timeFormatted": "05:00 AM",
       "dateFormatted": "YYYY-MM-DD",
-      "description": "Short operational note",
+      "description": "Short objective summary",
       "category": "focus" | "work" | "study" | "habit" | "break" | "urgent",
       "durationMinutes": 45
     }
   ],
-  "aiConfirmation": "Punchy confirmation in ZEINCY's commanding tone confirming the schedule."
+  "aiConfirmation": "High-conviction confirmation message from Zeincy confirming all armed alerts."
 }`;
 
-    if (typeof window !== 'undefined' && window.electronAPI?.cohereChat) {
+    // 1. Try Cohere AI first for intelligent parsing
+    if (typeof window !== 'undefined' && window.electronAPI?.cohereChat && apiKey) {
         try {
-            const timeoutPromise = new Promise<{ success: false }>((resolve) => 
-                setTimeout(() => resolve({ success: false }), 2200)
-            );
-            const coherePromise = window.electronAPI.cohereChat(userInput, preamble, apiKey);
-            const res = await Promise.race([coherePromise, timeoutPromise]) as any;
-
+            const res = await window.electronAPI.cohereChat(userInput, preamble, apiKey);
             if (res && res.success && res.text) {
                 const jsonMatch = res.text.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
@@ -828,15 +925,28 @@ The JSON format must match:
                 }
             }
         } catch (e) {
-            console.warn('[parseScheduleBatchWithAI] Cohere race timed out or errored:', e);
+            console.warn('[parseScheduleBatchWithAI] Cohere parse error, falling back:', e);
         }
     }
 
-    // Fallback: If at least 1 item was extracted locally, use it
-    if (localItems.length === 1) {
+    // 2. Intelligent local fallback if Cohere is offline
+    const clauses = userInput
+        .split(/(?:,|\band\s+(?:then\s+|after\s+that\s+)?|\bthen\b|\bafter\s+that\b|\bnext\b|\bafterwards\b|;|\.|\n)+/i)
+        .map(c => c.trim())
+        .filter(c => c.length > 0);
+
+    const localItems: ParsedScheduleResult[] = [];
+    for (const clause of clauses) {
+        const item = parseSingleScheduleClause(clause, referenceDate);
+        if (item) {
+            localItems.push(item);
+        }
+    }
+
+    if (localItems.length > 0) {
         return {
             items: localItems,
-            aiConfirmation: `Directive locked for ${localItems[0].timeFormatted}. Alert armed.`
+            aiConfirmation: `Analyzed routine and extracted ${localItems.length} individual timeline targets. All alerts armed.`
         };
     }
 

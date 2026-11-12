@@ -98,3 +98,151 @@ body.text-size-xl { --text-scale: 1.3; }
 .text-\[8px\] { font-size: calc(8px * var(--text-scale)) !important; }
 .text-\[10px\] { font-size: calc(10px * var(--text-scale)) !important; }
 .text-\[11px\] { font-size: calc(11px * var(--text-scale)) !important; }
+
+/* --- Black Text Mode (For Light & White Wallpapers) --- */
+/* True frosted translucent glassmorphism with low opacity, allowing wallpapers to show through beautifully */
+.black-text-mode {
+    color: #09090b !important;
+}
+
+.black-text-mode .text-white,
+.black-text-mode .text-zinc-100,
+.black-text-mode .text-zinc-200,
+.black-text-mode .text-zinc-300,
+.black-text-mode .text-gray-100,
+.black-text-mode .text-gray-200,
+.black-text-mode .text-gray-300,
+.black-text-mode .text-primary {
+    color: #09090b !important;
+}
+
+.black-text-mode .text-white\/90,
+.black-text-mode .text-white\/80,
+.black-text-mode .text-white\/70,
+.black-text-mode .text-zinc-300\/90 {
+    color: rgba(9, 9, 11, 0.88) !important;
+}
+
+.black-text-mode .text-gray-400,
+.black-text-mode .text-gray-500,
+.black-text-mode .text-zinc-400,
+.black-text-mode .text-zinc-500,
+.black-text-mode .text-secondary {
+    color: #4b5563 !important;
+}
+
+.black-text-mode .text-white\/50,
+.black-text-mode .text-white\/40,
+.black-text-mode .text-white\/30,
+.black-text-mode .text-gray-600 {
+    color: rgba(9, 9, 11, 0.55) !important;
+}
+
+/* Glassmorphism: Outer cards, headers, containers (frosted, translucent, low opacity) */
+.black-text-mode .bg-white\/\[0\.02\],
+.black-text-mode .bg-white\/\[0\.03\],
+.black-text-mode .bg-white\/\[0\.05\],
+.black-text-mode .bg-white\/\[0\.06\],
+.black-text-mode .bg-white\/5,
+.black-text-mode .bg-white\/10 {
+    background-color: rgba(255, 255, 255, 0.22) !important;
+    backdrop-filter: blur(24px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(160%) !important;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04) !important;
+}
+
+/* Glassmorphism: Inner tiles, sub-cards, list items, task cards (pure translucent surface, NO nested backdrop-filter to prevent compositor stutter/flicker) */
+.black-text-mode .bg-black\/20,
+.black-text-mode .bg-black\/30,
+.black-text-mode .bg-black\/40,
+.black-text-mode .bg-black\/50,
+.black-text-mode .bg-black\/60,
+.black-text-mode .bg-black\/70,
+.black-text-mode .bg-black\/80,
+.black-text-mode .bg-\[\#111\],
+.black-text-mode .bg-\[\#0A0A0A\],
+.black-text-mode .bg-surface,
+.black-text-mode .bg-surface-900\/40 {
+    background-color: rgba(255, 255, 255, 0.38) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* Glass borders: Sleek subtle edges with clean contrast, NO heavy 32px drop-shadows on moving items */
+.black-text-mode .border-white\/\[0\.04\],
+.black-text-mode .border-white\/\[0\.05\],
+.black-text-mode .border-white\/\[0\.06\],
+.black-text-mode .border-white\/\[0\.08\],
+.black-text-mode .border-white\/10,
+.black-text-mode .border-white\/15,
+.black-text-mode .border-white\/20,
+.black-text-mode .border-white\/30,
+.black-text-mode .border-\[\#1a1a1a\],
+.black-text-mode .border-\[\#1F1F1F\],
+.black-text-mode .border-surface-800 {
+    border-color: rgba(0, 0, 0, 0.08) !important;
+    box-shadow: none !important;
+}
+
+/* Glass buttons & pill hover states */
+.black-text-mode .hover\:border-white\/15:hover,
+.black-text-mode .hover\:border-white\/20:hover,
+.black-text-mode .hover\:border-white\/30:hover {
+    border-color: rgba(0, 0, 0, 0.22) !important;
+    box-shadow: none !important;
+}
+
+.black-text-mode .hover\:bg-black\/40:hover,
+.black-text-mode .hover\:bg-white\/\[0\.06\]:hover,
+.black-text-mode .hover\:bg-white\/\[0\.08\]:hover,
+.black-text-mode .hover\:bg-white\/\[0\.1\]:hover,
+.black-text-mode .hover\:bg-white\/10:hover,
+.black-text-mode .hover\:bg-white\/20:hover {
+    background-color: rgba(255, 255, 255, 0.55) !important;
+}
+
+/* Form inputs & textareas in glass style */
+.black-text-mode input,
+.black-text-mode textarea {
+    background-color: rgba(255, 255, 255, 0.35) !important;
+    backdrop-filter: blur(20px) !important;
+    -webkit-backdrop-filter: blur(20px) !important;
+    color: #09090b !important;
+    border-color: rgba(255, 255, 255, 0.5) !important;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.02) !important;
+}
+.black-text-mode input::placeholder,
+.black-text-mode textarea::placeholder {
+    color: rgba(9, 9, 11, 0.45) !important;
+}
+
+/* FocusCore Timer Numbers & Colon in Black Text Mode */
+.black-text-mode .bg-gradient-to-b.from-white {
+    background-image: linear-gradient(to bottom, #09090b, #27272a, #52525b) !important;
+    drop-shadow: 0 0 20px rgba(0, 0, 0, 0.08) !important;
+}
+
+.black-text-mode .bg-gradient-to-b.from-white.to-gray-400 {
+    background-image: linear-gradient(to bottom, #09090b, #52525b) !important;
+}
+
+/* PRESERVE ALL COLORFUL TEXTS & BADGES AS-IS (Rank levels, neon, status) */
+.black-text-mode .text-blue-500 { color: #2563eb !important; }
+.black-text-mode .text-cyan-400 { color: #0891b2 !important; }
+.black-text-mode .text-emerald-300,
+.black-text-mode .text-emerald-400 { color: #059669 !important; }
+.black-text-mode .text-yellow-400 { color: #d97706 !important; }
+.black-text-mode .text-orange-500 { color: #ea580c !important; }
+.black-text-mode .text-red-500,
+.black-text-mode .text-red-600,
+.black-text-mode .text-rose-400 { color: #e11d48 !important; }
+.black-text-mode .text-neon { color: #65a30d !important; }
+.black-text-mode .text-\[\#a3e635\] { color: #65a30d !important; }
+.black-text-mode .text-\[\#ccff00\] { color: #65a30d !important; }
+.black-text-mode .text-amber-400 { color: #d97706 !important; }
+.black-text-mode .text-amber-500 { color: #b45309 !important; }
+.black-text-mode .text-purple-400 { color: #9333ea !important; }
+.black-text-mode .text-violet-400 { color: #7c3aed !important; }
+.black-text-mode .text-sky-400 { color: #0284c7 !important; }
+.black-text-mode .text-teal-400 { color: #0d9488 !important; }
+

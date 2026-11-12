@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { UserStats, BlockedApp } from '../types';
 import { 
     Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, 
     Plus, X, Lock, Layout, Target, Zap, Maximize2, Type, RefreshCw,
-    Bot, Volume2, VolumeX, Key, ShieldAlert, Check
+    Bot, Volume2, VolumeX, Key, ShieldAlert, Check,
+    Image, Upload, RotateCcw, Sparkles, Palette, Clock
 } from 'lucide-react';
 import { saveStats } from '../utils/storage';
 import { getCohereApiKey, setCohereApiKey, getAvailableVoices } from '../utils/cohere';
+import minimalBg from '../public/minimal-bg.png';
 
 interface SettingsViewProps {
     isVisionEnabled: boolean;
@@ -23,6 +25,18 @@ interface SettingsViewProps {
     onUpdateBlockedApps: (apps: BlockedApp[]) => void;
     textSize: 'normal' | 'large' | 'xl';
     onTextSizeChange: (size: 'normal' | 'large' | 'xl') => void;
+    timerSize?: 'normal' | 'large' | 'xl' | 'huge';
+    onTimerSizeChange?: (size: 'normal' | 'large' | 'xl' | 'huge') => void;
+    customBackground?: string | null;
+    onUpdateCustomBackground?: (bg: string | null) => void;
+    bgOpacity?: number;
+    onUpdateBgOpacity?: (opacity: number) => void;
+    bgScope?: 'minimal' | 'all';
+    onUpdateBgScope?: (scope: 'minimal' | 'all') => void;
+    isSidebarGlass?: boolean;
+    onToggleSidebarGlass?: () => void;
+    textColorMode?: 'white' | 'black';
+    onSetTextColorMode?: (mode: 'white' | 'black') => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ 
@@ -39,8 +53,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     blockedApps, 
     onUpdateBlockedApps,
     textSize,
-    onTextSizeChange
+    onTextSizeChange,
+    timerSize = 'normal',
+    onTimerSizeChange,
+    customBackground,
+    onUpdateCustomBackground,
+    bgOpacity,
+    onUpdateBgOpacity,
+    bgScope = 'all',
+    onUpdateBgScope,
+    isSidebarGlass = true,
+    onToggleSidebarGlass,
+    textColorMode = 'white',
+    onSetTextColorMode
 }) => {
+    const isBlackText = textColorMode === 'black';
     const [baseline, setBaseline] = useState(stats.baselineDailyGoal / 60);
     const [target, setTarget] = useState(stats.dreamGoalSeconds / 60);
     const [rate, setRate] = useState<0.01 | 0.015 | 0.02>(stats.growthRate || 0.01);
@@ -67,6 +94,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
     });
     const [killFeedback, setKillFeedback] = useState<string | null>(null);
+
+    // Background Image State & Handlers
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [isProcessingImg, setIsProcessingImg] = useState(false);
+    const [bgFeedback, setBgFeedback] = useState<string | null>(null);
+
+    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setIsProcessingImg(true);
+        try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new window.Image();
+                    img.onload = () => {
+                        const maxDim = 1920;
+                        let w = img.width;
+                        let h = img.height;
+                        if (w > maxDim || h > maxDim) {
+                            if (w > h) {
+                                h = Math.round((h * maxDim) / w);
+                                w = maxDim;
+                            } else {
+                                w = Math.round((w * maxDim) / h);
+                                h = maxDim;
+                            }
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d');
+                        if (!ctx) {
+                            resolve(event.target?.result as string);
+                            return;
+                        }
+                        ctx.drawImage(img, 0, 0, w, h);
+                        resolve(canvas.toDataURL('image/jpeg', 0.85));
+                    };
+                    img.onerror = reject;
+                    img.src = event.target?.result as string;
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+
+            onUpdateCustomBackground?.(dataUrl);
+            setBgFeedback('Wallpaper set from PC!');
+            setTimeout(() => setBgFeedback(null), 3000);
+        } catch (err) {
+            console.error('Failed to process custom background image:', err);
+            setBgFeedback('Failed to load image. Please try another image.');
+        } finally {
+            setIsProcessingImg(false);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+    };
+
+    const handleResetBackground = () => {
+        onUpdateCustomBackground?.(null);
+        setBgFeedback('Reset to default Zenith wallpaper.');
+        setTimeout(() => setBgFeedback(null), 3000);
+    };
 
     useEffect(() => {
         const updateVoices = () => {
@@ -297,10 +388,249 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 ))}
                             </div>
                         </div>
+
+                        {/* Timer Section Size Control */}
+                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 col-span-1 md:col-span-2">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
+                                    <Clock size={16} />
+                                </div>
+                                <div>
+                                    <h4 className="text-xs font-semibold text-white">Timer Display Size</h4>
+                                    <p className="text-[10px] text-gray-400">Scale the central focus clock numbers and layout</p>
+                                </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 font-mono text-xs">
+                                {([
+                                    { id: 'normal', label: 'Normal' },
+                                    { id: 'large', label: 'Large' },
+                                    { id: 'xl', label: 'Extra Large' },
+                                    { id: 'huge', label: 'Huge' }
+                                ] as const).map((item) => (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => onTimerSizeChange?.(item.id)}
+                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all cursor-pointer ${
+                                            timerSize === item.id
+                                                ? 'bg-white text-black font-bold border-white shadow-sm'
+                                                : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {item.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                {/* 3. ZEINCY AI & VOICE STRATEGY */}
+                {/* 3. APP WALLPAPER & BACKGROUND */}
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
+                        <Image size={18} className="text-emerald-400" />
+                        <div>
+                            <h3 className="text-sm font-bold text-white tracking-wide">App Wallpaper & Background</h3>
+                            <p className="text-xs text-gray-400">Choose any custom background image from your PC to display across the app.</p>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-5 pt-2">
+                        {/* Left: Wallpaper Preview */}
+                        <div className="md:col-span-5 flex flex-col gap-2">
+                            <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Active Preview</span>
+                            <div className="relative h-44 w-full rounded-2xl overflow-hidden border border-white/10 bg-black/60 shadow-inner group">
+                                <img
+                                    src={customBackground || minimalBg}
+                                    alt="Active Background"
+                                    className="w-full h-full object-cover transition-opacity duration-300"
+                                    style={{ opacity: bgOpacity ?? 0.4 }}
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent pointer-events-none" />
+                                <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[10px] font-mono">
+                                    <span className="px-2 py-0.5 rounded-full bg-black/60 border border-white/15 text-zinc-200">
+                                        {customBackground ? 'Custom PC Image' : 'Default Zenith Wallpaper'}
+                                    </span>
+                                    <span className="text-zinc-400">
+                                        {Math.round((bgOpacity ?? 0.4) * 100)}% Opacity
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Right: Controls & Options */}
+                        <div className="md:col-span-7 flex flex-col justify-between gap-4">
+                            {/* Actions: Upload & Reset */}
+                            <div className="space-y-2">
+                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Image Source</span>
+                                <input
+                                    type="file"
+                                    ref={fileInputRef}
+                                    onChange={handleFileChange}
+                                    accept="image/*"
+                                    className="hidden"
+                                />
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        disabled={isProcessingImg}
+                                        className="px-4 py-2.5 bg-white hover:bg-zinc-200 text-black text-xs font-semibold rounded-xl flex items-center gap-2 transition-all shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        <Upload size={14} />
+                                        <span>{isProcessingImg ? 'Processing Image...' : 'Choose Image from PC'}</span>
+                                    </button>
+
+                                    {customBackground && (
+                                        <button
+                                            onClick={handleResetBackground}
+                                            className="px-3.5 py-2.5 bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-300 hover:text-white text-xs font-medium rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                                            title="Reset back to default Zenith circuit wallpaper"
+                                        >
+                                            <RotateCcw size={13} />
+                                            <span>Reset to Default</span>
+                                        </button>
+                                    )}
+                                </div>
+                                {bgFeedback && (
+                                    <p className="text-[11px] text-emerald-400 flex items-center gap-1.5 pt-1 animate-fadeIn">
+                                        <Check size={12} />
+                                        <span>{bgFeedback}</span>
+                                    </p>
+                                )}
+                            </div>
+
+                            {/* Display Scope: Everywhere vs Focus Mode Only */}
+                            <div className="space-y-1.5">
+                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Display Scope</span>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => onUpdateBgScope?.('all')}
+                                        className={`py-2 px-3 rounded-xl border text-xs font-medium transition-all ${
+                                            bgScope === 'all'
+                                                ? 'bg-white text-black font-semibold border-white'
+                                                : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Everywhere (All Screens)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => onUpdateBgScope?.('minimal')}
+                                        className={`py-2 px-3 rounded-xl border text-xs font-medium transition-all ${
+                                            bgScope === 'minimal'
+                                                ? 'bg-white text-black font-semibold border-white'
+                                                : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Focus Mode Only (Minimal View)
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Opacity Selection */}
+                            <div className="space-y-1.5">
+                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Background Opacity</span>
+                                <div className="flex items-center gap-2">
+                                    {[0.2, 0.4, 0.6, 0.8].map((op) => (
+                                        <button
+                                            key={op}
+                                            onClick={() => onUpdateBgOpacity?.(op)}
+                                            className={`flex-1 py-1.5 rounded-xl border text-xs font-medium transition-all ${
+                                                (bgOpacity ?? 0.4) === op
+                                                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-bold'
+                                                    : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
+                                            }`}
+                                        >
+                                            {Math.round(op * 100)}%
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Visual Sync & Styling Options */}
+                    <div className="pt-4 mt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Sidebar Glassmorphism Toggle */}
+                        <div className="flex items-center justify-between p-3.5 rounded-xl bg-white/[0.03] border border-white/10 hover:border-white/20 transition-all">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2 rounded-lg bg-white/5 border border-white/10">
+                                    <Sparkles size={16} className={isSidebarGlass ? 'text-white' : 'text-gray-500'} />
+                                </div>
+                                <div>
+                                    <div className="text-xs font-semibold text-white">Sidebar Glassmorphism</div>
+                                    <div className="text-[11px] text-gray-400">Frosted translucent blur showing wallpaper underneath</div>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={onToggleSidebarGlass}
+                                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                    isSidebarGlass ? 'bg-white' : 'bg-white/20'
+                                }`}
+                            >
+                                <span
+                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full shadow-lg ring-0 transition duration-200 ease-in-out ${
+                                        isSidebarGlass ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white'
+                                    }`}
+                                />
+                            </button>
+                        </div>
+
+                        {/* Text & Font Contrast (Wallpaper Sync) */}
+                        <div className="flex flex-col justify-between p-3.5 rounded-xl bg-white/[0.03] border border-white/10 hover:border-white/20 transition-all gap-2.5">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2.5">
+                                    <div className="p-2 rounded-lg bg-white/5 border border-white/10">
+                                        <Type size={16} className={isBlackText ? 'text-zinc-300' : 'text-white'} />
+                                    </div>
+                                    <div>
+                                        <div className="text-xs font-semibold text-white">Font & Text Contrast</div>
+                                        <div className="text-[11px] text-gray-400">Sync text color with your wallpaper theme</div>
+                                    </div>
+                                </div>
+                                <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                                    isBlackText 
+                                        ? 'bg-zinc-800 text-zinc-200 border-zinc-700' 
+                                        : 'bg-white/10 text-white border-white/20'
+                                }`}>
+                                    {isBlackText ? 'Black Text Mode' : 'White Text Mode'}
+                                </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => onSetTextColorMode?.('white')}
+                                    className={`py-2 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                                        !isBlackText
+                                            ? 'bg-white text-black font-bold border-white shadow-sm'
+                                            : 'bg-white/[0.04] border-white/10 text-gray-400 hover:text-white'
+                                    }`}
+                                >
+                                    <span className="w-2.5 h-2.5 rounded-full bg-white border border-black/20" />
+                                    <span>White Text (Dark BG)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => onSetTextColorMode?.('black')}
+                                    className={`py-2 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                                        isBlackText
+                                            ? 'bg-zinc-900 text-white font-bold border-zinc-700 shadow-sm'
+                                            : 'bg-white/[0.04] border-white/10 text-gray-400 hover:text-white'
+                                    }`}
+                                >
+                                    <span className="w-2.5 h-2.5 rounded-full bg-black border border-white/30" />
+                                    <span>Black Text (Light BG)</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* 4. ZEINCY AI & VOICE STRATEGY */}
                 <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
                     <div className="flex items-center gap-3 pb-3 border-b border-white/10">
                         <Bot size={18} className="text-cyan-400" />

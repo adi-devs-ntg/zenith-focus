@@ -12,7 +12,7 @@ interface TaskViewProps {
   onSelectTask: (id: string) => void;
 }
 
-export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTask, onDeleteTask, activeTaskId, onSelectTask }) => {
+const TaskViewComponent: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTask, onDeleteTask, activeTaskId, onSelectTask }) => {
   const [isAdding, setIsAdding] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [isRepeating, setIsRepeating] = useState(false);
@@ -45,7 +45,7 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
   const finishedTasks = tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
 
   return (
-    <div className="w-full h-full overflow-y-auto pb-24 px-4 pt-2 animate-[fadeIn_0.3s_ease-out] font-mono">
+    <div className="w-full h-full overflow-y-auto pb-24 px-4 pt-2 font-mono transform-gpu">
       <div className="flex justify-between items-center mb-6">
         <div>
           <h2 className="text-2xl font-black text-white uppercase tracking-tighter italic">Objective Console</h2>
@@ -117,7 +117,7 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
         {activeTasks.length > 0 ? activeTasks.map(task => (
           <div
             key={task.id}
-            className={`group relative p-5 rounded-sm border transition-all duration-300 ${activeTaskId === task.id
+            className={`group relative p-5 rounded-sm border transition-colors duration-150 ${activeTaskId === task.id
               ? 'bg-neon/[0.03] border-neon/40 shadow-[0_0_20px_rgba(163,230,53,0.1)]'
               : 'bg-surface-900/40 border-surface-800 hover:border-white/20'
               }`}
@@ -219,3 +219,5 @@ export const TaskView: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggleTa
     </div>
   );
 };
+
+export const TaskView = React.memo(TaskViewComponent);

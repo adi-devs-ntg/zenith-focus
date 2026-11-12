@@ -7,7 +7,6 @@ import {
     SlidersHorizontal, Search
 } from 'lucide-react';
 import { ScheduledItem } from '../types';
-import { parseScheduleBatchWithAI, speakZeincy } from '../utils/cohere';
 
 interface SchedulerProps {
     scheduledItems: ScheduledItem[];
@@ -33,10 +32,8 @@ export const Scheduler: React.FC<SchedulerProps> = ({
     const [durationInput, setDurationInput] = useState(45);
     const [descriptionInput, setDescriptionInput] = useState('');
 
-    // AI Natural Language input
-    const [aiInput, setAiInput] = useState('');
-    const [isParsing, setIsParsing] = useState(false);
-    const [aiFeedback, setAiFeedback] = useState<string | null>(null);
+    // Direct configuration feedback
+    const [creationFeedback, setCreationFeedback] = useState<string | null>(null);
 
     // Filters and Search
     const [filterCategory, setFilterCategory] = useState<'all' | 'pending' | 'completed' | 'today'>('pending');
@@ -74,52 +71,8 @@ export const Scheduler: React.FC<SchedulerProps> = ({
         onUpdateSchedule(updated);
         setTitleInput('');
         setDescriptionInput('');
-        setAiFeedback(`Scheduled "${trimmed}" for ${formattedTime}. Alert armed.`);
-    };
-
-    // Handle Natural Language / Text AI Command
-    const handleAiProcess = async () => {
-        const text = aiInput.trim();
-        if (!text || isParsing) return;
-
-        setIsParsing(true);
-        setAiFeedback('Parsing intent and computing exact timestamp...');
-
-        try {
-            const batch = await parseScheduleBatchWithAI(text);
-            const newItems: ScheduledItem[] = batch.items.map((parsed, idx) => ({
-                id: `sched-${Date.now()}-${idx}-${Math.random().toString(36).substr(2, 4)}`,
-                title: parsed.title,
-                targetDateTime: parsed.targetDateTime,
-                timeFormatted: parsed.timeFormatted,
-                dateFormatted: parsed.dateFormatted,
-                description: parsed.description,
-                category: parsed.category || 'focus',
-                durationMinutes: parsed.durationMinutes || 45,
-                completed: false,
-                alerted: false,
-                createdAt: Date.now() + idx
-            }));
-
-            const updated = [...scheduledItems, ...newItems].sort((a, b) => 
-                new Date(a.targetDateTime).getTime() - new Date(b.targetDateTime).getTime()
-            );
-
-            onUpdateSchedule(updated);
-            setAiInput('');
-            setAiFeedback(batch.aiConfirmation);
-
-            // Vocal confirmation
-            const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
-            if (isVoiceOn) {
-                speakZeincy(batch.aiConfirmation);
-            }
-        } catch (err) {
-            console.error('[Scheduler] AI Parse error:', err);
-            setAiFeedback('Could not interpret time command. Use direct fields or specify time clearly.');
-        } finally {
-            setIsParsing(false);
-        }
+        setCreationFeedback(`Scheduled "${trimmed}" for ${formattedTime}. Alert armed.`);
+        setTimeout(() => setCreationFeedback(null), 4000);
     };
 
     const handleDelete = (id: string) => {
@@ -238,61 +191,9 @@ export const Scheduler: React.FC<SchedulerProps> = ({
 
             {/* MAIN 2-COLUMN WORKSPACE (FULL-WIDTH & FULL-HEIGHT) */}
             <div className="flex-1 grid grid-cols-12 gap-5 min-h-0 overflow-hidden">
-                {/* LEFT COLUMN: CREATION CONSOLE & AI PARSER (5 Cols) */}
+                {/* LEFT COLUMN: CREATION CONSOLE (5 Cols) */}
                 <div className="col-span-12 lg:col-span-5 flex flex-col gap-4 overflow-y-auto pr-1">
-                    {/* 1. Fast Natural Language AI Scheduler */}
-                    <div className="bg-white/[0.02] border border-white/10 backdrop-blur-2xl rounded-3xl p-5 shadow-2xl relative overflow-hidden">
-                        <div className="flex items-center justify-between mb-3">
-                            <span className="text-xs uppercase font-mono tracking-wider text-zinc-300 font-semibold flex items-center gap-2">
-                                <Sparkles size={14} className="text-zinc-400" />
-                                Smart AI Prompt Scheduler
-                            </span>
-                            <span className="text-[10px] text-zinc-400 font-mono">Cohere Engine</span>
-                        </div>
-
-                        <div className="flex gap-2">
-                            <input
-                                type="text"
-                                value={aiInput}
-                                onChange={(e) => setAiInput(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') handleAiProcess(); }}
-                                placeholder="e.g., 'Study React at 4:30 PM' or 'Code in 25 mins'..."
-                                className="flex-1 bg-black/40 border border-white/10 focus:border-white/30 text-white rounded-xl px-3.5 py-2.5 text-xs outline-none transition-all placeholder:text-zinc-600 backdrop-blur-md"
-                                disabled={isParsing}
-                            />
-                            <button
-                                type="button"
-                                onClick={handleAiProcess}
-                                disabled={!aiInput.trim() || isParsing}
-                                className={`px-4 py-2.5 rounded-xl font-semibold text-xs tracking-wider uppercase transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
-                                    !aiInput.trim() || isParsing
-                                        ? 'bg-white/[0.03] text-zinc-600 border border-white/5 cursor-not-allowed'
-                                        : 'bg-white hover:bg-zinc-200 text-black shadow-md active:scale-95'
-                                }`}
-                            >
-                                {isParsing ? (
-                                    <>
-                                        <div className="w-3 h-3 border-2 border-black border-t-transparent rounded-full animate-spin" />
-                                        <span>Parsing</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <Send size={12} />
-                                        <span>Parse</span>
-                                    </>
-                                )}
-                            </button>
-                        </div>
-
-                        {aiFeedback && (
-                            <div className="mt-3 p-2.5 bg-black/30 border border-white/10 rounded-xl text-xs text-zinc-300 flex items-start gap-2 backdrop-blur-md">
-                                <Check size={14} className="mt-0.5 text-zinc-400 shrink-0" />
-                                <span className="leading-relaxed">{aiFeedback}</span>
-                            </div>
-                        )}
-                    </div>
-
-                    {/* 2. Structured Precision Schedule Builder */}
+                    {/* Structured Precision Schedule Builder */}
                     <form onSubmit={handleQuickCreate} className="bg-white/[0.02] border border-white/10 backdrop-blur-2xl rounded-3xl p-5 shadow-2xl flex flex-col gap-4">
                         <div className="flex items-center justify-between border-b border-white/10 pb-3">
                             <span className="text-xs uppercase font-mono tracking-wider text-zinc-300 font-semibold flex items-center gap-2">
@@ -398,6 +299,13 @@ export const Scheduler: React.FC<SchedulerProps> = ({
                                 className="w-full bg-black/40 border border-white/10 focus:border-white/30 text-white rounded-xl px-3.5 py-2 text-xs outline-none transition-all placeholder:text-zinc-600 resize-none backdrop-blur-md"
                             />
                         </div>
+
+                        {creationFeedback && (
+                            <div className="p-3 bg-white/[0.04] border border-white/10 rounded-xl text-xs text-zinc-200 flex items-center gap-2">
+                                <Check size={14} className="text-emerald-400 shrink-0" />
+                                <span>{creationFeedback}</span>
+                            </div>
+                        )}
 
                         {/* Submit Target Button */}
                         <button

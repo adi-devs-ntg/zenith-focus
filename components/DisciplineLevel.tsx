@@ -111,8 +111,6 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalS
           </div>
         </div>
       </div>
-
-      <div className="border-t border-white/10 pt-2" />
     </div>
   );
 };

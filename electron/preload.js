@@ -59,4 +59,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('update-status', subscription);
         return () => ipcRenderer.removeListener('update-status', subscription);
     },
+    minimizeWindow: () => ipcRenderer.invoke('window-minimize'),
+    maximizeWindow: () => ipcRenderer.invoke('window-maximize'),
+    closeWindow: () => ipcRenderer.invoke('window-close'),
+    isWindowMaximized: () => ipcRenderer.invoke('is-window-maximized'),
+    onMaximizeChanged: (callback) => {
+        const subscription = (_, isMax) => callback(isMax);
+        ipcRenderer.on('window-maximize-changed', subscription);
+        return () => ipcRenderer.removeListener('window-maximize-changed', subscription);
+    },
 });

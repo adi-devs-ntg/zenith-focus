@@ -20,8 +20,9 @@ module.exports = {
                 'blueprint-teal': '#2dd4bf',
             },
             fontFamily: {
+                sans: ['"Plus Jakarta Sans"', '"Inter"', '"Space Grotesk"', "sans-serif"],
+                display: ['"Outfit"', '"Plus Jakarta Sans"', "sans-serif"],
                 mono: ['"JetBrains Mono"', "monospace"],
-                sans: ['"Inter"', '"Space Grotesk"', "sans-serif"],
             },
             boxShadow: {
                 'glow': '0 0 20px rgba(204, 255, 0, 0.1)',
