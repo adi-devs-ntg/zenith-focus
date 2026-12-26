@@ -1,10 +1,17 @@
 
 import React from 'react';
-import { Clock, Trophy, Settings, CheckSquare, CalendarDays, BookOpen, Layout, Youtube, PenLine, Bot } from 'lucide-react';
+import { Clock, Settings, CheckSquare, CalendarDays, Layout, Youtube, PenLine, Bot, FlaskConical } from 'lucide-react';
+import { User, UserStats } from '../types';
+import { ProfileMenu } from './ProfileMenu';
 
 interface SidebarProps {
   activeTab: string;
   onTabChange: (tab: string) => void;
+  user?: User | null;
+  stats?: UserStats;
+  onUpdateName?: (name: string) => void;
+  onToggleTheme?: () => void;
+  onSignOut?: () => void;
   isGlassmorphism?: boolean;
   isBlackText?: boolean;
 }
@@ -12,6 +19,11 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({ 
   activeTab, 
   onTabChange,
+  user = null,
+  stats,
+  onUpdateName,
+  onToggleTheme,
+  onSignOut,
   isGlassmorphism = true,
   isBlackText = false
 }) => {
@@ -40,13 +52,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, []);
 
   const navItems = [
-    { id: 'home', icon: Clock },
-    { id: 'zeincy', icon: Bot }, // Zeincy AI Discipline Master
-    { id: 'habits', icon: CheckSquare },
-    { id: 'journal', icon: PenLine },
-    { id: 'grid', icon: Layout },
-    { id: 'safe-viewer', icon: Youtube },
-    { id: 'settings', icon: Settings },
+    { id: 'planner', icon: CalendarDays, label: 'Planner Dashboard' },
+    { id: 'home', icon: Clock, label: 'Focus' },
+    { id: 'zeincy', icon: Bot, label: 'Zeincy AI' }, // Zeincy AI Discipline Master
+    { id: 'habits', icon: CheckSquare, label: 'Habits' },
+    { id: 'journal', icon: PenLine, label: 'Journal' },
+    { id: 'grid', icon: Layout, label: 'Tactical Grid' },
+    { id: 'safe-viewer', icon: Youtube, label: 'Safe Viewer' },
+    { id: 'popup-lab', icon: FlaskConical, label: 'Pop-up Lab' },
+    { id: 'settings', icon: Settings, label: 'Settings' },
   ];
 
   return (
@@ -74,6 +88,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={item.id}
               onClick={() => onTabChange(item.id)}
+              title={item.label}
+              aria-label={item.label}
               className={`p-3 rounded-xl transition-all group relative ${
                 isActive 
                   ? (isBlackText
@@ -87,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <item.icon size={20} strokeWidth={isActive ? 2.5 : 2} />
               {isActive && (
                 <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-6 rounded-r-full ${
-                  isBlackText ? 'bg-black' : 'bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)]'
+                  isBlackText ? 'bg-[#FF5B1F]' : 'bg-[#FF5B1F] shadow-[0_0_10px_rgba(255,91,31,0.75)]'
                 }`} />
               )}
             </button>
@@ -95,16 +111,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {window.electronAPI?.getZoomFactor && (
-        <div className={`mt-auto flex flex-col items-center gap-1 text-[9px] font-black uppercase tracking-widest ${
-          isBlackText ? 'text-zinc-600' : 'text-gray-400'
-        }`}>
-          <span className="opacity-40 select-none">SCALE</span>
-          <span className="text-neon border border-neon/20 bg-neon/5 px-2 py-0.5 rounded font-mono shadow-[0_0_10px_rgba(163,230,53,0.05)] select-none">
-            {Math.round(zoomFactor * 100)}%
-          </span>
-        </div>
-      )}
+      <div className="mt-auto flex flex-col items-center gap-3">
+        {stats && onSignOut && onUpdateName && onToggleTheme && (
+          <ProfileMenu
+            user={user}
+            stats={stats}
+            isLight={isBlackText}
+            onUpdateName={onUpdateName}
+            onToggleTheme={onToggleTheme}
+            onOpenSettings={() => onTabChange('settings')}
+            onSignOut={onSignOut}
+          />
+        )}
+
+        {window.electronAPI?.getZoomFactor && (
+          <div className={`flex flex-col items-center gap-1 text-[9px] font-black uppercase tracking-widest ${
+            isBlackText ? 'text-zinc-600' : 'text-gray-400'
+          }`}>
+            <span className="opacity-40 select-none">SCALE</span>
+            <span className="text-[#FF7A45] border border-[#FF5B1F]/30 bg-[#FF5B1F]/10 px-2 py-0.5 rounded font-mono shadow-[0_0_10px_rgba(255,91,31,0.12)] select-none">
+              {Math.round(zoomFactor * 100)}%
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

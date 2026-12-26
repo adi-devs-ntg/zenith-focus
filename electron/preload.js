@@ -1,8 +1,15 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
-// Set default zoom factor to 69% on load
+// Set saved zoom factor (default 69%) on load
 try {
-    webFrame.setZoomFactor(0.69);
+    let initialZoom = 0.69;
+    try {
+        const saved = parseFloat(window.localStorage?.getItem('zenith_zoom_factor') || '');
+        if (Number.isFinite(saved) && saved > 0.3 && saved <= 2) {
+            initialZoom = saved;
+        }
+    } catch {}
+    webFrame.setZoomFactor(initialZoom);
 } catch (e) {
     console.error("Failed to set initial zoom factor:", e);
 }
@@ -22,7 +29,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     killProcess: (pid) => ipcRenderer.invoke('kill-process', pid),
     onBlockSite: (callback) => ipcRenderer.on('block-site', (_, url) => callback(url)),
     focusApp: () => ipcRenderer.invoke('focus-app'),
+    openExternal: (url) => ipcRenderer.invoke('open-external', url),
     triggerScheduleAlert: (data) => ipcRenderer.invoke('trigger-schedule-alert', data),
+    triggerIdleAlert: (data) => ipcRenderer.invoke('trigger-idle-alert', data),
+    setAlwaysOnTop: (flag) => ipcRenderer.invoke('set-always-on-top', flag),
     showAlert: (appName, remaining) => ipcRenderer.invoke('show-alert', { appName, remaining }),
     takeBreak: () => ipcRenderer.invoke('take-break'),
     onTriggerBreak: (callback) => ipcRenderer.on('trigger-break', (_, appName) => callback(appName)),
@@ -38,14 +48,49 @@ contextBridge.exposeInMainWorld('electronAPI', {
     toggleHabitWidget: (habitId) => ipcRenderer.invoke('toggle-habit-widget', habitId),
     resizeWidgetWindow: (type, height) => ipcRenderer.invoke('resize-widget-window', { type, height }),
     cohereChat: (message, preamble, apiKey, chatHistory) => ipcRenderer.invoke('cohere-chat', { message, preamble, apiKey, chatHistory }),
+    geminiChat: (payload) => ipcRenderer.invoke('gemini-chat', payload),
+    geminiTranscribe: (payload) => ipcRenderer.invoke('gemini-transcribe', payload),
     getGoogleTTS: (text, lang) => ipcRenderer.invoke('get-google-tts', { text, lang }),
     speechRecognize: (audioBase64, mimeType) => ipcRenderer.invoke('speech-recognize', { audioBase64, mimeType }),
+    startVoiceInput: () => ipcRenderer.invoke('start-voice-input'),
+    stopVoiceInput: () => ipcRenderer.invoke('stop-voice-input'),
+    onVoiceText: (callback) => {
+        const subscription = (_, data) => callback(data);
+        ipcRenderer.on('voice-text', subscription);
+        return () => ipcRenderer.removeListener('voice-text', subscription);
+    },
+    onVoiceState: (callback) => {
+        const subscription = (_, state) => callback(state);
+        ipcRenderer.on('voice-state', subscription);
+        return () => ipcRenderer.removeListener('voice-state', subscription);
+    },
     getZoomFactor: () => webFrame.getZoomFactor(),
-    setZoomFactor: (factor) => webFrame.setZoomFactor(factor),
+    setZoomFactor: (factor) => {
+        webFrame.setZoomFactor(factor);
+        ipcRenderer.invoke('sync-zoom-factor', factor).catch(() => {});
+    },
     closeMiniTimer: () => ipcRenderer.invoke('close-mini-timer'),
     getMiniTimerBounds: () => ipcRenderer.invoke('get-mini-timer-bounds'),
     setMiniTimerBounds: (bounds) => ipcRenderer.invoke('set-mini-timer-bounds', bounds),
     toggleMiniTimer: () => ipcRenderer.invoke('toggle-mini-timer'),
+    updateEmergencyOverlay: (payload) => ipcRenderer.invoke('update-emergency-overlay', payload),
+    showFloatingPopup: (payload) => ipcRenderer.invoke('show-floating-popup', payload),
+    getFloatingPopupData: () => ipcRenderer.invoke('get-floating-popup-data'),
+    closeFloatingPopup: () => ipcRenderer.invoke('close-floating-popup'),
+    closeYouTubeTab: () => ipcRenderer.invoke('close-youtube-tab'),
+    closeBrowserTab: (matchTerm) => ipcRenderer.invoke('close-browser-tab', { matchTerm }),
+    isYouTubeOpen: () => ipcRenderer.invoke('is-youtube-open'),
+    onFloatingPopupData: (callback) => {
+        const subscription = (_, payload) => callback(payload);
+        ipcRenderer.on('floating-popup-data', subscription);
+        return () => ipcRenderer.removeListener('floating-popup-data', subscription);
+    },
+    sendFloatingPopupAction: (action) => ipcRenderer.invoke('floating-popup-action', action),
+    onFloatingPopupAction: (callback) => {
+        const subscription = (_, action) => callback(action);
+        ipcRenderer.on('floating-popup-action', subscription);
+        return () => ipcRenderer.removeListener('floating-popup-action', subscription);
+    },
     sendTimerCommand: (cmd) => ipcRenderer.invoke('timer-command', cmd),
     onTimerCommand: (callback) => {
         const subscription = (_, cmd) => callback(cmd);

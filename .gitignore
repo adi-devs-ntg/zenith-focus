@@ -29,3 +29,7 @@ release/
 # Agent artifacts
 .agents/
 
+# Python bytecode
+__pycache__/
+*.pyc
+

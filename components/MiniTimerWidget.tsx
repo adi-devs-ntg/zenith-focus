@@ -58,7 +58,11 @@ export const MiniTimerWidget: React.FC = () => {
         const parsed = JSON.parse(raw);
         setLiveSession(parsed);
         if (typeof parsed.timeLeft === 'number') {
-          setExactTimeLeft(parsed.timeLeft);
+          const elapsed =
+            parsed.isActive && typeof parsed.lastUpdate === 'number'
+              ? Math.max(0, Math.floor((Date.now() - parsed.lastUpdate) / 1000))
+              : 0;
+          setExactTimeLeft(Math.max(0, parsed.timeLeft - elapsed));
         }
       }
     } catch (e) {
@@ -68,7 +72,7 @@ export const MiniTimerWidget: React.FC = () => {
 
   useEffect(() => {
     syncState();
-    const interval = setInterval(syncState, 150);
+    const interval = setInterval(syncState, 1000);
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'zenith_live_session') {

@@ -1,5 +1,6 @@
 
 import { UserStats, FocusSession, Task, User, SessionVerdict, Habit } from '../types';
+import { saveUserStatsToCloud } from './firebase';
 const STORAGE_KEY = 'fgx_cognitive_engine_v3';
 
 export const INITIAL_STATS: UserStats = {
@@ -55,14 +56,30 @@ export const getStats = async (): Promise<UserStats> => {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
+      const today = getTodayDateString();
+      const rawTasks: Task[] = (parsed.tasks || INITIAL_STATS.tasks).filter((t: any) => t.title !== 'Primary Directive');
+      const rawScheduled = parsed.scheduledItems || [];
+      const isNewDay = Boolean(parsed.lastActiveDate && parsed.lastActiveDate !== today);
+
+      // Daily objectives disappear on a new day unless marked repetitive
+      const tasks = isNewDay
+        ? rawTasks
+            .filter(t => t.isRepeating)
+            .map(t => ({ ...t, completed: false, totalTimeSpent: 0, completedAt: undefined }))
+        : rawTasks;
+      const scheduledItems = isNewDay
+        ? rawScheduled.filter((s: any) => s.isRepeating).map((s: any) => ({ ...s, completed: false }))
+        : rawScheduled;
+
       return {
         ...INITIAL_STATS,
         ...parsed,
+        lastActiveDate: today,
         sessions: parsed.sessions || INITIAL_STATS.sessions,
-        tasks: (parsed.tasks || INITIAL_STATS.tasks).filter((t: any) => t.title !== 'Primary Directive'),
+        tasks,
         habits: parsed.habits || INITIAL_STATS.habits,
         journalEntries: parsed.journalEntries || INITIAL_STATS.journalEntries,
-        scheduledItems: parsed.scheduledItems || [],
+        scheduledItems,
         xp: parsed.xp ?? INITIAL_STATS.xp // Ensure xp is not undefined
       };
     }
@@ -86,6 +103,10 @@ export const saveStats = async (stats: UserStats) => {
     try {
       if (pendingStats) {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingStats));
+        const uid = pendingStats.userProfile?.id;
+        if (uid && uid !== 'local-operator') {
+          saveUserStatsToCloud(uid, pendingStats);
+        }
       }
     } catch (e) {
       console.error('Debounced save failed', e);

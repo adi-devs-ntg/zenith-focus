@@ -1,18 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { UserStats, BlockedApp } from '../types';
-import { 
-    Settings2, TrendingUp, AlertTriangle, ArrowRight, Save, Shield, 
-    Plus, X, Lock, Layout, Target, Zap, Maximize2, Type, RefreshCw,
-    Bot, Volume2, VolumeX, Key, ShieldAlert, Check,
-    Image, Upload, RotateCcw, Sparkles, Palette, Clock
+import {
+    Shield, TrendingUp, Save, Plus, X, ArrowRight,
+    Bot, Key, Volume2, VolumeX, ShieldAlert, Check,
+    Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2
 } from 'lucide-react';
+import { UserStats, BlockedApp } from '../types';
 import { saveStats } from '../utils/storage';
-import { getCohereApiKey, setCohereApiKey, getAvailableVoices } from '../utils/cohere';
+import { GROWTH_RATES, formatGoalDuration } from '../utils/growth';
+import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices } from '../utils/gemini';
+import { SectionHeader } from './SectionHeader';
 import minimalBg from '../public/minimal-bg.png';
+import { getGlassStyles } from '../utils/glass';
+import { TIMER_FONT_MAP, TimerFontStyle } from './FocusCore';
 
 interface SettingsViewProps {
     isVisionEnabled: boolean;
-    setIsVisionEnabled: (enabled: boolean) => void;
+    setIsVisionEnabled: (val: boolean) => void;
     isGoalWidgetOpen: boolean;
     onToggleGoalWidget: () => void;
     isObjectiveWidgetOpen: boolean;
@@ -27,6 +30,8 @@ interface SettingsViewProps {
     onTextSizeChange: (size: 'normal' | 'large' | 'xl') => void;
     timerSize?: 'normal' | 'large' | 'xl' | 'huge';
     onTimerSizeChange?: (size: 'normal' | 'large' | 'xl' | 'huge') => void;
+    timerFont?: TimerFontStyle;
+    onTimerFontChange?: (font: TimerFontStyle) => void;
     customBackground?: string | null;
     onUpdateCustomBackground?: (bg: string | null) => void;
     bgOpacity?: number;
@@ -35,27 +40,129 @@ interface SettingsViewProps {
     onUpdateBgScope?: (scope: 'minimal' | 'all') => void;
     isSidebarGlass?: boolean;
     onToggleSidebarGlass?: () => void;
+    isWidgetGlass?: boolean;
+    onToggleWidgetGlass?: () => void;
+    glassLevel?: number;
+    onGlassLevelChange?: (level: number) => void;
     textColorMode?: 'white' | 'black';
     onSetTextColorMode?: (mode: 'white' | 'black') => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ 
-    isVisionEnabled, 
-    setIsVisionEnabled, 
+type SettingsTab = 'appearance' | 'focus' | 'guardian' | 'system';
+
+const LIMIT_OPTIONS = [1, 2, 5, 10, 15, 30, 45, 60, 90, 120];
+
+const ToggleSwitch: React.FC<{ checked: boolean; onToggle?: () => void; ariaLabel: string }> = ({
+    checked,
+    onToggle,
+    ariaLabel
+}) => (
+    <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={ariaLabel}
+        onClick={onToggle}
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 focus:outline-none ${
+            checked
+                ? 'bg-[#FF5B1F] border-[#FF5B1F] shadow-[0_0_12px_rgba(255,91,31,0.35)]'
+                : 'bg-zinc-500/25 border-zinc-500/30'
+        }`}
+    >
+        <span
+            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                checked ? 'translate-x-5' : 'translate-x-0.5'
+            } mt-[1px]`}
+        />
+    </button>
+);
+
+const SettingsCard: React.FC<{
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    isLight: boolean;
+    children: React.ReactNode;
+}> = ({ title, subtitle, icon, isLight, children }) => (
+    <section
+        className={`rounded-2xl border backdrop-blur-xl p-5 sm:p-6 space-y-5 transition-colors duration-200 ${
+            isLight
+                ? 'bg-white/80 border-black/[0.08] shadow-[0_10px_28px_rgba(15,12,10,0.06)]'
+                : 'bg-[#120F0D]/60 border-white/[0.09] shadow-[0_16px_40px_rgba(0,0,0,0.36)]'
+        }`}
+    >
+        <div className={`flex items-center gap-3 pb-3.5 border-b ${isLight ? 'border-black/[0.07]' : 'border-white/[0.08]'}`}>
+            <div className={`p-2 rounded-xl border ${isLight ? 'bg-black/[0.04] border-black/[0.08] text-[#FF5B1F]' : 'bg-white/[0.05] border-white/[0.08] text-[#FF7A45]'}`}>
+                {icon}
+            </div>
+            <div>
+                <h3 className={`font-heading text-[22px] leading-none uppercase tracking-[0.06em] ${isLight ? 'text-zinc-900' : 'text-white'}`}>
+                    {title}
+                </h3>
+                <p className={`font-content text-xs mt-1 ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                    {subtitle}
+                </p>
+            </div>
+        </div>
+        {children}
+    </section>
+);
+
+const SettingsRow: React.FC<{
+    label: string;
+    description?: string;
+    icon?: React.ReactNode;
+    isLight: boolean;
+    vertical?: boolean;
+    children: React.ReactNode;
+}> = ({ label, description, icon, isLight, vertical = false, children }) => (
+    <div
+        className={`p-4 rounded-xl border flex ${
+            vertical ? 'flex-col gap-3' : 'flex-col sm:flex-row sm:items-center justify-between gap-3'
+        } ${
+            isLight
+                ? 'bg-black/[0.025] border-black/[0.07]'
+                : 'bg-white/[0.025] border-white/[0.07]'
+        }`}
+    >
+        <div className="flex items-center gap-3 min-w-0">
+            {icon && (
+                <div className={`p-2 rounded-lg border shrink-0 ${isLight ? 'bg-white border-black/[0.08] text-zinc-700' : 'bg-white/[0.04] border-white/[0.08] text-zinc-300'}`}>
+                    {icon}
+                </div>
+            )}
+            <div className="min-w-0 font-content">
+                <div className={`text-xs font-semibold ${isLight ? 'text-zinc-900' : 'text-zinc-100'}`}>
+                    {label}
+                </div>
+                {description && (
+                    <div className={`text-[11px] mt-0.5 ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                        {description}
+                    </div>
+                )}
+            </div>
+        </div>
+        <div className="shrink-0">{children}</div>
+    </div>
+);
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+    isVisionEnabled,
+    setIsVisionEnabled,
     isGoalWidgetOpen,
     onToggleGoalWidget,
-    isObjectiveWidgetOpen,
-    onToggleObjectiveWidget,
     isHabitWidgetOpen,
     onToggleHabitWidget,
-    stats, 
-    onUpdateStats, 
-    blockedApps, 
+    stats,
+    onUpdateStats,
+    blockedApps,
     onUpdateBlockedApps,
     textSize,
     onTextSizeChange,
     timerSize = 'normal',
     onTimerSizeChange,
+    timerFont = 'architectural',
+    onTimerFontChange,
     customBackground,
     onUpdateCustomBackground,
     bgOpacity,
@@ -64,24 +171,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onUpdateBgScope,
     isSidebarGlass = true,
     onToggleSidebarGlass,
+    glassLevel = 1,
+    onGlassLevelChange,
     textColorMode = 'white',
     onSetTextColorMode
 }) => {
     const isBlackText = textColorMode === 'black';
+    const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
+
+    const [localGlassLevel, setLocalGlassLevel] = useState<number>(glassLevel ?? 1);
+    useEffect(() => {
+        if (glassLevel !== undefined) setLocalGlassLevel(glassLevel);
+    }, [glassLevel]);
+
+    const handleSliderChange = (val: number) => {
+        const clamped = Math.max(1, Math.min(10, val));
+        setLocalGlassLevel(clamped);
+        onGlassLevelChange?.(clamped);
+    };
+
     const [baseline, setBaseline] = useState(stats.baselineDailyGoal / 60);
     const [target, setTarget] = useState(stats.dreamGoalSeconds / 60);
     const [rate, setRate] = useState<0.01 | 0.015 | 0.02>(stats.growthRate || 0.01);
     const [hasChanges, setHasChanges] = useState(false);
     const [newProcess, setNewProcess] = useState('');
-    const [zoomFactor, setZoomFactor] = useState<number>(() => {
-        if (typeof window !== 'undefined' && window.electronAPI?.getZoomFactor) {
-            return window.electronAPI.getZoomFactor();
-        }
-        return 1.0;
-    });
+    const [zoomFactor, setZoomFactor] = useState<number>(() =>
+        typeof window !== 'undefined' && window.electronAPI?.getZoomFactor ? window.electronAPI.getZoomFactor() : 1.0
+    );
 
-    // AI & Voice Settings State
-    const [apiKey, setApiKey] = useState(getCohereApiKey());
+    const [apiKey, setApiKey] = useState(getGeminiApiKey());
     const [isEditingKey, setIsEditingKey] = useState(false);
     const [keySavedToast, setKeySavedToast] = useState(false);
     const [availableVoices, setAvailableVoices] = useState<{ id: string; name: string }[]>([]);
@@ -90,20 +208,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (saved && (saved.startsWith('google_') || saved.includes('Google'))) return saved;
         return 'google_uk_female';
     });
-    const [isVoiceEnabled, setIsVoiceEnabled] = useState<boolean>(() => {
-        return localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
-    });
+    const [isVoiceEnabled, setIsVoiceEnabled] = useState<boolean>(() =>
+        localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false'
+    );
     const [killFeedback, setKillFeedback] = useState<string | null>(null);
 
-    // Background Image State & Handlers
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [isProcessingImg, setIsProcessingImg] = useState(false);
     const [bgFeedback, setBgFeedback] = useState<string | null>(null);
 
+    const pillClass = (active: boolean) =>
+        active
+            ? 'bg-[#FF5B1F] text-white border-[#FF5B1F] shadow-[0_0_12px_rgba(255,91,31,0.28)] font-semibold'
+            : isBlackText
+                ? 'bg-white border-black/10 text-zinc-600 hover:text-zinc-900 hover:border-black/25'
+                : 'bg-white/[0.04] border-white/10 text-zinc-400 hover:text-white hover:border-white/25';
+
     const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
-
         setIsProcessingImg(true);
         try {
             const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -140,13 +263,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 reader.onerror = reject;
                 reader.readAsDataURL(file);
             });
-
             onUpdateCustomBackground?.(dataUrl);
-            setBgFeedback('Wallpaper set from PC!');
+            setBgFeedback('Wallpaper updated.');
             setTimeout(() => setBgFeedback(null), 3000);
         } catch (err) {
             console.error('Failed to process custom background image:', err);
-            setBgFeedback('Failed to load image. Please try another image.');
+            setBgFeedback('Failed to load image.');
         } finally {
             setIsProcessingImg(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -155,23 +277,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     const handleResetBackground = () => {
         onUpdateCustomBackground?.(null);
-        setBgFeedback('Reset to default Zenith wallpaper.');
+        setBgFeedback('Reset to default wallpaper.');
         setTimeout(() => setBgFeedback(null), 3000);
     };
 
     useEffect(() => {
-        const updateVoices = () => {
-            const voices = getAvailableVoices();
-            setAvailableVoices(voices);
-        };
+        const updateVoices = () => setAvailableVoices(getAvailableVoices());
         updateVoices();
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             window.speechSynthesis.onvoiceschanged = updateVoices;
         }
     }, []);
 
+    useEffect(() => {
+        const updateZoom = () => {
+            if (window.electronAPI?.getZoomFactor) setZoomFactor(window.electronAPI.getZoomFactor());
+        };
+        updateZoom();
+        window.addEventListener('resize', updateZoom);
+        return () => window.removeEventListener('resize', updateZoom);
+    }, []);
+
     const handleSaveKey = () => {
-        setCohereApiKey(apiKey);
+        setGeminiApiKey(apiKey);
         setIsEditingKey(false);
         setKeySavedToast(true);
         setTimeout(() => setKeySavedToast(false), 2000);
@@ -191,33 +319,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const handleKillDistractions = async () => {
         if (typeof window !== 'undefined' && window.electronAPI?.getActiveWindow) {
             const win = await window.electronAPI.getActiveWindow();
-            if (win && win.owner?.processId) {
+            if (win?.owner?.processId) {
                 await window.electronAPI.killProcess(win.owner.processId);
                 setKillFeedback(`Terminated: ${win.owner?.name || 'Active App'}`);
-                setTimeout(() => setKillFeedback(null), 3000);
             } else {
                 setKillFeedback('No active window to terminate');
-                setTimeout(() => setKillFeedback(null), 2500);
             }
+            setTimeout(() => setKillFeedback(null), 3000);
         }
     };
-
-    React.useEffect(() => {
-        const updateZoom = () => {
-            if (window.electronAPI?.getZoomFactor) {
-                setZoomFactor(window.electronAPI.getZoomFactor());
-            }
-        };
-        updateZoom();
-        window.addEventListener('resize', updateZoom);
-        window.addEventListener('keydown', updateZoom);
-        window.addEventListener('keyup', updateZoom);
-        return () => {
-            window.removeEventListener('resize', updateZoom);
-            window.removeEventListener('keydown', updateZoom);
-            window.removeEventListener('keyup', updateZoom);
-        };
-    }, []);
 
     const handleAddProcess = () => {
         if (!newProcess.trim()) return;
@@ -228,10 +338,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 name: processName,
                 icon: 'AlertTriangle',
                 tier: 'SOFT',
-                limit: 30,
+                limit: 2,
                 used: 0,
                 weekStartDate: Date.now(),
-                isLocked: true
+                isLocked: false
             };
             onUpdateBlockedApps([...blockedApps, newApp]);
         }
@@ -256,730 +366,717 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setHasChanges(false);
     };
 
-    const handleChange = (setter: any, value: any) => {
+    const handleChange = <T,>(setter: React.Dispatch<React.SetStateAction<T>>, value: T) => {
         setter(value);
         setHasChanges(true);
     };
+
+    const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+        { id: 'appearance', label: 'Appearance', icon: <Sparkles size={14} /> },
+        { id: 'focus', label: 'Focus & Clock', icon: <Clock size={14} /> },
+        { id: 'guardian', label: 'Guardian', icon: <Shield size={14} /> },
+        { id: 'system', label: 'AI & System', icon: <Bot size={14} /> },
+    ];
 
     const currentGoalPreview = baseline * 60;
     const projectedNext = currentGoalPreview * (1 + rate);
 
     return (
-        <div className="w-full h-full text-white px-4 md:px-6 pt-2 pb-16 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-6">
-            {/* 🌿 MINIMALIST TOP CONTROLS BAR */}
-            <div className="w-full shrink-0 flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-white/10">
-                <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-white/[0.04] border border-white/10 rounded-xl flex items-center justify-center text-blue-400">
-                        <Settings2 size={20} />
-                    </div>
-                    <h2 className="text-lg md:text-xl font-extrabold tracking-tight text-white">
-                        Settings & Preferences
-                    </h2>
-                </div>
-            </div>
+        <div className={`font-content preserve-case-scope w-full h-full px-4 sm:px-6 pt-3 pb-16 overflow-y-auto no-scrollbar scroll-smooth ${isBlackText ? 'text-zinc-900' : 'text-white'}`}>
+            <div className="max-w-5xl mx-auto flex flex-col space-y-5">
+                <SectionHeader
+                    title="Settings"
+                    badge="Preferences"
+                    subtitle="Cleanly organized controls for appearance, focus clock, guardian limits, and AI"
+                    icon={<Settings2 size={18} />}
+                    isLight={isBlackText}
+                />
 
-            {/* MAIN SETTINGS GRID */}
-            <div className="w-full max-w-5xl mx-auto space-y-6">
-
-                {/* 1. DESKTOP WIDGETS SECTION */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <Layout size={18} className="text-blue-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">Desktop Floating Widgets</h3>
-                            <p className="text-xs text-gray-400">Pop out real-time widgets for quick desktop tracking.</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                        {[
-                            { id: 'goal', name: 'Focus Goal Widget', desc: 'Real-time focus progress', icon: Layout, isOpen: isGoalWidgetOpen, toggle: onToggleGoalWidget },
-                            { id: 'habit', name: 'Habit Widget', desc: 'Daily protocols popout', icon: Zap, isOpen: isHabitWidgetOpen, toggle: onToggleHabitWidget }
-                        ].map((widget) => (
-                            <div key={widget.id} className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between gap-3">
-                                <div className="flex items-center gap-3">
-                                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
-                                        <widget.icon size={16} />
-                                    </div>
-                                    <div>
-                                        <h4 className="text-xs font-semibold text-white">{widget.name}</h4>
-                                        <p className="text-[10px] text-gray-400">{widget.desc}</p>
-                                    </div>
-                                </div>
-                                <button
-                                    onClick={widget.toggle}
-                                    className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${widget.isOpen ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
-                                >
-                                    <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${widget.isOpen ? 'left-[22px]' : 'left-0.5'}`} />
-                                </button>
-                            </div>
-                        ))}
-                    </div>
+                {/* Minimalist Segmented Navigation */}
+                <div
+                    className={`p-1.5 rounded-2xl border grid grid-cols-2 sm:grid-cols-4 gap-1.5 ${
+                        isBlackText ? 'bg-black/[0.04] border-black/[0.08]' : 'bg-white/[0.03] border-white/[0.08]'
+                    }`}
+                >
+                    {tabs.map((tab) => {
+                        const active = activeTab === tab.id;
+                        return (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setActiveTab(tab.id)}
+                                className={`py-2.5 px-3 rounded-xl font-heading text-[16px] leading-none uppercase tracking-[0.06em] flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                                    active
+                                        ? 'bg-[#FF5B1F] text-white shadow-[0_4px_16px_rgba(255,91,31,0.3)]'
+                                        : isBlackText
+                                            ? 'text-zinc-600 hover:text-zinc-900 hover:bg-black/[0.04]'
+                                            : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+                                }`}
+                            >
+                                {tab.icon}
+                                <span>{tab.label}</span>
+                            </button>
+                        );
+                    })}
                 </div>
 
-                {/* 2. DISPLAY & ACCESSIBILITY */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <Maximize2 size={18} className="text-emerald-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">Display & Scale</h3>
-                            <p className="text-xs text-gray-400">Adjust interface scaling and font proportions.</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                        {/* Interface Scale (Electron Only) */}
-                        {window.electronAPI?.getZoomFactor && (
-                            <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                    <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
-                                        <Maximize2 size={16} />
-                                    </div>
-                                    <div>
-                                        <h4 className="text-xs font-semibold text-white">Interface Scale</h4>
-                                        <p className="text-[10px] font-mono text-gray-400">Scale: {Math.round(zoomFactor * 100)}%</p>
-                                    </div>
-                                </div>
-
-                                <div className="flex items-center gap-1.5 font-mono text-xs">
-                                    <button
-                                        onClick={() => {
-                                            window.electronAPI.setZoomFactor(0.69);
-                                            setZoomFactor(0.69);
-                                        }}
-                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all ${Math.round(zoomFactor * 100) === 69 ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
+                {/* 1. APPEARANCE TAB */}
+                {activeTab === 'appearance' && (
+                    <div className="space-y-5 animate-fadeIn">
+                        <SettingsCard
+                            title="Display & Typography"
+                            subtitle="Scale, text size, and theme contrast"
+                            icon={<Maximize2 size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {window.electronAPI?.getZoomFactor && (
+                                    <SettingsRow
+                                        label="Interface Scale"
+                                        description={`Current: ${Math.round(zoomFactor * 100)}%`}
+                                        icon={<Maximize2 size={15} />}
+                                        isLight={isBlackText}
                                     >
-                                        69%
-                                    </button>
-                                    <button
-                                        onClick={() => {
-                                            window.electronAPI.setZoomFactor(0.76);
-                                            setZoomFactor(0.76);
-                                        }}
-                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all ${Math.round(zoomFactor * 100) === 76 ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
-                                    >
-                                        76%
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Text Size Control */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
-                                    <Type size={16} />
-                                </div>
-                                <div>
-                                    <h4 className="text-xs font-semibold text-white">Font Size</h4>
-                                    <p className="text-[10px] text-gray-400 capitalize">{textSize} size</p>
-                                </div>
-                            </div>
-
-                            <div className="flex items-center gap-1 font-mono text-xs">
-                                {(['normal', 'large', 'xl'] as const).map((s) => (
-                                    <button
-                                        key={s}
-                                        onClick={() => onTextSizeChange(s)}
-                                        className={`px-2.5 py-1.5 rounded-xl border font-semibold capitalize transition-all ${textSize === s ? 'bg-white text-black font-bold border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
-                                    >
-                                        {s}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Timer Section Size Control */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 col-span-1 md:col-span-2">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
-                                    <Clock size={16} />
-                                </div>
-                                <div>
-                                    <h4 className="text-xs font-semibold text-white">Timer Display Size</h4>
-                                    <p className="text-[10px] text-gray-400">Scale the central focus clock numbers and layout</p>
-                                </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 font-mono text-xs">
-                                {([
-                                    { id: 'normal', label: 'Normal' },
-                                    { id: 'large', label: 'Large' },
-                                    { id: 'xl', label: 'Extra Large' },
-                                    { id: 'huge', label: 'Huge' }
-                                ] as const).map((item) => (
-                                    <button
-                                        key={item.id}
-                                        type="button"
-                                        onClick={() => onTimerSizeChange?.(item.id)}
-                                        className={`px-3 py-1.5 rounded-xl border font-semibold transition-all cursor-pointer ${
-                                            timerSize === item.id
-                                                ? 'bg-white text-black font-bold border-white shadow-sm'
-                                                : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'
-                                        }`}
-                                    >
-                                        {item.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 3. APP WALLPAPER & BACKGROUND */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <Image size={18} className="text-emerald-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">App Wallpaper & Background</h3>
-                            <p className="text-xs text-gray-400">Choose any custom background image from your PC to display across the app.</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-5 pt-2">
-                        {/* Left: Wallpaper Preview */}
-                        <div className="md:col-span-5 flex flex-col gap-2">
-                            <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Active Preview</span>
-                            <div className="relative h-44 w-full rounded-2xl overflow-hidden border border-white/10 bg-black/60 shadow-inner group">
-                                <img
-                                    src={customBackground || minimalBg}
-                                    alt="Active Background"
-                                    className="w-full h-full object-cover transition-opacity duration-300"
-                                    style={{ opacity: bgOpacity ?? 0.4 }}
-                                />
-                                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent pointer-events-none" />
-                                <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[10px] font-mono">
-                                    <span className="px-2 py-0.5 rounded-full bg-black/60 border border-white/15 text-zinc-200">
-                                        {customBackground ? 'Custom PC Image' : 'Default Zenith Wallpaper'}
-                                    </span>
-                                    <span className="text-zinc-400">
-                                        {Math.round((bgOpacity ?? 0.4) * 100)}% Opacity
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Right: Controls & Options */}
-                        <div className="md:col-span-7 flex flex-col justify-between gap-4">
-                            {/* Actions: Upload & Reset */}
-                            <div className="space-y-2">
-                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Image Source</span>
-                                <input
-                                    type="file"
-                                    ref={fileInputRef}
-                                    onChange={handleFileChange}
-                                    accept="image/*"
-                                    className="hidden"
-                                />
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <button
-                                        onClick={() => fileInputRef.current?.click()}
-                                        disabled={isProcessingImg}
-                                        className="px-4 py-2.5 bg-white hover:bg-zinc-200 text-black text-xs font-semibold rounded-xl flex items-center gap-2 transition-all shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
-                                    >
-                                        <Upload size={14} />
-                                        <span>{isProcessingImg ? 'Processing Image...' : 'Choose Image from PC'}</span>
-                                    </button>
-
-                                    {customBackground && (
-                                        <button
-                                            onClick={handleResetBackground}
-                                            className="px-3.5 py-2.5 bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-300 hover:text-white text-xs font-medium rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
-                                            title="Reset back to default Zenith circuit wallpaper"
-                                        >
-                                            <RotateCcw size={13} />
-                                            <span>Reset to Default</span>
-                                        </button>
-                                    )}
-                                </div>
-                                {bgFeedback && (
-                                    <p className="text-[11px] text-emerald-400 flex items-center gap-1.5 pt-1 animate-fadeIn">
-                                        <Check size={12} />
-                                        <span>{bgFeedback}</span>
-                                    </p>
+                                        <div className="flex items-center gap-1.5 font-content tabular-nums text-xs">
+                                            {[0.69, 0.76].map((factor) => {
+                                                const pct = Math.round(factor * 100);
+                                                return (
+                                                    <button
+                                                        key={factor}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            localStorage.setItem('zenith_zoom_factor', String(factor));
+                                                            window.electronAPI.setZoomFactor(factor);
+                                                            setZoomFactor(factor);
+                                                        }}
+                                                        className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(Math.round(zoomFactor * 100) === pct)}`}
+                                                    >
+                                                        {pct}%
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </SettingsRow>
                                 )}
-                            </div>
 
-                            {/* Display Scope: Everywhere vs Focus Mode Only */}
-                            <div className="space-y-1.5">
-                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Display Scope</span>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => onUpdateBgScope?.('all')}
-                                        className={`py-2 px-3 rounded-xl border text-xs font-medium transition-all ${
-                                            bgScope === 'all'
-                                                ? 'bg-white text-black font-semibold border-white'
-                                                : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
-                                        }`}
-                                    >
-                                        Everywhere (All Screens)
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => onUpdateBgScope?.('minimal')}
-                                        className={`py-2 px-3 rounded-xl border text-xs font-medium transition-all ${
-                                            bgScope === 'minimal'
-                                                ? 'bg-white text-black font-semibold border-white'
-                                                : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
-                                        }`}
-                                    >
-                                        Focus Mode Only (Minimal View)
-                                    </button>
+                                <SettingsRow
+                                    label="App Font Size"
+                                    description="Scales text and popup cards"
+                                    icon={<Type size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <div className="flex items-center gap-1.5 font-content tabular-nums text-xs">
+                                        {(['normal', 'large', 'xl'] as const).map((s) => (
+                                            <button
+                                                key={s}
+                                                type="button"
+                                                onClick={() => onTextSizeChange(s)}
+                                                className={`px-2.5 py-1.5 rounded-lg border capitalize transition-all cursor-pointer ${pillClass(textSize === s)}`}
+                                            >
+                                                {s}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </SettingsRow>
+
+                                <SettingsRow
+                                    label="Theme Contrast"
+                                    description="Match text to light or dark wallpaper"
+                                    icon={<Type size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                        <button
+                                            type="button"
+                                            onClick={() => onSetTextColorMode?.('white')}
+                                            className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(!isBlackText)}`}
+                                        >
+                                            Dark
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => onSetTextColorMode?.('black')}
+                                            className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(isBlackText)}`}
+                                        >
+                                            Light
+                                        </button>
+                                    </div>
+                                </SettingsRow>
+
+                                <SettingsRow
+                                    label="Sidebar Glassmorphism"
+                                    description="Frosted blur on navigation bar"
+                                    icon={<Layout size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <ToggleSwitch checked={isSidebarGlass} onToggle={onToggleSidebarGlass} ariaLabel="Toggle sidebar glass" />
+                                </SettingsRow>
+                            </div>
+                        </SettingsCard>
+
+                        <SettingsCard
+                            title="Wallpaper & Glass"
+                            subtitle="Custom background and widget transparency"
+                            icon={<Image size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                                <div className="md:col-span-5">
+                                    <div className={`relative h-40 w-full rounded-xl overflow-hidden border ${isBlackText ? 'border-black/10 bg-zinc-200' : 'border-white/10 bg-black/60'}`}>
+                                        <img
+                                            src={customBackground || minimalBg}
+                                            alt="Active Background"
+                                            className="w-full h-full object-cover transition-opacity duration-300"
+                                            style={{ opacity: bgOpacity ?? 0.4 }}
+                                        />
+                                        <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] font-content tabular-nums">
+                                            <span className="px-2 py-0.5 rounded-full bg-black/70 text-zinc-200">
+                                                {customBackground ? 'Custom Image' : 'Default'}
+                                            </span>
+                                            <span className="px-2 py-0.5 rounded-full bg-black/70 text-zinc-300">
+                                                {Math.round((bgOpacity ?? 0.4) * 100)}%
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="md:col-span-7 space-y-3">
+                                    <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="image/*" className="hidden" />
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => fileInputRef.current?.click()}
+                                            disabled={isProcessingImg}
+                                            className="px-3.5 py-2 bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-semibold rounded-xl flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                                        >
+                                            <Upload size={14} />
+                                            <span>{isProcessingImg ? 'Processing...' : 'Choose Wallpaper'}</span>
+                                        </button>
+                                        {customBackground && (
+                                            <button
+                                                type="button"
+                                                onClick={handleResetBackground}
+                                                className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                            >
+                                                <RotateCcw size={13} />
+                                                <span>Reset</span>
+                                            </button>
+                                        )}
+                                        {bgFeedback && (
+                                            <span className="text-xs text-[#FF7A45] flex items-center gap-1">
+                                                <Check size={12} /> {bgFeedback}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {[
+                                            { id: 'all' as const, label: 'All Screens' },
+                                            { id: 'minimal' as const, label: 'Focus Mode Only' }
+                                        ].map((s) => (
+                                            <button
+                                                key={s.id}
+                                                type="button"
+                                                onClick={() => onUpdateBgScope?.(s.id)}
+                                                className={`py-2 px-3 rounded-xl border text-xs transition-all cursor-pointer ${pillClass(bgScope === s.id)}`}
+                                            >
+                                                {s.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div className="grid grid-cols-4 gap-2">
+                                        {[0.2, 0.4, 0.6, 0.8].map((op) => (
+                                            <button
+                                                key={op}
+                                                type="button"
+                                                onClick={() => onUpdateBgOpacity?.(op)}
+                                                className={`py-1.5 rounded-xl border text-xs font-content tabular-nums transition-all cursor-pointer ${pillClass((bgOpacity ?? 0.4) === op)}`}
+                                            >
+                                                {Math.round(op * 100)}%
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Opacity Selection */}
-                            <div className="space-y-1.5">
-                                <span className="text-[11px] font-mono uppercase tracking-wider text-gray-400 font-semibold">Background Opacity</span>
-                                <div className="flex items-center gap-2">
-                                    {[0.2, 0.4, 0.6, 0.8].map((op) => (
+                            <div className={`pt-4 border-t space-y-3 ${isBlackText ? 'border-black/[0.07]' : 'border-white/[0.08]'}`}>
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <div className={`text-xs font-semibold ${isBlackText ? 'text-zinc-900' : 'text-zinc-100'}`}>
+                                            Widget Glassmorphism
+                                        </div>
+                                        <div className={`text-[11px] ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                                            {getGlassStyles(localGlassLevel, isBlackText).description}
+                                        </div>
+                                    </div>
+                                    <span className="text-xs font-content tabular-nums font-semibold text-[#FF5B1F]">
+                                        {localGlassLevel}/10
+                                    </span>
+                                </div>
+
+                                <input
+                                    type="range"
+                                    min="1"
+                                    max="10"
+                                    step="1"
+                                    value={localGlassLevel}
+                                    onInput={(e) => handleSliderChange(parseInt((e.target as HTMLInputElement).value, 10))}
+                                    onChange={(e) => handleSliderChange(parseInt(e.target.value, 10))}
+                                    className="w-full h-2 bg-zinc-500/25 rounded-lg appearance-none cursor-pointer accent-[#FF5B1F]"
+                                />
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                    {[
+                                        { label: 'Transparent', val: 1, active: localGlassLevel === 1 },
+                                        { label: 'Soft Sheen', val: 3, active: localGlassLevel >= 2 && localGlassLevel <= 4 },
+                                        { label: 'Frosted Glass', val: 6, active: localGlassLevel >= 5 && localGlassLevel <= 7 },
+                                        { label: 'Solid Opaque', val: 10, active: localGlassLevel >= 8 },
+                                    ].map((preset) => (
                                         <button
-                                            key={op}
-                                            onClick={() => onUpdateBgOpacity?.(op)}
-                                            className={`flex-1 py-1.5 rounded-xl border text-xs font-medium transition-all ${
-                                                (bgOpacity ?? 0.4) === op
-                                                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-bold'
-                                                    : 'bg-white/[0.03] border-white/10 text-gray-400 hover:text-white'
-                                            }`}
+                                            key={preset.val}
+                                            type="button"
+                                            onClick={() => handleSliderChange(preset.val)}
+                                            className={`py-2 px-2.5 rounded-xl border text-xs transition-all cursor-pointer ${pillClass(preset.active)}`}
                                         >
-                                            {Math.round(op * 100)}%
+                                            {preset.label}
                                         </button>
                                     ))}
                                 </div>
                             </div>
-                        </div>
+                        </SettingsCard>
                     </div>
+                )}
 
-                    {/* Visual Sync & Styling Options */}
-                    <div className="pt-4 mt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* Sidebar Glassmorphism Toggle */}
-                        <div className="flex items-center justify-between p-3.5 rounded-xl bg-white/[0.03] border border-white/10 hover:border-white/20 transition-all">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2 rounded-lg bg-white/5 border border-white/10">
-                                    <Sparkles size={16} className={isSidebarGlass ? 'text-white' : 'text-gray-500'} />
-                                </div>
-                                <div>
-                                    <div className="text-xs font-semibold text-white">Sidebar Glassmorphism</div>
-                                    <div className="text-[11px] text-gray-400">Frosted translucent blur showing wallpaper underneath</div>
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={onToggleSidebarGlass}
-                                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                                    isSidebarGlass ? 'bg-white' : 'bg-white/20'
-                                }`}
-                            >
-                                <span
-                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full shadow-lg ring-0 transition duration-200 ease-in-out ${
-                                        isSidebarGlass ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white'
-                                    }`}
-                                />
-                            </button>
-                        </div>
-
-                        {/* Text & Font Contrast (Wallpaper Sync) */}
-                        <div className="flex flex-col justify-between p-3.5 rounded-xl bg-white/[0.03] border border-white/10 hover:border-white/20 transition-all gap-2.5">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2.5">
-                                    <div className="p-2 rounded-lg bg-white/5 border border-white/10">
-                                        <Type size={16} className={isBlackText ? 'text-zinc-300' : 'text-white'} />
-                                    </div>
-                                    <div>
-                                        <div className="text-xs font-semibold text-white">Font & Text Contrast</div>
-                                        <div className="text-[11px] text-gray-400">Sync text color with your wallpaper theme</div>
-                                    </div>
-                                </div>
-                                <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                                    isBlackText 
-                                        ? 'bg-zinc-800 text-zinc-200 border-zinc-700' 
-                                        : 'bg-white/10 text-white border-white/20'
-                                }`}>
-                                    {isBlackText ? 'Black Text Mode' : 'White Text Mode'}
-                                </span>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2 pt-0.5">
-                                <button
-                                    type="button"
-                                    onClick={() => onSetTextColorMode?.('white')}
-                                    className={`py-2 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                                        !isBlackText
-                                            ? 'bg-white text-black font-bold border-white shadow-sm'
-                                            : 'bg-white/[0.04] border-white/10 text-gray-400 hover:text-white'
-                                    }`}
-                                >
-                                    <span className="w-2.5 h-2.5 rounded-full bg-white border border-black/20" />
-                                    <span>White Text (Dark BG)</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => onSetTextColorMode?.('black')}
-                                    className={`py-2 px-2.5 rounded-lg border text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                                        isBlackText
-                                            ? 'bg-zinc-900 text-white font-bold border-zinc-700 shadow-sm'
-                                            : 'bg-white/[0.04] border-white/10 text-gray-400 hover:text-white'
-                                    }`}
-                                >
-                                    <span className="w-2.5 h-2.5 rounded-full bg-black border border-white/30" />
-                                    <span>Black Text (Light BG)</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. ZEINCY AI & VOICE STRATEGY */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <Bot size={18} className="text-cyan-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">ZEINCY AI & Voice Strategist</h3>
-                            <p className="text-xs text-gray-400">Configure AI engine token, speech synthesis voices, and distraction kill protocols.</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                        {/* Cohere API Key */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl space-y-3">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <Key size={15} className="text-amber-400" />
-                                    <h4 className="text-xs font-semibold text-white">Cohere API Key</h4>
-                                </div>
-                                <button
-                                    onClick={() => setIsEditingKey(!isEditingKey)}
-                                    className="text-[10px] font-mono text-cyan-400 hover:underline uppercase font-bold"
-                                >
-                                    {isEditingKey ? 'Cancel' : 'Change Key'}
-                                </button>
-                            </div>
-
-                            {isEditingKey ? (
-                                <div className="flex gap-2">
-                                    <input
-                                        type="password"
-                                        value={apiKey}
-                                        onChange={(e) => setApiKey(e.target.value)}
-                                        placeholder="Enter Cohere API Key..."
-                                        className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-white/40"
-                                    />
-                                    <button
-                                        onClick={handleSaveKey}
-                                        className="px-3.5 py-2 bg-white text-black font-bold text-xs rounded-xl hover:bg-gray-200 transition-all font-mono"
-                                    >
-                                        Save
-                                    </button>
-                                </div>
-                            ) : (
-                                <div className="flex items-center justify-between bg-black/40 px-3 py-2 rounded-xl border border-white/5">
-                                    <p className="text-xs font-mono text-gray-400 truncate">
-                                        {apiKey ? `••••••••••••••••${apiKey.slice(-6)}` : 'Default Engine Key'}
-                                    </p>
-                                    {keySavedToast && (
-                                        <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                                            <Check size={12} /> Saved
-                                        </span>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-
-                        {/* Voice Profile Selector */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex flex-col justify-between space-y-3">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <Volume2 size={15} className="text-cyan-400" />
-                                    <h4 className="text-xs font-semibold text-white">Voice Synthesis Profile</h4>
-                                </div>
-                                <span className="text-[10px] font-mono text-gray-400 uppercase">TTS Engine</span>
-                            </div>
-
-                            <select
-                                value={selectedVoice}
-                                onChange={(e) => handleVoiceChange(e.target.value)}
-                                className="bg-black/60 border border-white/15 hover:border-white/30 text-gray-200 text-xs font-mono rounded-xl px-3 py-2.5 outline-none cursor-pointer w-full truncate transition-colors"
-                            >
-                                {availableVoices.map((voice) => (
-                                    <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white font-mono">
-                                        {voice.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        {/* Voice Speech Toggle */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-gray-300">
-                                    {isVoiceEnabled ? <Volume2 size={16} className="text-emerald-400" /> : <VolumeX size={16} className="text-gray-500" />}
-                                </div>
-                                <div>
-                                    <h4 className="text-xs font-semibold text-white">AI Voice Output</h4>
-                                    <p className="text-[10px] text-gray-400">{isVoiceEnabled ? 'Speaks AI responses aloud' : 'Speech muted (text-only)'}</p>
-                                </div>
-                            </div>
-
-                            <button
-                                onClick={handleVoiceToggle}
-                                className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${isVoiceEnabled ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
-                            >
-                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${isVoiceEnabled ? 'left-[22px]' : 'left-0.5'}`} />
-                            </button>
-                        </div>
-
-                        {/* Emergency Distraction Killer */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div className="flex items-center gap-3">
-                                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400">
-                                    <ShieldAlert size={16} />
-                                </div>
-                                <div>
-                                    <h4 className="text-xs font-semibold text-white">Kill Distraction Process</h4>
-                                    <p className="text-[10px] text-gray-400">{killFeedback || 'Terminate current active window app'}</p>
-                                </div>
-                            </div>
-
-                            <button
-                                onClick={handleKillDistractions}
-                                className="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5"
-                            >
-                                <ShieldAlert size={13} /> Kill Active
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. CORE & SURVEILLANCE SYSTEMS */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <Shield size={18} className="text-purple-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">Core Systems</h3>
-                            <p className="text-xs text-gray-400">Manage retinal focus guard and system cache.</p>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div>
-                                <h4 className="text-xs font-semibold text-white">Retinal Surveillance</h4>
-                                <p className="text-[10px] text-gray-400">AI Presence Detection: {isVisionEnabled ? 'Active (XP x1.5)' : 'Offline'}</p>
-                            </div>
-
-                            <button
-                                onClick={() => setIsVisionEnabled(!isVisionEnabled)}
-                                className={`w-11 h-6 rounded-full transition-all duration-300 relative border ${isVisionEnabled ? 'bg-emerald-500 border-emerald-400' : 'bg-white/10 border-white/10'}`}
-                            >
-                                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-all duration-300 shadow-sm ${isVisionEnabled ? 'left-[22px]' : 'left-0.5'}`} />
-                            </button>
-                        </div>
-
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div>
-                                <h4 className="text-xs font-semibold text-rose-300">Purge Local Cache</h4>
-                                <p className="text-[10px] text-gray-400">Reset all app settings to default</p>
-                            </div>
-
-                            <button
-                                onClick={() => { if (confirm('Purge local cache? This will reset local settings.')) { localStorage.clear(); window.location.reload(); } }}
-                                className="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5"
-                            >
-                                <RefreshCw size={13} /> Purge
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 4. GUARDIAN PROTOCOL (APP BLOCKER) */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-4">
-                    <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                        <div className="flex items-center gap-3">
-                            <Shield size={18} className="text-rose-400" />
-                            <div>
-                                <h3 className="text-sm font-bold text-white tracking-wide">Guardian Protocol</h3>
-                                <p className="text-xs text-gray-400">Terminate distracting desktop applications during focus sessions.</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="flex gap-2 pt-2">
-                        <input
-                            type="text"
-                            value={newProcess}
-                            onChange={(e) => setNewProcess(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && handleAddProcess()}
-                            placeholder="Add app process name (e.g. chrome, steam)..."
-                            className="bg-black/40 border border-white/10 px-4 py-2.5 text-xs text-white rounded-xl flex-1 outline-none focus:border-white/30 font-mono"
-                        />
-                        <button 
-                            onClick={handleAddProcess} 
-                            className="px-4 bg-white text-black font-bold text-xs rounded-xl hover:bg-gray-200 transition-all flex items-center gap-1.5"
+                {/* 2. FOCUS & CLOCK TAB */}
+                {activeTab === 'focus' && (
+                    <div className="space-y-5 animate-fadeIn">
+                        <SettingsCard
+                            title="Focus Clock"
+                            subtitle="Customize timer proportions, font style, and floating desktop widgets"
+                            icon={<Clock size={16} />}
+                            isLight={isBlackText}
                         >
-                            <Plus size={15} /> Add
-                        </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                        {blockedApps.map(app => {
-                            const isLocked = app.isLocked;
-                            const usedVal = app.used || 0;
-                            const limitVal = app.limit || 1;
-                            const usedPercent = Math.min(100, (usedVal / limitVal) * 100);
-
-                            return (
-                                <div key={app.id} className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl space-y-3">
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2.5">
-                                            <div className="w-8 h-8 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-rose-300">
-                                                <Shield size={16} />
-                                            </div>
-                                            <div>
-                                                <span className="text-xs font-semibold text-white uppercase tracking-wider block">{app.name}</span>
-                                                {isLocked && (
-                                                    <span className="text-[10px] text-gray-400 flex items-center gap-1">
-                                                        <Lock size={9} /> Daily Limit
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center gap-2">
-                                            <select
-                                                value={app.limit}
-                                                disabled={isLocked}
-                                                onChange={(e) => {
-                                                    const limit = parseInt(e.target.value);
-                                                    onUpdateBlockedApps(blockedApps.map(a =>
-                                                        a.id === app.id ? { ...a, limit, weekStartDate: Date.now(), isLocked: true, used: 0 } : a
-                                                    ));
-                                                }}
-                                                className={`bg-black/50 border border-white/10 text-white text-xs py-1 px-2 rounded-xl outline-none font-mono ${isLocked ? 'opacity-50 cursor-not-allowed' : 'hover:border-white/30 cursor-pointer'}`}
+                            <div className="space-y-3">
+                                <SettingsRow
+                                    label="Timer Display Size"
+                                    description="Scale the central focus clock"
+                                    icon={<Clock size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <div className="flex flex-wrap items-center gap-1.5 font-content tabular-nums text-xs">
+                                        {([
+                                            { id: 'normal', label: 'Normal' },
+                                            { id: 'large', label: 'Large' },
+                                            { id: 'xl', label: 'XL' },
+                                            { id: 'huge', label: 'Huge' }
+                                        ] as const).map((item) => (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => onTimerSizeChange?.(item.id)}
+                                                className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(timerSize === item.id)}`}
                                             >
-                                                <option value={15}>15m</option>
-                                                <option value={30}>30m</option>
-                                                <option value={45}>45m</option>
-                                                <option value={60}>1h</option>
-                                                <option value={90}>1.5h</option>
-                                                <option value={120}>2h</option>
-                                            </select>
+                                                {item.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </SettingsRow>
 
-                                            {!isLocked && (
+                                <SettingsRow
+                                    label="Timer Font Style"
+                                    description="Choose the typeface for the clock digits"
+                                    icon={<Type size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                        {(Object.keys(TIMER_FONT_MAP) as TimerFontStyle[]).map((key) => {
+                                            const entry = TIMER_FONT_MAP[key];
+                                            return (
                                                 <button
-                                                    onClick={() => handleRemoveProcess(app.id)}
-                                                    className="p-1 text-gray-400 hover:text-rose-400 rounded-lg transition-colors"
+                                                    key={key}
+                                                    type="button"
+                                                    onClick={() => onTimerFontChange?.(key)}
+                                                    style={{ fontFamily: entry.family }}
+                                                    className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(timerFont === key)}`}
                                                 >
-                                                    <X size={14} />
+                                                    {entry.label}
                                                 </button>
-                                            )}
-                                        </div>
+                                            );
+                                        })}
                                     </div>
+                                </SettingsRow>
 
-                                    <div className="space-y-1">
-                                        <div className="flex justify-between text-[10px] font-mono text-gray-400">
-                                            <span>Used: {Math.floor(usedVal)}m</span>
-                                            <span>Limit: {limitVal}m</span>
-                                        </div>
-                                        <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
-                                            <div
-                                                className="h-full bg-rose-400 rounded-full transition-all duration-300"
-                                                style={{ width: `${usedPercent}%` }}
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </div>
-
-                {/* 5. PROGRESSIVE GROWTH SETTINGS */}
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl md:rounded-3xl p-6 space-y-6">
-                    <div className="flex items-center gap-3 pb-3 border-b border-white/10">
-                        <TrendingUp size={18} className="text-amber-400" />
-                        <div>
-                            <h3 className="text-sm font-bold text-white tracking-wide">Progressive Target Growth</h3>
-                            <p className="text-xs text-gray-400">Configure daily focus targets and progressive velocity.</p>
-                        </div>
-                    </div>
-
-                    <div className="space-y-6">
-                        {/* Range Sliders */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                            <div className="space-y-2">
-                                <div className="flex justify-between text-xs font-mono text-gray-300">
-                                    <span>Baseline Daily Goal</span>
-                                    <span className="font-bold text-white">{baseline}m</span>
-                                </div>
-                                <input
-                                    type="range"
-                                    min="15"
-                                    max="480"
-                                    step="15"
-                                    value={baseline}
-                                    onChange={(e) => handleChange(setBaseline, parseInt(e.target.value))}
-                                    className="w-full accent-white h-1.5 bg-white/10 rounded-lg cursor-pointer"
-                                />
-                            </div>
-
-                            <div className="space-y-2">
-                                <div className="flex justify-between text-xs font-mono text-gray-300">
-                                    <span>Target Goal</span>
-                                    <span className="font-bold text-white">{target}m</span>
-                                </div>
-                                <input
-                                    type="range"
-                                    min={baseline}
-                                    max="720"
-                                    step="15"
-                                    value={target}
-                                    onChange={(e) => handleChange(setTarget, parseInt(e.target.value))}
-                                    className="w-full accent-white h-1.5 bg-white/10 rounded-lg cursor-pointer"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Growth Rate Selection */}
-                        <div className="space-y-2">
-                            <label className="block text-xs font-mono text-gray-300">Growth Velocity Rate</label>
-                            <div className="grid grid-cols-3 gap-3">
-                                {[0.01, 0.015, 0.02].map((r) => (
-                                    <button
-                                        key={r}
-                                        onClick={() => handleChange(setRate, r)}
-                                        className={`py-2.5 rounded-xl border text-center transition-all text-xs font-mono font-bold ${rate === r ? 'bg-white text-black border-white' : 'bg-white/5 border-white/10 text-gray-400 hover:text-white'}`}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                                    <SettingsRow
+                                        label="Focus Goal Widget"
+                                        description="Floating desktop progress pill"
+                                        icon={<Layout size={15} />}
+                                        isLight={isBlackText}
                                     >
-                                        {(r * 100).toFixed(1)}% / day
-                                    </button>
-                                ))}
+                                        <ToggleSwitch checked={isGoalWidgetOpen} onToggle={onToggleGoalWidget} ariaLabel="Toggle focus goal widget" />
+                                    </SettingsRow>
+                                    <SettingsRow
+                                        label="Habit Widget"
+                                        description="Floating daily protocols widget"
+                                        icon={<Zap size={15} />}
+                                        isLight={isBlackText}
+                                    >
+                                        <ToggleSwitch checked={isHabitWidgetOpen} onToggle={onToggleHabitWidget} ariaLabel="Toggle habit widget" />
+                                    </SettingsRow>
+                                </div>
                             </div>
-                        </div>
+                        </SettingsCard>
 
-                        {/* Projection Box */}
-                        <div className="p-4 bg-white/[0.03] border border-white/10 rounded-2xl flex items-center justify-between">
-                            <div className="flex flex-col">
-                                <span className="text-[10px] text-gray-400 font-mono uppercase">Current Target</span>
-                                <span className="text-base font-mono font-bold text-gray-200">{(currentGoalPreview / 3600).toFixed(1)}h</span>
-                            </div>
-                            <ArrowRight size={16} className="text-gray-500" />
-                            <div className="flex flex-col items-end">
-                                <span className="text-[10px] text-gray-400 font-mono uppercase">Next Projection</span>
-                                <span className="text-base font-mono font-bold text-emerald-400">{(projectedNext / 3600).toFixed(1)}h</span>
-                            </div>
-                        </div>
-
-                        {/* Save Button */}
-                        <button
-                            onClick={handleSaveGrowth}
-                            disabled={!hasChanges}
-                            className="w-full bg-white hover:bg-gray-200 text-black font-bold uppercase tracking-wider py-3 rounded-2xl transition-all flex items-center justify-center gap-2 text-xs font-mono disabled:opacity-40 disabled:cursor-not-allowed"
+                        <SettingsCard
+                            title="Progressive Daily Goal"
+                            subtitle="Set your daily baseline and automatic growth velocity"
+                            icon={<TrendingUp size={16} />}
+                            isLight={isBlackText}
                         >
-                            <Save size={15} /> Save Settings
-                        </button>
-                    </div>
-                </div>
+                            <div className="space-y-5">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                                    <div className="space-y-2">
+                                        <div className="flex justify-between text-xs font-content tabular-nums">
+                                            <span className={isBlackText ? 'text-zinc-600' : 'text-zinc-400'}>Baseline Daily Goal</span>
+                                            <span className="font-bold">{formatGoalDuration(baseline)}{baseline >= 60 ? ` (${baseline}m)` : ''}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min="15"
+                                            max="480"
+                                            step="15"
+                                            value={baseline}
+                                            onChange={(e) => handleChange(setBaseline, parseInt(e.target.value, 10))}
+                                            className="w-full accent-[#FF5B1F] h-2 bg-zinc-500/25 rounded-lg cursor-pointer"
+                                        />
+                                    </div>
 
+                                    <div className="space-y-2">
+                                        <div className="flex justify-between text-xs font-content tabular-nums">
+                                            <span className={isBlackText ? 'text-zinc-600' : 'text-zinc-400'}>Target Goal</span>
+                                            <span className="font-bold">{formatGoalDuration(target)}{target >= 60 ? ` (${target}m)` : ''}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min={baseline}
+                                            max="720"
+                                            step="15"
+                                            value={target}
+                                            onChange={(e) => handleChange(setTarget, parseInt(e.target.value, 10))}
+                                            className="w-full accent-[#FF5B1F] h-2 bg-zinc-500/25 rounded-lg cursor-pointer"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2.5">
+                                    {GROWTH_RATES.map((r) => (
+                                        <button
+                                            key={r}
+                                            type="button"
+                                            onClick={() => handleChange(setRate, r)}
+                                            className={`py-2.5 rounded-xl border text-xs font-content tabular-nums transition-all cursor-pointer ${pillClass(rate === r)}`}
+                                        >
+                                            {(r * 100).toFixed(1)}% / day
+                                        </button>
+                                    ))}
+                                </div>
+
+                                <div className={`p-4 rounded-xl border flex items-center justify-between ${isBlackText ? 'bg-black/[0.025] border-black/[0.07]' : 'bg-white/[0.03] border-white/[0.08]'}`}>
+                                    <div>
+                                        <span className={`text-[10px] font-content tabular-nums uppercase ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>Current</span>
+                                        <div className="text-base font-content tabular-nums font-bold">{formatGoalDuration(currentGoalPreview / 60)}</div>
+                                    </div>
+                                    <ArrowRight size={16} className="text-[#FF5B1F]" />
+                                    <div className="text-right">
+                                        <span className={`text-[10px] font-content tabular-nums uppercase ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>Next Day</span>
+                                        <div className="text-base font-content tabular-nums font-bold text-[#FF5B1F]">{formatGoalDuration(projectedNext / 60)}</div>
+                                    </div>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={handleSaveGrowth}
+                                    disabled={!hasChanges}
+                                    className="w-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold uppercase tracking-wider py-3 rounded-xl transition-all flex items-center justify-center gap-2 text-xs font-content tabular-nums disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                    <Save size={15} /> Save Goal Changes
+                                </button>
+                            </div>
+                        </SettingsCard>
+                    </div>
+                )}
+
+                {/* 3. GUARDIAN TAB */}
+                {activeTab === 'guardian' && (
+                    <div className="space-y-5 animate-fadeIn">
+                        <SettingsCard
+                            title="Guardian & Surveillance"
+                            subtitle="Presence detection and active distraction termination"
+                            icon={<ShieldAlert size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <SettingsRow
+                                    label="Retinal Surveillance"
+                                    description={isVisionEnabled ? 'AI presence active (XP x1.5)' : 'Presence detection offline'}
+                                    isLight={isBlackText}
+                                >
+                                    <ToggleSwitch checked={isVisionEnabled} onToggle={() => setIsVisionEnabled(!isVisionEnabled)} ariaLabel="Toggle retinal surveillance" />
+                                </SettingsRow>
+
+                                <SettingsRow
+                                    label="Kill Distraction Process"
+                                    description={killFeedback || 'Close the current active window'}
+                                    isLight={isBlackText}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={handleKillDistractions}
+                                        className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <ShieldAlert size={13} /> Kill Active
+                                    </button>
+                                </SettingsRow>
+                            </div>
+                        </SettingsCard>
+
+                        <SettingsCard
+                            title="App Daily Time Limits"
+                            subtitle="Set custom distracting limits for apps and websites"
+                            icon={<Shield size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <div className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={newProcess}
+                                    onChange={(e) => setNewProcess(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && handleAddProcess()}
+                                    placeholder="Add app or site name (e.g. chrome, steam)..."
+                                    className={`px-4 py-2.5 text-xs rounded-xl flex-1 outline-none font-content tabular-nums border ${
+                                        isBlackText
+                                            ? 'bg-white border-black/15 text-zinc-900 focus:border-[#FF5B1F]'
+                                            : 'bg-black/40 border-white/10 text-white focus:border-[#FF5B1F]'
+                                    }`}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={handleAddProcess}
+                                    className="px-4 bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-semibold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                                >
+                                    <Plus size={15} /> Add
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {blockedApps.map((app) => {
+                                    const usedVal = app.used || 0;
+                                    const limitVal = app.limit || 1;
+                                    const usedPercent = Math.min(100, (usedVal / limitVal) * 100);
+
+                                    return (
+                                        <div
+                                            key={app.id}
+                                            className={`p-4 rounded-xl border space-y-3 ${
+                                                isBlackText ? 'bg-black/[0.02] border-black/[0.08]' : 'bg-white/[0.025] border-white/[0.08]'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-xs font-semibold uppercase tracking-wider truncate">
+                                                    {app.name}
+                                                </span>
+
+                                                <div className="flex items-center gap-1.5 shrink-0">
+                                                    <select
+                                                        value={app.limit}
+                                                        onChange={(e) => {
+                                                            const limit = parseInt(e.target.value, 10);
+                                                            onUpdateBlockedApps(blockedApps.map(a =>
+                                                                a.id === app.id ? { ...a, limit, weekStartDate: Date.now(), isLocked: false } : a
+                                                            ));
+                                                        }}
+                                                        className={`border text-xs py-1 px-2 rounded-lg outline-none font-content tabular-nums cursor-pointer ${
+                                                            isBlackText
+                                                                ? 'bg-white border-black/15 text-zinc-900'
+                                                                : 'bg-black/50 border-white/15 text-white'
+                                                        }`}
+                                                    >
+                                                        {LIMIT_OPTIONS.map((mins) => (
+                                                            <option key={mins} value={mins}>
+                                                                {mins >= 60 ? `${mins / 60}h` : `${mins}m`}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+
+                                                    {usedVal > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                onUpdateBlockedApps(blockedApps.map(a =>
+                                                                    a.id === app.id ? { ...a, used: 0 } : a
+                                                                ));
+                                                            }}
+                                                            className={`px-2 py-1 text-[10px] font-content tabular-nums rounded-lg border cursor-pointer ${pillClass(false)}`}
+                                                        >
+                                                            Reset
+                                                        </button>
+                                                    )}
+
+                                                    {!app.isLocked && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleRemoveProcess(app.id)}
+                                                            aria-label={`Remove ${app.name}`}
+                                                            className="p-1 text-zinc-400 hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
+                                                        >
+                                                            <X size={14} />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="space-y-1">
+                                                <div className={`flex justify-between text-[10px] font-content tabular-nums ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                                                    <span>Used: {Math.floor(usedVal)}m</span>
+                                                    <span>Limit: {limitVal}m</span>
+                                                </div>
+                                                <div className={`w-full h-1.5 rounded-full overflow-hidden ${isBlackText ? 'bg-black/10' : 'bg-white/10'}`}>
+                                                    <div
+                                                        className="h-full bg-[#FF5B1F] rounded-full transition-all duration-300"
+                                                        style={{ width: `${usedPercent}%` }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </SettingsCard>
+                    </div>
+                )}
+
+                {/* 4. AI & SYSTEM TAB */}
+                {activeTab === 'system' && (
+                    <div className="space-y-5 animate-fadeIn">
+                        <SettingsCard
+                            title="Zeincy AI & Voice"
+                            subtitle="API credentials and speech synthesis settings"
+                            icon={<Bot size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <div className="space-y-3">
+                                <SettingsRow
+                                    label="Gemini API Key"
+                                    description={apiKey ? `Configured (••••${apiKey.slice(-6)})` : 'Using default engine key'}
+                                    icon={<Key size={15} />}
+                                    isLight={isBlackText}
+                                    vertical={isEditingKey}
+                                >
+                                    {isEditingKey ? (
+                                        <div className="flex gap-2 w-full">
+                                            <input
+                                                type="password"
+                                                value={apiKey}
+                                                onChange={(e) => setApiKey(e.target.value)}
+                                                placeholder="Enter Gemini API Key..."
+                                                className={`flex-1 rounded-xl px-3 py-2 text-xs font-content tabular-nums outline-none border ${
+                                                    isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-white'
+                                                }`}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={handleSaveKey}
+                                                className="px-3.5 py-2 bg-[#FF5B1F] text-white font-semibold text-xs rounded-xl cursor-pointer"
+                                            >
+                                                Save
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsEditingKey(false)}
+                                                className={`px-3 py-2 rounded-xl border text-xs cursor-pointer ${pillClass(false)}`}
+                                            >
+                                                Cancel
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="flex items-center gap-2">
+                                            {keySavedToast && (
+                                                <span className="text-xs font-content tabular-nums text-[#FF5B1F] flex items-center gap-1">
+                                                    <Check size={12} /> Saved
+                                                </span>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsEditingKey(true)}
+                                                className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${pillClass(false)}`}
+                                            >
+                                                Change Key
+                                            </button>
+                                        </div>
+                                    )}
+                                </SettingsRow>
+
+                                <SettingsRow
+                                    label="Voice Synthesis Profile"
+                                    description="Select Zeincy's spoken voice"
+                                    icon={<Volume2 size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <select
+                                        value={selectedVoice}
+                                        onChange={(e) => handleVoiceChange(e.target.value)}
+                                        className={`border text-xs font-content tabular-nums rounded-xl px-3 py-2 outline-none cursor-pointer max-w-[230px] ${
+                                            isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-zinc-200'
+                                        }`}
+                                    >
+                                        {availableVoices.map((voice) => (
+                                            <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white">
+                                                {voice.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </SettingsRow>
+
+                                <SettingsRow
+                                    label="AI Voice Output"
+                                    description={isVoiceEnabled ? 'Speaks responses aloud' : 'Muted (text only)'}
+                                    icon={isVoiceEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <ToggleSwitch checked={isVoiceEnabled} onToggle={handleVoiceToggle} ariaLabel="Toggle AI voice output" />
+                                </SettingsRow>
+                            </div>
+                        </SettingsCard>
+
+                        <SettingsCard
+                            title="System Maintenance"
+                            subtitle="Reset local preferences and cached state"
+                            icon={<RefreshCw size={16} />}
+                            isLight={isBlackText}
+                        >
+                            <SettingsRow
+                                label="Purge Local Cache"
+                                description="Clear local storage and reload defaults"
+                                icon={<RefreshCw size={15} />}
+                                isLight={isBlackText}
+                            >
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (confirm('Purge local cache? This will reset local settings.')) {
+                                            localStorage.clear();
+                                            window.location.reload();
+                                        }
+                                    }}
+                                    className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+                                >
+                                    <RefreshCw size={13} /> Purge
+                                </button>
+                            </SettingsRow>
+                        </SettingsCard>
+                    </div>
+                )}
             </div>
         </div>
     );

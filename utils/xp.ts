@@ -1,36 +1,23 @@
 import { UserStats, Rank } from '../types';
 import { getTodayDateString } from './storage';
 
-// New Base XP (per hour)
-const RANK_BASE_XP: Record<Rank, number> = {
-    [Rank.STABLE]: 12,
-    [Rank.DRIFTER]: 9,
-    [Rank.SEEKER]: 8,
-    [Rank.BUILDER]: 6,
-    [Rank.MONK]: 5,
-    [Rank.SHADOW]: 4,
-    [Rank.VANGUARD]: 3
-};
+// Achievable, consistent XP rates (0.5 XP per focused minute across every rank)
+export const BASE_XP_PER_HOUR = 30;
+export const DAILY_GOAL_MULTIPLIER = 1.25;
+export const VISION_GUARD_MULTIPLIER = 1.5;
+export const PARTIAL_VERDICT_MULTIPLIER = 0.5;
+export const STREAK_BONUS_PER_DAY = 0.03; // +3% per streak day, up to +30%
+export const MAX_STREAK_BONUS_DAYS = 10;
+export const MAX_XP = 1100;
 
-// New Bonus Multipliers
-const RANK_BONUS_SCALE: Record<Rank, number> = {
-    [Rank.STABLE]: 1.5,
-    [Rank.DRIFTER]: 1.4,
-    [Rank.SEEKER]: 1.3,
-    [Rank.BUILDER]: 1.25,
-    [Rank.MONK]: 1.2,
-    [Rank.SHADOW]: 1.1,
-    [Rank.VANGUARD]: 1.05
-};
-
-// New Rank Thresholds
+// Achievable Rank Thresholds (0 -> Vanguard in ~32h base, ~17-25h with bonuses)
 export const XP_THRESHOLDS: Record<Rank, number> = {
     [Rank.STABLE]: 0,
-    [Rank.DRIFTER]: 100,
-    [Rank.SEEKER]: 250,
-    [Rank.BUILDER]: 450,
-    [Rank.MONK]: 700,
-    [Rank.SHADOW]: 850,
+    [Rank.DRIFTER]: 60,
+    [Rank.SEEKER]: 150,
+    [Rank.BUILDER]: 280,
+    [Rank.MONK]: 450,
+    [Rank.SHADOW]: 680,
     [Rank.VANGUARD]: 950
 };
 
@@ -39,33 +26,41 @@ export const RANK_ORDER = [
     Rank.MONK, Rank.SHADOW, Rank.VANGUARD
 ];
 
-import { calculateNextGoalStrict, calculatePenalty } from './growth';
-
 export const calculateSessionXP = (
     sessionDuration: number, // in seconds
-    rank: Rank,
-    isDailyGoalMet: boolean
+    isDailyGoalMet: boolean,
+    options?: {
+        isVisionEnabled?: boolean;
+        streak?: number;
+        isPartial?: boolean;
+    }
 ): number => {
-    const minutes = sessionDuration / 60;
-    if (minutes <= 0) return 0;
+    if (sessionDuration <= 0) return 0;
 
-    const base = RANK_BASE_XP[rank];
-    let rawXp = (minutes / 60) * base;
+    let rawXp = (sessionDuration / 3600) * BASE_XP_PER_HOUR;
 
     if (isDailyGoalMet) {
-        rawXp *= RANK_BONUS_SCALE[rank];
+        rawXp *= DAILY_GOAL_MULTIPLIER;
+    }
+    if (options?.isVisionEnabled) {
+        rawXp *= VISION_GUARD_MULTIPLIER;
+    }
+    const streakDays = Math.min(MAX_STREAK_BONUS_DAYS, Math.max(0, options?.streak || 0));
+    if (streakDays > 0) {
+        rawXp *= 1 + streakDays * STREAK_BONUS_PER_DAY;
+    }
+    if (options?.isPartial) {
+        rawXp *= PARTIAL_VERDICT_MULTIPLIER;
     }
 
-    return Math.floor(rawXp);
+    return Math.round(rawXp);
 };
 
 export const determineRank = (xp: number): Rank => {
-    if (xp >= 950) return Rank.VANGUARD;
-    if (xp >= 850) return Rank.SHADOW;
-    if (xp >= 700) return Rank.MONK;
-    if (xp >= 450) return Rank.BUILDER;
-    if (xp >= 250) return Rank.SEEKER;
-    if (xp >= 100) return Rank.DRIFTER;
+    for (let i = RANK_ORDER.length - 1; i >= 0; i--) {
+        const rank = RANK_ORDER[i];
+        if (xp >= XP_THRESHOLDS[rank]) return rank;
+    }
     return Rank.STABLE;
 };
 
@@ -88,12 +83,13 @@ export const processDailyUpdates = (stats: UserStats): UserStats => {
     let seasonResetOccurred = false;
 
     if (daysIntoSeason >= 30) {
-        // Season Reset
-        currentStats.xp = 0;
-        currentStats.rank = Rank.STABLE;
+        // Soft season reset: step down 1 rank instead of wiping all progress
+        const rankIndex = RANK_ORDER.indexOf(currentStats.rank);
+        const nextSeasonRank = RANK_ORDER[Math.max(0, rankIndex - 1)];
+        currentStats.rank = nextSeasonRank;
+        currentStats.xp = XP_THRESHOLDS[nextSeasonRank];
         currentStats.seasonStartDate = today;
         seasonResetOccurred = true;
-        // Note: Rewards/Medals would persist here if we had them implemented
     }
 
     const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
@@ -126,18 +122,27 @@ export const processDailyUpdates = (stats: UserStats): UserStats => {
 
             // 🔴 4️⃣ DAILY RESET FLOW
             if (daysDiff === 1) {
-                // Consecutive day: Check if target was fully met on the previous valid day
+                // Consecutive day: Check if target was already awarded live via the 4-criteria dashboard rule
                 const checkDate = lastStreakDate;
-                const dailyFocus = (currentStats.sessions || [])
-                    .filter(s => s.date === checkDate && s.verdict !== 'INVALID')
-                    .reduce((acc, s) => acc + s.duration, 0);
+                let awardedMap: Record<string, boolean> = {};
+                try {
+                    if (typeof localStorage !== 'undefined') {
+                        awardedMap = JSON.parse(localStorage.getItem('zenith_streak_days_v1') || '{}') || {};
+                    }
+                } catch {}
 
-                // 🔴 2️⃣ STREAK INCREMENT RULE: Strictly >= Target
-                // 🔴 5️⃣ STRICT CONDITIONS: No partial credit
-                if (dailyFocus >= currentStats.dailyGoalSeconds) {
-                    currentStats.streak += 1;
+                if (awardedMap[checkDate]) {
+                    // Already incremented live when all 4 criteria were completed on checkDate
                 } else {
-                    currentStats.streak = 0;
+                    const dailyFocus = (currentStats.sessions || [])
+                        .filter(s => s.date === checkDate && s.verdict !== 'INVALID')
+                        .reduce((acc, s) => acc + s.duration, 0);
+
+                    if (dailyFocus >= currentStats.dailyGoalSeconds) {
+                        currentStats.streak += 1;
+                    } else {
+                        currentStats.streak = 0;
+                    }
                 }
             } else {
                 // 🔴 6️⃣ OPTIONAL HARD MODE (Implicit): Missed a day entirely -> Reset

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Target, Zap, Play, X, CheckSquare } from 'lucide-react';
 import { getStats } from '../utils/storage';
+import { getPendingObjectives } from '../utils/objectives';
 import { UserStats } from '../types';
 
 const ObjectiveWidget: React.FC = () => {
@@ -25,7 +26,7 @@ const ObjectiveWidget: React.FC = () => {
   const isActive = liveSession?.isActive;
   
   const tasks = stats?.tasks || [];
-  const activeTasks = tasks.filter(t => !t.completed);
+  const activeTasks = getPendingObjectives(tasks);
   const priorityOrder: Record<string, number> = { high: 3, medium: 2, low: 1 };
   activeTasks.sort((a, b) => {
     return (priorityOrder[b.priority] || 0) - (priorityOrder[a.priority] || 0);

@@ -1,6 +1,17 @@
 import { UserStats } from '../types';
 import { getTodayDateString } from './storage';
 
+export const GROWTH_RATES = [0.01, 0.015, 0.02] as const;
+
+export const formatGoalDuration = (minutes: number): string => {
+    const totalMins = Math.max(0, Math.round(minutes));
+    const h = Math.floor(totalMins / 60);
+    const m = totalMins % 60;
+    if (h === 0) return `${m}m`;
+    if (m === 0) return `${h}h`;
+    return `${h}h ${m}m`;
+};
+
 /**
  * Calculates the next daily goal based on strict compound growth.
  * Formula: next = current * (1 + rate)

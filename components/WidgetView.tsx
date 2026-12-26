@@ -86,7 +86,7 @@ export const WidgetView: React.FC = () => {
                         initial={{ width: 0 }}
                         animate={{ width: `${progressPercent}%` }}
                         transition={{ duration: 0.5, ease: 'easeOut' }}
-                        className="h-full bg-gradient-to-r from-[#ccff00] to-emerald-400 rounded-full"
+                        className="h-full bg-gradient-to-r from-[#ccff00] to-[#a3e635] rounded-full"
                     />
                 </div>
 

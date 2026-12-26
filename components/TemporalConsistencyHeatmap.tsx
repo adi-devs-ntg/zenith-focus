@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { UserStats } from '../types';
+import { getGlassStyles } from '../utils/glass';
 
 interface TemporalConsistencyHeatmapProps {
     stats: UserStats;
+    isBlackText?: boolean;
+    glassLevel?: number;
 }
 
-export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProps> = ({ stats }) => {
+export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProps> = ({ stats, isBlackText = false, glassLevel = 1 }) => {
+    const { subtleBadgeStyle } = getGlassStyles(glassLevel, isBlackText);
     const [zoomFactor, setZoomFactor] = useState<number>(() => {
         if (typeof window !== 'undefined' && (window as any).electronAPI?.getZoomFactor) {
             return (window as any).electronAPI.getZoomFactor();
@@ -76,55 +80,56 @@ export const TemporalConsistencyHeatmap: React.FC<TemporalConsistencyHeatmapProp
         };
     });
 
-    const getIntensityColor = (level: number) => {
-        switch (level) {
-            case 1: return 'bg-neon opacity-30';
-            case 2: return 'bg-neon opacity-60';
-            case 3: return 'bg-white opacity-100 shadow-[0_0_15px_rgba(255,255,255,0.4)]';
-            default: return 'bg-[#0a0a0a]';
-        }
-    };
-
     return (
-        <div className="w-full shrink-0 animate-fadeIn px-2">
-            <div className="flex justify-between items-start mb-4">
-                <span className="text-sm font-black italic tracking-[0.2em] text-gray-400 uppercase leading-none">CONSISTENCY</span>
+        <div className="w-full h-full flex flex-col justify-between animate-fadeIn font-content select-none transition-all bg-transparent border-0 p-0">
+            <div className="flex justify-between items-center mb-2">
+                <span className={`font-heading text-[17px] leading-none uppercase ${isBlackText ? 'text-slate-900' : 'text-zinc-100'}`}>
+                    Activity Rhythm
+                </span>
+                <span
+                    style={subtleBadgeStyle}
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                        isBlackText ? 'text-orange-700' : 'text-[#FF8A5B]'
+                    }`}
+                >
+                    Current Month
+                </span>
             </div>
 
-            <div className={`grid grid-cols-7 justify-between ${is69Zoom ? 'gap-x-5 gap-y-7' : 'gap-x-4 gap-y-6'}`}>
+            <div className={`grid grid-cols-7 justify-between my-auto ${is69Zoom ? 'gap-x-4 gap-y-3.5' : 'gap-x-3 gap-y-2.5'}`}>
                 {heatmapData.map((data, i) => (
                     <div
                         key={i}
-                        className={`${is69Zoom ? 'w-9 h-9' : 'w-7 h-7'} rounded-full flex items-center justify-center transition-all duration-700 relative ${data.level === 0
-                            ? 'bg-[#111] shadow-[inset_0_0_5px_rgba(0,0,0,0.8)]'
-                            : data.level === 3 ? 'border-2 border-[#3b82f6] bg-[#1a1a1a] shadow-[0_0_10px_rgba(59,130,246,0.3)]' : 'bg-[#1a1a1a] shadow-[0_0_15px_rgba(163,230,53,0.15)]' // Base lit state
-                            } ${data.isToday ? 'ring-1 ring-neon/60 ring-offset-4 ring-offset-[#050505] scale-110' : ''}`}
+                        className={`${is69Zoom ? 'w-8 h-8' : 'w-7 h-7'} rounded-full flex items-center justify-center transition-all duration-300 relative ${data.level === 0
+                            ? (glassLevel === 1 
+                                ? (isBlackText ? 'bg-transparent border border-black/10' : 'bg-transparent border border-white/10')
+                                : (isBlackText ? 'bg-black/[0.04] border border-black/10' : 'bg-white/[0.04] border border-white/10'))
+                            : data.level === 3 
+                                ? (isBlackText ? 'border border-orange-500/40 bg-orange-500/15' : 'border border-[#FF5B1F]/50 bg-[#FF5B1F]/15')
+                                : isBlackText ? 'bg-orange-500/10 border border-orange-500/20' : 'bg-[#FF5B1F]/[0.08] border border-[#FF5B1F]/25'
+                            } ${data.isToday ? (isBlackText ? 'ring-1 ring-orange-500/50 scale-105' : 'ring-1 ring-[#FF5B1F]/65 scale-105') : ''}`}
                     >
-                        {/* Today Marker */}
-                        {data.isToday && (
-                            <div className="absolute -top-6 text-[8px] font-black text-neon animate-pulse tracking-tighter">NOW</div>
-                        )}
-
                         {/* Core emitter */}
-                        <div className={`${is69Zoom ? 'w-3 h-3' : 'w-2.5 h-2.5'} rounded-full transition-all duration-500 ${data.level === 0 ? 'bg-[#222]' :
-                            data.level === 1 ? 'bg-white/40 shadow-[0_0_5px_white]' :
-                                data.level === 2 ? 'bg-white/70 shadow-[0_0_10px_white]' :
-                                    'bg-gray-300'
+                        <div className={`${is69Zoom ? 'w-3 h-3' : 'w-2.5 h-2.5'} rounded-full transition-all duration-300 ${data.level === 0 ? (isBlackText ? 'bg-black/20' : 'bg-zinc-700/60') :
+                            data.level === 1 ? (isBlackText ? 'bg-orange-400/50' : 'bg-[#FF5B1F]/40') :
+                                data.level === 2 ? (isBlackText ? 'bg-orange-500/75' : 'bg-[#FF7A45]/75') :
+                                    (isBlackText ? 'bg-orange-600' : 'bg-[#FF5B1F] shadow-[0_0_8px_rgba(255,91,31,0.55)]')
                             }`} />
                     </div>
                 ))}
             </div>
 
-            <div className="flex justify-between mt-6 text-xs font-bold text-gray-400 uppercase tracking-widest font-mono items-center">
-                <span>LESS FOCUSED</span>
-                <div className="flex gap-2 items-center">
-                    <div className="w-3 h-3 bg-[#222] rounded-full"></div>
-                    <div className="w-3 h-3 bg-white/40 rounded-full"></div>
-                    <div className="w-3 h-3 border border-[#3b82f6] bg-[#1a1a1a] rounded-full flex items-center justify-center">
-                        <div className="w-1.5 h-1.5 bg-gray-300 rounded-full"></div>
-                    </div>
+            <div className={`flex justify-between mt-4 text-[10px] font-medium items-center pt-2.5 border-t ${
+                isBlackText ? 'border-black/10 text-slate-600' : 'border-white/10 text-zinc-400'
+            }`}>
+                <span>Low Focus</span>
+                <div className="flex gap-1.5 items-center">
+                    <div className={`w-2 h-2 rounded-full ${isBlackText ? 'bg-black/15' : 'bg-zinc-700'}`}></div>
+                    <div className={`w-2 h-2 rounded-full ${isBlackText ? 'bg-orange-400/50' : 'bg-[#FF5B1F]/40'}`}></div>
+                    <div className={`w-2 h-2 rounded-full ${isBlackText ? 'bg-orange-500/75' : 'bg-[#FF7A45]/75'}`}></div>
+                    <div className={`w-2 h-2 rounded-full ${isBlackText ? 'bg-orange-600' : 'bg-[#FF5B1F]'}`}></div>
                 </div>
-                <span>HIGH DISCIPLINE</span>
+                <span>High Focus</span>
             </div>
         </div>
     );

@@ -2,6 +2,16 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 
+export type TimerFontStyle = 'architectural' | 'geometric' | 'editorial' | 'mono' | 'classic';
+
+export const TIMER_FONT_MAP: Record<TimerFontStyle, { label: string; family: string }> = {
+    architectural: { label: 'Condensed', family: "'Barlow Condensed', sans-serif" },
+    geometric: { label: 'Geometric', family: "'Outfit', sans-serif" },
+    editorial: { label: 'Display', family: "'Bebas Neue', sans-serif" },
+    mono: { label: 'Mono', family: "'JetBrains Mono', monospace" },
+    classic: { label: 'Classic', family: "'Inter', sans-serif" },
+};
+
 interface FocusCoreProps {
     isActive: boolean;
     progress: number; // 0 to 1
@@ -10,16 +20,18 @@ interface FocusCoreProps {
     onRewind?: () => void;
     statusText?: string;
     size?: 'normal' | 'large' | 'xl' | 'huge';
+    fontStyle?: TimerFontStyle;
 }
 
-export const FocusCore: React.FC<FocusCoreProps> = ({ 
+export const FocusCore: React.FC<FocusCoreProps> = React.memo(({ 
     isActive, 
     progress, 
     timeDisplay, 
     onFastForward, 
     onRewind, 
     statusText,
-    size = 'normal'
+    size = 'normal',
+    fontStyle = 'architectural'
 }) => {
     // Split MM:SS for custom layout
     const [mins, secs] = timeDisplay.split(':');
@@ -60,6 +72,8 @@ export const FocusCore: React.FC<FocusCoreProps> = ({
     };
 
     const currentSize = sizeConfig[size] || sizeConfig.normal;
+    const digitFontFamily = (TIMER_FONT_MAP[fontStyle] || TIMER_FONT_MAP.architectural).family;
+    const digitClass = `${currentSize.digitClass} leading-none font-bold tracking-tight tabular-nums bg-clip-text text-transparent bg-gradient-to-b from-white via-gray-200 to-gray-500 drop-shadow-[0_0_30px_rgba(255,255,255,0.1)]`;
 
     return (
         <div className={`relative w-full max-w-4xl flex items-center justify-center transition-all duration-300 py-2 ${currentSize.minHeight}`}>
@@ -67,12 +81,12 @@ export const FocusCore: React.FC<FocusCoreProps> = ({
             <div className="flex flex-col items-center z-10 w-full">
                 {/* Status Indicator */}
                 <motion.div
-                    className="mb-8 text-[11px] tracking-[0.5em] font-bold uppercase text-gray-500 flex items-center gap-4"
+                    className="mb-8 text-[12px] tracking-[0.5em] uppercase text-gray-400 flex items-center gap-4 font-content"
                     animate={{ opacity: isActive ? [0.5, 1, 0.5] : 0.5 }}
                     transition={{ duration: 2, repeat: Infinity }}
                 >
                     <span>PHASE</span>
-                    <div className={`w-1 h-1 rounded-full ${isActive ? 'bg-neon shadow-[0_0_10px_#ccff00]' : 'bg-gray-600'}`} />
+                    <div className={`w-1 h-1 rounded-full ${isActive ? 'bg-[#FF5B1F] shadow-[0_0_10px_rgba(255,91,31,0.85)]' : 'bg-gray-600'}`} />
                     <span>{isActive ? (statusText === 'BREAK' ? 'REST' : 'READY') : 'STANDBY'}</span>
                 </motion.div>
 
@@ -80,13 +94,9 @@ export const FocusCore: React.FC<FocusCoreProps> = ({
                 <div className="flex flex-col items-center">
                     <div className={`flex items-center justify-center ${currentSize.wrapperGap}`}>
                         {/* Minutes */}
-                        <motion.div
-                            layout
-                            className={`${currentSize.digitClass} leading-none font-bold tracking-tighter tabular-nums bg-clip-text text-transparent bg-gradient-to-b from-white via-gray-200 to-gray-500 drop-shadow-[0_0_30px_rgba(255,255,255,0.1)]`}
-                            style={{ fontFamily: "'Inter', sans-serif" }} // Ensure robust font
-                        >
+                        <div className={digitClass} style={{ fontFamily: digitFontFamily }}>
                             {mins || "00"}
-                        </motion.div>
+                        </div>
 
                         {/* Custom Colon Separator */}
                         <div className={`flex flex-col ${currentSize.colonGap} ${currentSize.colonHeight} justify-center opacity-80`}>
@@ -95,13 +105,9 @@ export const FocusCore: React.FC<FocusCoreProps> = ({
                         </div>
 
                         {/* Seconds */}
-                        <motion.div
-                            layout
-                            className={`${currentSize.digitClass} leading-none font-bold tracking-tighter tabular-nums bg-clip-text text-transparent bg-gradient-to-b from-white via-gray-200 to-gray-500 drop-shadow-[0_0_30px_rgba(255,255,255,0.1)]`}
-                            style={{ fontFamily: "'Inter', sans-serif" }}
-                        >
+                        <div className={digitClass} style={{ fontFamily: digitFontFamily }}>
                             {secs || "00"}
-                        </motion.div>
+                        </div>
                     </div>
 
                     {/* Subtitle */}
@@ -118,4 +124,4 @@ export const FocusCore: React.FC<FocusCoreProps> = ({
             </div>
         </div>
     );
-};
+});

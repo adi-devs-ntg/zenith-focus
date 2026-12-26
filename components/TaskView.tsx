@@ -1,6 +1,7 @@
 
 import React, { useState } from 'react';
 import { Task } from '../types';
+import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
 import { Plus, Check, Trash2, Repeat, Flag, Target, X } from 'lucide-react';
 
 interface TaskViewProps {
@@ -41,8 +42,8 @@ const TaskViewComponent: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggle
     }
   };
 
-  const activeTasks = tasks.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
-  const finishedTasks = tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
+  const activeTasks = getPendingObjectives(tasks);
+  const finishedTasks = getFinishedObjectives(tasks);
 
   return (
     <div className="w-full h-full overflow-y-auto pb-24 px-4 pt-2 font-mono transform-gpu">

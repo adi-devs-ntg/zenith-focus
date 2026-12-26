@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { BLOCKED_TITLES, BLOCKED_PROCESSES, isAdultContentDetected } from '../constants';
+import { isAdultContentDetected } from '../constants';
 import { UserStats, BlockedApp } from '../types';
 import { BlockingType } from '../components/BlockingOverlay';
-import { speakZeincy } from '../utils/cohere';
+import { classifyWindowDistraction, classifyYouTubeVideo, extractSiteLabel, isBrowserApp, speakZeincy } from '../utils/gemini';
+import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
 
 const PRODUCTIVITY_ALLOWLIST = [
     'code', 'visual studio', 'sublime', 'vim', 'intellij', 'webstorm', 'pycharm', 'eclipse',
@@ -11,16 +12,17 @@ const PRODUCTIVITY_ALLOWLIST = [
     'cohere', 'chatgpt', 'claude', 'anthropic', 'calculator', 'calendar', 'slack', 'teams', 'zoom', 'antigravity'
 ];
 
-const AUTOMATIC_DISTRACTIONS = [
-    // Social Media
-    'facebook', 'instagram', 'twitter', 'x.com', 'tiktok', 'linkedin', 'snapchat', 'pinterest', 'threads',
-    // Streaming & Video
-    'youtube', 'netflix', 'primevideo', 'hulu', 'twitch', 'disney', 'hbo', 'hotstar', 'vimeo', 'dailymotion', 'spotify', 'soundcloud', 'anime',
-    // Gaming
-    'steam', 'epic games', 'roblox', 'minecraft', 'genshin', 'league of legends', 'blizzard', 'battlenet', 'discord', 'chess', 'poker',
-    // Feeds & Entertainment
-    'reddit', 'buzzfeed', 'tmz', 'amazon', 'ebay', 'shopping', '9gag'
-];
+const isStickyModal = (type?: BlockingType | null): boolean =>
+    type === 'INTERROGATION' ||
+    type === 'YOUTUBE_DISTRACTION' ||
+    type === 'YOUTUBE_INSTRUCTION' ||
+    type === 'YOUTUBE_USUAL';
+
+const focusFallbackIfNoFloatingPopup = () => {
+    if (!window.electronAPI?.showFloatingPopup) {
+        window.electronAPI?.focusApp?.();
+    }
+};
 
 const normalizeAppKey = (str: string): string => {
     const lower = (str || '').toLowerCase();
@@ -33,11 +35,13 @@ const normalizeAppKey = (str: string): string => {
 
 interface ActiveGrant {
     appName: string;
+    durationMinutes: number;
     expiry: number;
     nextCheckIn: number;
     reason: string;
     checkInCount: number;
     processId?: number;
+    isBrowser?: boolean;
     warnedAtExpiry?: boolean;
 }
 
@@ -47,13 +51,17 @@ export const useGuardian = (
     blockedAppsList: BlockedApp[],
     userStats: UserStats,
     dailyPenalty: (appName: string) => void,
-    onGrantAccess?: (appName: string, minutes?: number) => void
+    onGrantAccess?: (appName: string, minutes?: number) => void,
+    activeObjectiveTitle?: string
 ) => {
     const [blockingState, setBlockingState] = useState<{ 
         type: BlockingType; 
         appName: string; 
         processId?: number; 
         winTitle?: string; 
+        winUrl?: string;
+        distractionReason?: string;
+        objectiveTitle?: string;
         remainingQuota?: number;
         appLimit?: number;
         appUsed?: number;
@@ -63,15 +71,27 @@ export const useGuardian = (
     const [activeWindow, setActiveWindow] = useState<any>(null);
     const [rewardAllowList, setRewardAllowList] = useState<{ appName: string; expiry: number }[]>([]);
     const [activeEmergencyGrant, setActiveEmergencyGrant] = useState<{ appName: string; remainingSeconds: number } | null>(null);
+    const [isProductiveYouTube, setIsProductiveYouTube] = useState(false);
+    const [youtubeConfirmation, setYoutubeConfirmation] = useState<{ title: string; reason: string; timestamp: number } | null>(null);
 
     const blockingStateRef = useRef<typeof blockingState>(null);
     const activeGrantsRef = useRef<{ [key: string]: ActiveGrant }>({});
     const lockedOutAppsRef = useRef<{ [key: string]: number }>({});
+    const inFlightSignatureRef = useRef<string>('');
+    const youtubeAcknowledgedRef = useRef<boolean>(false);
+    const youtubeGraceRef = useRef<{ title: string; until: number } | null>(null);
+    const youtubeDistractionRawTitleRef = useRef<string>('');
+    const usualYouTubeGrantRef = useRef<{ signature: string; until: number } | null>(null);
+    const pendingUsualVideoKeyRef = useRef<string>('');
+    const activeWindowRef = useRef<any>(null);
+    const handleWindowChangeRef = useRef<(win: any) => void>(() => {});
+    const lastYouTubeOpenCheckRef = useRef<number>(0);
 
     // Accurately compute objectives status
-    const pendingObjectives = userStats.tasks?.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission') || [];
-    const completedObjectives = userStats.tasks?.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission') || [];
+    const pendingObjectives = getPendingObjectives(userStats.tasks || []);
+    const completedObjectives = getFinishedObjectives(userStats.tasks || []);
     const hasCompletedAllObjectives = completedObjectives.length > 0 && pendingObjectives.length === 0;
+    const resolvedObjectiveTitle = activeObjectiveTitle || pendingObjectives[0]?.title || '';
 
     const currentState = useRef({
         isActive,
@@ -80,12 +100,32 @@ export const useGuardian = (
         pendingObjectivesCount: pendingObjectives.length,
         completedObjectivesCount: completedObjectives.length,
         hasCompletedAllObjectives,
-        rewardAllowList
+        rewardAllowList,
+        activeObjectiveTitle: resolvedObjectiveTitle
     });
 
     useEffect(() => {
         blockingStateRef.current = blockingState;
     }, [blockingState]);
+
+    // Auto-close distracting or time-exceeded YouTube tab if user doesn't act within 10 seconds
+    useEffect(() => {
+        const isYtTimedBlock =
+            blockingState?.type === 'YOUTUBE_DISTRACTION' ||
+            (blockingState?.type === 'LIMIT_REACHED' && normalizeAppKey(blockingState.appName) === 'youtube');
+        if (!isYtTimedBlock) return;
+        const timer = setTimeout(() => {
+            const currentType = blockingStateRef.current?.type;
+            if (
+                currentType === 'YOUTUBE_DISTRACTION' ||
+                (currentType === 'LIMIT_REACHED' && normalizeAppKey(blockingStateRef.current?.appName || '') === 'youtube')
+            ) {
+                setBlockingState(null);
+                window.electronAPI?.closeYouTubeTab?.();
+            }
+        }, 10000);
+        return () => clearTimeout(timer);
+    }, [blockingState?.type, blockingState?.appName, blockingState?.winTitle]);
 
     useEffect(() => {
         currentState.current = {
@@ -95,24 +135,74 @@ export const useGuardian = (
             pendingObjectivesCount: pendingObjectives.length,
             completedObjectivesCount: completedObjectives.length,
             hasCompletedAllObjectives,
-            rewardAllowList
+            rewardAllowList,
+            activeObjectiveTitle: resolvedObjectiveTitle
         };
-    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList]);
+    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList, resolvedObjectiveTitle]);
 
-    const grantAccess = (appName: string, minutes: number = 5, reason: string = '', processId?: number) => {
+    const getAppQuota = (detectedName: string) => {
+        const key = normalizeAppKey(detectedName);
+        const matchedConfig = currentState.current.blockedAppsList.find(b =>
+            normalizeAppKey(b.name) === key ||
+            b.name.toLowerCase().includes(key) ||
+            key.includes(b.name.toLowerCase())
+        );
+        const appLimit = matchedConfig?.limit ?? 2;
+        const appUsed = matchedConfig?.used ?? 0;
+        const remainingQuota = Math.max(0, appLimit - appUsed);
+        const isQuotaExhausted = appLimit > 0 && remainingQuota < 1;
+        return { key, appLimit, appUsed, remainingQuota, isQuotaExhausted };
+    };
+
+    const grantAccess = (appName: string, minutes: number = 2, reason: string = '', processId?: number) => {
         const now = Date.now();
-        // Support flexible emergency duration (e.g. 2 minutes or 5 minutes)
-        const durationMins = Math.max(1, Math.min(15, minutes || 5));
+        if (appName.toLowerCase() === 'youtube usual') {
+            usualYouTubeGrantRef.current = {
+                signature: pendingUsualVideoKeyRef.current,
+                until: Number.MAX_SAFE_INTEGER
+            };
+            setBlockingState(null);
+            return;
+        }
+        const { key, appLimit, appUsed, remainingQuota, isQuotaExhausted } = getAppQuota(appName);
+        const currentWin = activeWindowRef.current || activeWindow;
+        const targetIsBrowser =
+            isBrowserApp(currentWin?.owner?.name || '') ||
+            Boolean(currentWin?.url && /^https?:\/\//i.test(currentWin.url));
+        if (isQuotaExhausted) {
+            // Hard block: close only the tab for browsers; only kill native desktop apps
+            if (key === 'youtube') {
+                window.electronAPI?.closeYouTubeTab?.();
+            } else if (targetIsBrowser) {
+                window.electronAPI?.closeBrowserTab?.(appName);
+            } else if (processId || activeWindow?.owner?.processId) {
+                window.electronAPI?.killProcess?.(processId || activeWindow.owner.processId);
+            }
+            focusFallbackIfNoFloatingPopup();
+            setBlockingState({
+                type: 'LIMIT_REACHED',
+                appName,
+                remainingQuota: 0,
+                appLimit,
+                appUsed,
+                isQuotaExhausted: true,
+                dailyGoalMet: currentState.current.dailyGoalMet
+            });
+            return;
+        }
+        const maxAllowed = appLimit > 0 ? Math.min(10, remainingQuota) : 10;
+        const durationMins = Math.max(1, Math.min(maxAllowed, minutes || 1));
         const expiry = now + durationMins * 60 * 1000;
-        const key = normalizeAppKey(appName);
 
         activeGrantsRef.current[key] = {
             appName,
+            durationMinutes: durationMins,
             expiry,
-            nextCheckIn: now + durationMins * 60 * 1000,
-            reason: reason || 'Approved emergency task',
+            nextCheckIn: expiry,
+            reason: reason || `${durationMins}m timer`,
             checkInCount: 0,
             processId: processId || activeWindow?.owner?.processId,
+            isBrowser: targetIsBrowser,
             warnedAtExpiry: false
         };
 
@@ -135,6 +225,7 @@ export const useGuardian = (
         const handleWindowChange = (win: any) => {
             if (!win) return;
 
+            activeWindowRef.current = win;
             setActiveWindow(win);
             const title = (win.title || "").toLowerCase();
             const appName = (win.owner?.name || "").toLowerCase();
@@ -147,9 +238,15 @@ export const useGuardian = (
                 return;
             }
 
-            // 0.1 If an AI interrogation is currently active on screen, keep it until user interacts
-            if (blockingStateRef.current?.type === 'INTERROGATION') {
-                return;
+            // 0.1 If an AI interrogation or YouTube card is currently active on screen, keep it until user interacts.
+            // For YOUTUBE_DISTRACTION, allow re-evaluation if the user switches away from the flagged video.
+            if (isStickyModal(blockingStateRef.current?.type)) {
+                const isSameYoutubeDistraction =
+                    blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' &&
+                    (win.title || '') === youtubeDistractionRawTitleRef.current;
+                if (blockingStateRef.current?.type !== 'YOUTUBE_DISTRACTION' || isSameYoutubeDistraction) {
+                    return;
+                }
             }
 
             // 1. HARD BLOCK: ZERO TOLERANCE ADULT CONTENT
@@ -161,70 +258,85 @@ export const useGuardian = (
                 return;
             }
 
-            // 2. Productivity Allowlist Check
-            const isProductive = PRODUCTIVITY_ALLOWLIST.some(p => fullTargetString.includes(p));
+            // 2. Productivity Allowlist Check (allowlisted apps like Antigravity/VS Code are never treated as YouTube)
+            const isAllowlistedApp = PRODUCTIVITY_ALLOWLIST.some(p => appName.includes(p));
+            const isYouTube = !isAllowlistedApp && (title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be'));
+            if (!isYouTube) {
+                if (
+                    blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' ||
+                    blockingStateRef.current?.type === 'YOUTUBE_INSTRUCTION' ||
+                    blockingStateRef.current?.type === 'YOUTUBE_USUAL'
+                ) {
+                    setBlockingState(null);
+                }
+                // Only reset YouTube acknowledgement once YouTube is actually closed across all browsers
+                if (youtubeAcknowledgedRef.current && Date.now() - lastYouTubeOpenCheckRef.current > 3000) {
+                    lastYouTubeOpenCheckRef.current = Date.now();
+                    window.electronAPI?.isYouTubeOpen?.().then((stillOpen) => {
+                        if (!stillOpen) {
+                            youtubeAcknowledgedRef.current = false;
+                        }
+                    }).catch(() => {});
+                }
+            }
+            const isProductive = !isYouTube && PRODUCTIVITY_ALLOWLIST.some(p => fullTargetString.includes(p));
             if (isProductive) {
+                setIsProductiveYouTube(false);
                 setBlockingState(null);
                 return;
             }
 
-            // 3. Automatic Distraction Detection
-            const matchedDistraction = AUTOMATIC_DISTRACTIONS.find(d => fullTargetString.includes(d)) ||
-                BLOCKED_TITLES.find(t => fullTargetString.includes(t)) ||
-                BLOCKED_PROCESSES.find(p => appName.includes(p));
-
-            if (matchedDistraction) {
-                const detectedName = matchedDistraction.charAt(0).toUpperCase() + matchedDistraction.slice(1);
-                const key = normalizeAppKey(matchedDistraction);
+            const applyDistractionBlock = (
+                detectedName: string,
+                blockType: BlockingType,
+                extra?: { winTitle?: string; distractionReason?: string; objectiveTitle?: string }
+            ) => {
+                const { key, appLimit, appUsed, remainingQuota, isQuotaExhausted } = getAppQuota(detectedName);
                 const now = Date.now();
-                const { blockedAppsList, dailyGoalMet } = currentState.current;
+                const { dailyGoalMet } = currentState.current;
 
-                // Lookup app quota configuration
-                const matchedConfig = blockedAppsList.find(b => 
-                    normalizeAppKey(b.name) === key || 
-                    b.name.toLowerCase().includes(key) ||
-                    key.includes(b.name.toLowerCase())
-                );
-                const appLimit = matchedConfig?.limit ?? 30;
-                const appUsed = matchedConfig?.used ?? 0;
-                const remainingQuota = Math.max(0, appLimit - appUsed);
-                const isQuotaExhausted = Boolean(matchedConfig && remainingQuota < 2 && appLimit > 0);
-
-                // A. Check if app is in ACTIVE LOCKOUT (timer expired)
-                if (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key]) {
-                    if (window.electronAPI?.focusApp) {
-                        window.electronAPI.focusApp();
+                if (isQuotaExhausted || (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key])) {
+                    if (isQuotaExhausted) {
+                        if (key === 'youtube') {
+                            window.electronAPI?.closeYouTubeTab?.();
+                        } else if (isBrowserApp(win.owner?.name || '')) {
+                            window.electronAPI?.closeBrowserTab?.(detectedName);
+                        } else if (win.owner?.processId && window.electronAPI?.killProcess) {
+                            window.electronAPI.killProcess(win.owner.processId);
+                        }
                     }
+                    focusFallbackIfNoFloatingPopup();
                     setBlockingState({
                         type: 'LIMIT_REACHED',
                         appName: detectedName,
-                        dailyGoalMet
+                        remainingQuota,
+                        appLimit,
+                        appUsed,
+                        isQuotaExhausted,
+                        dailyGoalMet,
+                        ...extra
                     });
                     return;
                 }
 
-                // B. Check if app has an Active Grant with remaining time
                 const activeGrant = activeGrantsRef.current[key];
                 if (activeGrant && now < activeGrant.expiry) {
                     setBlockingState(null);
                     return;
                 }
 
-                // C. Distraction detected and no active grant -> Interrogate!
-                if (window.electronAPI?.focusApp) {
-                    window.electronAPI.focusApp();
-                }
-
+                focusFallbackIfNoFloatingPopup();
                 setBlockingState(prev => {
-                    // If already interrogating this app, keep state
-                    if (prev && prev.type === 'INTERROGATION' && normalizeAppKey(prev.appName) === key) {
+                    if (prev && prev.type === blockType && normalizeAppKey(prev.appName) === key) {
                         return prev;
                     }
                     return {
-                        type: 'INTERROGATION',
+                        type: blockType,
                         appName: detectedName,
                         processId: win.owner?.processId,
-                        winTitle: win.title,
+                        winTitle: extra?.winTitle || win.title,
+                        distractionReason: extra?.distractionReason,
+                        objectiveTitle: extra?.objectiveTitle,
                         remainingQuota,
                         appLimit,
                         appUsed,
@@ -232,11 +344,159 @@ export const useGuardian = (
                         dailyGoalMet
                     };
                 });
-            } else {
-                setBlockingState(null);
+            };
+
+            // 3. YouTube Objective-Aware Evaluation (allows productive/educational videos, flags movie reviews, Shorts, entertainment)
+            const activeObj = currentState.current.activeObjectiveTitle;
+            const signature = `${appName}|${title}|${url}|${isYouTube ? activeObj : ''}`;
+            if (signature === inFlightSignatureRef.current) {
+                return;
             }
+            inFlightSignatureRef.current = signature;
+
+            if (isYouTube) {
+                if (!youtubeAcknowledgedRef.current) {
+                    inFlightSignatureRef.current = '';
+                    focusFallbackIfNoFloatingPopup();
+                    setBlockingState({
+                        type: 'YOUTUBE_INSTRUCTION',
+                        appName: 'YouTube',
+                        processId: win.owner?.processId,
+                        winTitle: win.title,
+                        objectiveTitle: activeObj
+                    });
+                    return;
+                }
+
+                classifyYouTubeVideo(win.title || '', activeObj, win.url || '')
+                    .then((ytResult) => {
+                        if (inFlightSignatureRef.current === signature) {
+                            inFlightSignatureRef.current = '';
+                        }
+                        if (isStickyModal(blockingStateRef.current?.type) && blockingStateRef.current?.type !== 'YOUTUBE_DISTRACTION') {
+                            return;
+                        }
+                        if (!ytResult.isDistraction) {
+                            setIsProductiveYouTube(true);
+                            if (ytResult.verdict === 'NEUTRAL') {
+                                setBlockingState(null);
+                                return;
+                            }
+
+                            const videoKey = `${(win.url || '').toLowerCase()}|${ytResult.cleanTitle.toLowerCase()}`;
+                            const activeUsual = usualYouTubeGrantRef.current;
+                            if (activeUsual && Date.now() < activeUsual.until && activeUsual.signature === videoKey) {
+                                setBlockingState(null);
+                                setYoutubeConfirmation({
+                                    title: ytResult.cleanTitle,
+                                    reason: ytResult.reason,
+                                    timestamp: Date.now()
+                                });
+                                return;
+                            }
+
+                            pendingUsualVideoKeyRef.current = videoKey;
+                            focusFallbackIfNoFloatingPopup();
+                            setBlockingState({
+                                type: 'YOUTUBE_USUAL',
+                                appName: 'YouTube',
+                                processId: win.owner?.processId,
+                                winTitle: ytResult.cleanTitle,
+                                winUrl: win.url || ytResult.url,
+                                distractionReason: ytResult.reason,
+                                objectiveTitle: activeObj
+                            });
+                            return;
+                        }
+                        setIsProductiveYouTube(false);
+                        const grace = youtubeGraceRef.current;
+                        if (grace && Date.now() < grace.until && grace.title === ytResult.cleanTitle) {
+                            setBlockingState(null);
+                            return;
+                        }
+                        const activeGrant = activeGrantsRef.current['youtube'];
+                        if (activeGrant && Date.now() < activeGrant.expiry) {
+                            setBlockingState(null);
+                            return;
+                        }
+                        const ytQuota = getAppQuota('YouTube');
+                        const isLockedOut = Boolean(lockedOutAppsRef.current['youtube'] && Date.now() < lockedOutAppsRef.current['youtube']);
+                        if (ytQuota.isQuotaExhausted || isLockedOut) {
+                            focusFallbackIfNoFloatingPopup();
+                            setBlockingState({
+                                type: 'LIMIT_REACHED',
+                                appName: 'YouTube',
+                                winTitle: ytResult.cleanTitle,
+                                winUrl: win.url || ytResult.url,
+                                objectiveTitle: activeObj,
+                                remainingQuota: ytQuota.remainingQuota,
+                                appLimit: ytQuota.appLimit,
+                                appUsed: ytQuota.appUsed,
+                                isQuotaExhausted: ytQuota.isQuotaExhausted,
+                                dailyGoalMet: currentState.current.dailyGoalMet
+                            });
+                            return;
+                        }
+                        youtubeDistractionRawTitleRef.current = win.title || '';
+                        focusFallbackIfNoFloatingPopup();
+                        setBlockingState({
+                            type: 'YOUTUBE_DISTRACTION',
+                            appName: 'YouTube',
+                            processId: win.owner?.processId,
+                            winTitle: ytResult.cleanTitle,
+                            winUrl: win.url || ytResult.url,
+                            distractionReason: ytResult.reason,
+                            objectiveTitle: activeObj,
+                            remainingQuota: ytQuota.remainingQuota,
+                            appLimit: ytQuota.appLimit,
+                            appUsed: ytQuota.appUsed,
+                            isQuotaExhausted: ytQuota.isQuotaExhausted,
+                            dailyGoalMet: currentState.current.dailyGoalMet
+                        });
+                    })
+                    .catch(() => {
+                        if (inFlightSignatureRef.current === signature) {
+                            inFlightSignatureRef.current = '';
+                        }
+                    });
+                return;
+            }
+
+            setIsProductiveYouTube(false);
+
+            // 4. Standard Distraction Classification for all other apps/sites
+            classifyWindowDistraction(win.owner?.name || '', win.title || '', win.url || '')
+                .then((classification) => {
+                    if (inFlightSignatureRef.current === signature) {
+                        inFlightSignatureRef.current = '';
+                    }
+
+                    if (isStickyModal(blockingStateRef.current?.type)) {
+                        return;
+                    }
+
+                    if (!classification.isDistraction) {
+                        setBlockingState(null);
+                        return;
+                    }
+
+                    const isBrowser = isBrowserApp(win.owner?.name || '');
+                    const detectedName =
+                        classification.label && !(isBrowser && isBrowserApp(classification.label))
+                            ? classification.label
+                            : isBrowser
+                            ? extractSiteLabel(win.url || '', win.title || '')
+                            : win.owner?.name || 'Distraction';
+                    applyDistractionBlock(detectedName, 'INTERROGATION');
+                })
+                .catch(() => {
+                    if (inFlightSignatureRef.current === signature) {
+                        inFlightSignatureRef.current = '';
+                    }
+                });
         };
 
+        handleWindowChangeRef.current = handleWindowChange;
         const unsubscribe = window.electronAPI.onWindowChanged(handleWindowChange);
         window.electronAPI.getActiveWindow().then(handleWindowChange);
 
@@ -265,21 +525,27 @@ export const useGuardian = (
                         // Lock app out for 3 minutes so it cannot be immediately accessed
                         lockedOutAppsRef.current[key] = now + 180000;
 
-                        // 1. Terminate/close distracting process if native app
-                        if (grant.processId && window.electronAPI?.killProcess) {
-                            window.electronAPI.killProcess(grant.processId);
+                        // 1. Close only the distracting tab in browsers; kill native distracting apps directly
+                        if (key !== 'youtube') {
+                            if (grant.isBrowser) {
+                                window.electronAPI?.closeBrowserTab?.(grant.appName);
+                            } else if (grant.processId && window.electronAPI?.killProcess) {
+                                window.electronAPI.killProcess(grant.processId);
+                            }
                         }
-                        // 2. Bring Zenith Focus to foreground
-                        if (window.electronAPI?.focusApp) {
-                            window.electronAPI.focusApp();
-                        }
+                        // 2. Bring Zenith Focus to foreground only if floating popup is unavailable
+                        focusFallbackIfNoFloatingPopup();
                         // 3. Zeincy voice announcement
-                        speakZeincy(`Five minutes expired. Your emergency clearance for ${grant.appName} is terminated. Step away from the distraction and refocus immediately.`);
+                        const mins = grant.durationMinutes || 5;
+                        speakZeincy(`${mins} ${mins === 1 ? 'minute' : 'minutes'} expired. Your access to ${grant.appName} is closed. Refocus now.`);
 
                         // 5. Trigger LIMIT_REACHED screen
                         setBlockingState({
                             type: 'LIMIT_REACHED',
-                            appName: grant.appName
+                            appName: grant.appName,
+                            winTitle: activeWindowRef.current?.title,
+                            winUrl: activeWindowRef.current?.url,
+                            objectiveTitle: currentState.current.activeObjectiveTitle
                         });
                     }
                 }
@@ -296,18 +562,37 @@ export const useGuardian = (
     }, []);
 
     const handleIgnore = () => {
+        const currentType = blockingStateRef.current?.type;
+        const isYouTubeBlock =
+            currentType === 'YOUTUBE_DISTRACTION' ||
+            (currentType === 'LIMIT_REACHED' && normalizeAppKey(blockingStateRef.current?.appName || '') === 'youtube');
         setBlockingState(null);
+        if (isYouTubeBlock) {
+            window.electronAPI?.closeYouTubeTab?.();
+        }
+    };
+
+    const acknowledgeYouTube = () => {
+        youtubeAcknowledgedRef.current = true;
+        inFlightSignatureRef.current = '';
+        setBlockingState(null);
+        if (activeWindowRef.current) {
+            handleWindowChangeRef.current(activeWindowRef.current);
+        }
     };
 
     return { 
         blockingState, 
         setBlockingState, 
         handleIgnore, 
+        acknowledgeYouTube,
         grantAccess, 
         rewardAllowList, 
         temporaryAllowList: rewardAllowList, 
         activeWindow,
         hasCompletedAllObjectives,
-        activeEmergencyGrant
+        activeEmergencyGrant,
+        isProductiveYouTube,
+        youtubeConfirmation
     };
 };

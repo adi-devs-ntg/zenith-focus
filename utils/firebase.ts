@@ -1,41 +1,60 @@
-// ------------------------------------------------------------------
-// INSTRUCTIONS:
-// 1. Go to https://console.firebase.google.com/
-// 2. Create a new project (or use an existing one).
-// 3. Enable "Authentication" > "Sign-in method" > "Google".
-// 4. Create a "Web App" in Project Settings and copy the config object below.
-// 5. Replace the `firebaseConfig` object with your actual keys.
-// ------------------------------------------------------------------
+import { initializeApp, getApps } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import { doc, getDoc, getFirestore, setDoc } from 'firebase/firestore';
+import { User, UserStats } from '../types';
 
 const firebaseConfig = {
-  apiKey: "YOUR_API_KEY_HERE",
-  authDomain: "your-app-id.firebaseapp.com",
-  projectId: "your-app-id",
-  storageBucket: "your-app-id.appspot.com",
-  messagingSenderId: "00000000000",
-  appId: "1:00000000000:web:00000000000"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyDlflbltX1vQ9IKAtzrNkBE1F0wR5j6434',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'arc1-1b970.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'arc1-1b970',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'arc1-1b970.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '434045112781',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:434045112781:web:8225646184fa67fe003484',
 };
 
-// Check if the user has replaced the placeholder
-const isConfigured = firebaseConfig.apiKey !== "YOUR_API_KEY_HERE";
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const db = getFirestore(app);
 
-if (!isConfigured) {
-  console.warn("Firebase not configured. Using Mock mode. Check utils/firebase.ts");
-}
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// NOTE: We are exporting nulls/mocks because the environment seems to lack correct Firebase v9 types.
-// If you have Firebase installed and configured correctly, you can uncomment imports and implementation.
+export const signInWithGoogle = async (): Promise<User> => {
+  const result = await signInWithPopup(auth, googleProvider);
+  const fbUser = result.user;
+  return {
+    id: fbUser.uid,
+    name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Operator',
+    email: fbUser.email || '',
+    avatar: fbUser.photoURL || '',
+  };
+};
 
-// import { initializeApp } from 'firebase/app';
-// import { getAuth, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
-// import { getFirestore } from 'firebase/firestore';
+export const signOutFirebase = async (): Promise<void> => {
+  await signOut(auth);
+};
 
-export const app = null; // isConfigured ? initializeApp(firebaseConfig) : null;
-export const auth = null; // isConfigured && app ? getAuth(app) : null;
-export const db = null; // isConfigured && app ? getFirestore(app) : null;
-export const googleProvider = null; // new GoogleAuthProvider();
+export const saveUserStatsToCloud = async (userId: string, stats: UserStats): Promise<void> => {
+  if (!userId || userId === 'local-operator') return;
+  try {
+    await setDoc(doc(db, 'users', userId), { ...stats, updatedAt: Date.now() }, { merge: true });
+  } catch (err) {
+    console.warn('[Firebase] Cloud sync failed:', err);
+  }
+};
 
-// Mock function for compilation compatibility
-export const signInWithPopup = async (auth: any, provider: any): Promise<any> => {
-    throw new Error("Firebase not implemented");
+export const loadUserStatsFromCloud = async (userId: string): Promise<Partial<UserStats> | null> => {
+  if (!userId || userId === 'local-operator') return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', userId));
+    return snap.exists() ? (snap.data() as Partial<UserStats>) : null;
+  } catch (err) {
+    console.warn('[Firebase] Cloud load failed:', err);
+    return null;
+  }
 };

@@ -1,13 +1,121 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, Notification, session } = require('electron');
-const { exec } = require('child_process');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, Notification, session, powerMonitor, screen } = require('electron');
+const { exec, execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
+let GoogleGenAIClass = null;
+try {
+    ({ GoogleGenAI: GoogleGenAIClass } = require('@google/genai'));
+} catch (err) {
+    console.warn('[Main] @google/genai module load deferred/unavailable:', err?.message || err);
+}
 
-// Aggressive garbage collection and memory limit to keep app lightweight
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+const GEMINI_DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
+const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-transcribe-1'];
+
+function extractGeminiResponseText(response) {
+    const parts = response?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+        const joined = parts
+            .map(part => (typeof part?.text === 'string' ? part.text : ''))
+            .join('')
+            .trim();
+        if (joined) return joined;
+    }
+    return typeof response?.text === 'string' ? response.text.trim() : '';
+}
+
+function getGeminiClient(apiKey) {
+    if (!GoogleGenAIClass || !apiKey) return null;
+    return new GoogleGenAIClass({ apiKey: String(apiKey).trim() });
+}
+
+function buildGeminiConfig(model, { systemInstruction, maxOutputTokens, temperature, responseMimeType }) {
+    const config = {
+        maxOutputTokens: maxOutputTokens || 180,
+        temperature: typeof temperature === 'number' ? temperature : 0.9,
+    };
+    if (systemInstruction) config.systemInstruction = systemInstruction;
+    if (responseMimeType) config.responseMimeType = responseMimeType;
+    if (!model.includes('transcribe')) {
+        config.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    }
+    return config;
+}
+
+async function generateWithGeminiFallback({ models, apiKey, contents, systemInstruction, maxOutputTokens, temperature, responseMimeType, allowEmptyText = false }) {
+    const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (!key) return { success: false, error: 'Gemini API key missing.' };
+
+    const ai = getGeminiClient(key);
+    let lastError = 'Gemini models unreachable or API key invalid.';
+
+    for (const model of models) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        try {
+            const config = buildGeminiConfig(model, { systemInstruction, maxOutputTokens, temperature, responseMimeType });
+            config.abortSignal = controller.signal;
+            if (ai) {
+                const response = await ai.models.generateContent({ model, contents, config });
+                const text = extractGeminiResponseText(response);
+                if (text || allowEmptyText) {
+                    return { success: true, text, model, usage: response?.usageMetadata };
+                }
+            } else {
+                const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+                    method: 'POST',
+                    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents,
+                        ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+                        generationConfig: {
+                            maxOutputTokens: config.maxOutputTokens,
+                            temperature: config.temperature,
+                            ...(responseMimeType ? { responseMimeType } : {}),
+                            ...(config.thinkingConfig ? { thinkingConfig: config.thinkingConfig } : {})
+                        }
+                    }),
+                    signal: controller.signal
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    const text = extractGeminiResponseText(data);
+                    if (text || allowEmptyText) {
+                        return { success: true, text, model, usage: data?.usageMetadata };
+                    }
+                } else {
+                    lastError = await response.text();
+                }
+            }
+        } catch (err) {
+            lastError = err?.message || String(err);
+            console.warn(`[Gemini Main IPC] Model ${model} skipped:`, lastError.slice(0, 180));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    return { success: false, error: lastError };
+}
+
+// Balanced memory flags (low footprint without starving WebAudio / renderer animations)
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
+app.commandLine.appendSwitch('disk-cache-size', '10485760'); // 10MB cache cap
+app.commandLine.appendSwitch('media-cache-size', '10485760');
+app.commandLine.appendSwitch('renderer-process-limit', '2');
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-sync');
+app.commandLine.appendSwitch('disable-translate');
+app.commandLine.appendSwitch('metrics-recording-only');
+app.commandLine.appendSwitch('no-default-browser-check');
 app.commandLine.appendSwitch('enable-speech-dispatcher');
-app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
+app.commandLine.appendSwitch('disable-features', 'TranslateUI,MediaRouter,OptimizationHints,AutofillServerCommunication');
+
+if (process.platform === 'win32') {
+    app.setAppUserModelId(process.execPath);
+}
 
 console.log("[Main] Zenith Focus Engine starting up...");
 
@@ -27,6 +135,56 @@ async function getActiveWinModule() {
     return activeWinModule;
 }
 
+const BROWSER_NAMES = ['chrome', 'brave', 'msedge', 'edge', 'firefox', 'opera', 'vivaldi', 'arc', 'chromium', 'waterfox', 'librewolf', 'thorium', 'zen'];
+const browserUrlCache = new Map();
+
+function getBrowserUrlFromHwnd(hwnd) {
+    return new Promise((resolve) => {
+        if (!hwnd || process.platform !== 'win32') return resolve('');
+        const psScript = [
+            'Add-Type -AssemblyName UIAutomationClient',
+            `$el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${Number(hwnd)})`,
+            'if ($null -eq $el) { exit 0 }',
+            '$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)',
+            '$edits = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)',
+            'foreach ($e in $edits) {',
+            '  $vp = $null',
+            '  if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {',
+            '    $val = $vp.Current.Value',
+            '    if ($val -match "^(https?://)?([a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}(/|$)" -or $val -match "youtube\\.com|youtu\\.be") {',
+            '      Write-Output $val; break',
+            '    }',
+            '  }',
+            '}',
+        ].join('; ');
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 1500, windowsHide: true }, (err, stdout) => {
+            if (err || !stdout) return resolve('');
+            const raw = String(stdout).trim().split(/\r?\n/)[0]?.trim() || '';
+            if (!raw) return resolve('');
+            resolve(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+        });
+    });
+}
+
+async function enrichActiveWindowWithUrl(result) {
+    if (!result || result.url) return result;
+    const appName = (result.owner?.name || '').toLowerCase();
+    const title = (result.title || '').toLowerCase();
+    const isBrowser = BROWSER_NAMES.some((b) => appName.includes(b));
+    if (!isBrowser || (!title.includes('youtube') && !title.includes('youtu.be'))) {
+        return result;
+    }
+    const cacheKey = `${result.owner?.processId || 0}|${result.id || 0}|${result.title || ''}`;
+    const cached = browserUrlCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 1500) {
+        return cached.url ? { ...result, url: cached.url } : result;
+    }
+    const url = await getBrowserUrlFromHwnd(result.id);
+    if (browserUrlCache.size > 50) browserUrlCache.clear();
+    browserUrlCache.set(cacheKey, { url, ts: Date.now() });
+    return url ? { ...result, url } : result;
+}
+
 // Handle Active Window Check
 ipcMain.handle('get-active-window', async () => {
     try {
@@ -35,7 +193,7 @@ ipcMain.handle('get-active-window', async () => {
         const fn = typeof activeWinFunc.default === 'function' ? activeWinFunc.default : (typeof activeWinFunc === 'function' ? activeWinFunc : null);
         if (!fn) return null;
         const result = await fn();
-        return result;
+        return await enrichActiveWindowWithUrl(result);
     } catch (e) {
         console.error("[Main] Error in get-active-window handler:", e);
         return null;
@@ -69,7 +227,35 @@ let objectiveWidgetWindow = null;
 let habitWidgetWindow = null;
 const habitWidgetWindows = new Map(); // habitId -> BrowserWindow
 let miniTimerWindow = null;
+let floatingPopupWindow = null;
+let pendingFloatingPopupPayload = null;
 const statePath = path.join(app.getPath('userData'), 'window-state.json');
+const displaySettingsPath = path.join(app.getPath('userData'), 'display-settings.json');
+
+function getSavedZoomFactor() {
+    try {
+        if (fs.existsSync(displaySettingsPath)) {
+            const parsed = JSON.parse(fs.readFileSync(displaySettingsPath, 'utf8'));
+            const factor = Number(parsed?.zoomFactor);
+            if (Number.isFinite(factor) && factor > 0.3 && factor <= 2) {
+                return factor;
+            }
+        }
+    } catch (e) {
+        console.error('Failed to load display settings', e);
+    }
+    return 0.69;
+}
+
+function saveZoomFactor(factor) {
+    const numeric = Number(factor);
+    if (!Number.isFinite(numeric) || numeric <= 0.3 || numeric > 2) return;
+    try {
+        fs.writeFileSync(displaySettingsPath, JSON.stringify({ zoomFactor: numeric }));
+    } catch (e) {
+        console.error('Failed to save display settings', e);
+    }
+}
 
 function getWindowState() {
     try {
@@ -145,8 +331,17 @@ function createWindow() {
             nodeIntegration: false,
             contextIsolation: true, // Secure default
             webviewTag: true, // Enable webview for SafeViewer
-            backgroundThrottling: false, // Prevent timer slowdown when minimized
+            backgroundThrottling: false, // Keep timer sync & distraction monitor active when hidden to tray
+            zoomFactor: getSavedZoomFactor(),
         },
+    });
+
+    mainWindow.webContents.on('did-finish-load', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            const savedZoom = getSavedZoomFactor();
+            mainWindow.webContents.setZoomFactor(savedZoom);
+            mainWindow.webContents.send('set-zoom', savedZoom);
+        }
     });
 
     mainWindow.once('ready-to-show', () => {
@@ -234,6 +429,17 @@ function createWindow() {
     } else {
         mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
     }
+
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+        console.error('[Main] Renderer process gone:', details.reason, details.exitCode);
+        if (mainWindow && !mainWindow.isDestroyed() && details.reason !== 'clean-exit') {
+            mainWindow.reload();
+        }
+    });
+
+    app.on('child-process-gone', (_event, details) => {
+        console.warn('[Main] Child process gone:', details.type, details.reason, details.exitCode);
+    });
 
     mainWindow.on('closed', () => {
         mainWindow = null;
@@ -770,6 +976,8 @@ if (gotTheLock) {
             if (mainWindow.isMinimized()) mainWindow.restore();
             mainWindow.show();
             mainWindow.setAlwaysOnTop(true, 'screen-saver');
+            mainWindow.moveTop();
+            app.focus({ steal: true });
             mainWindow.focus();
             setTimeout(() => {
                 if (mainWindow && !mainWindow.isDestroyed()) {
@@ -794,33 +1002,80 @@ if (gotTheLock) {
                     sound: true
                 });
                 notif.on('click', () => {
-                    if (mainWindow) {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
                         if (mainWindow.isMinimized()) mainWindow.restore();
                         mainWindow.show();
+                        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+                        mainWindow.moveTop();
                         mainWindow.focus();
                     }
                 });
                 notif.show();
             }
 
-            // 2. Bring window to front
-            if (mainWindow) {
+            // 2. Force window to foreground so pop-up appears even if out of app
+            if (mainWindow && !mainWindow.isDestroyed()) {
                 if (mainWindow.isMinimized()) mainWindow.restore();
                 mainWindow.show();
                 mainWindow.setAlwaysOnTop(true, 'screen-saver');
+                mainWindow.moveTop();
                 mainWindow.focus();
                 mainWindow.flashFrame(true);
-                setTimeout(() => {
-                    if (mainWindow && !mainWindow.isDestroyed()) {
-                        mainWindow.setAlwaysOnTop(false);
-                    }
-                }, 3000);
             }
             return true;
         } catch (err) {
             console.error('[Main] Failed to trigger schedule alert:', err);
             return false;
         }
+    });
+
+    ipcMain.handle('trigger-idle-alert', (event, { title, description, idleMinutes } = {}) => {
+        try {
+            const mins = idleMinutes || 5;
+            console.log(`[Main] Idle Alert Triggered (${mins} mins idle)`);
+            // 1. Show OS Native Notification
+            if (Notification.isSupported()) {
+                const notif = new Notification({
+                    title: title || `⏳ IDLE WARNING: ${mins} MINUTES IN STANDBY`,
+                    body: description || `You've been sitting idle for ${mins} minutes without an active focus session. Choose a session now.`,
+                    icon: getAppIcon(),
+                    urgency: 'critical',
+                    sound: true
+                });
+                notif.on('click', () => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        if (mainWindow.isMinimized()) mainWindow.restore();
+                        mainWindow.show();
+                        mainWindow.setAlwaysOnTop(true, 'screen-saver');
+                        mainWindow.moveTop();
+                        mainWindow.focus();
+                    }
+                });
+                notif.show();
+            }
+
+            // 2. Focus floating popup if open, otherwise show notification without pulling mainWindow to front
+            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
+                floatingPopupWindow.show();
+                floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
+                floatingPopupWindow.moveTop();
+                floatingPopupWindow.focus();
+            }
+            return true;
+        } catch (err) {
+            console.error('[Main] Failed to trigger idle alert:', err);
+            return false;
+        }
+    });
+
+    ipcMain.handle('set-always-on-top', (event, flag) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.setAlwaysOnTop(Boolean(flag), flag ? 'screen-saver' : 'normal');
+            if (flag) {
+                mainWindow.moveTop();
+            }
+        }
+        return true;
     });
 
     ipcMain.handle('toggle-widget', () => {
@@ -915,6 +1170,291 @@ if (gotTheLock) {
         return true;
     });
 
+    let emergencyOverlayWindow = null;
+    const ensureEmergencyOverlay = () => {
+        if (emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()) return emergencyOverlayWindow;
+        const { width } = screen.getPrimaryDisplay().workAreaSize;
+        const pillW = 320;
+        const pillH = 44;
+        emergencyOverlayWindow = new BrowserWindow({
+            width: pillW,
+            height: pillH,
+            x: Math.round((width - pillW) / 2),
+            y: 6,
+            frame: false,
+            transparent: true,
+            resizable: false,
+            movable: false,
+            focusable: false,
+            skipTaskbar: true,
+            alwaysOnTop: true,
+            hasShadow: false,
+            webPreferences: { contextIsolation: true, nodeIntegration: false },
+        });
+        emergencyOverlayWindow.setAlwaysOnTop(true, 'screen-saver');
+        emergencyOverlayWindow.setIgnoreMouseEvents(true, { forward: true });
+        const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+          html,body{margin:0;padding:0;background:transparent;overflow:hidden;font-family:"Segoe UI",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100%;}
+          .pill{display:inline-flex;align-items:center;gap:10px;padding:6px 14px;border-radius:999px;background:rgba(18,15,13,0.92);border:1px solid rgba(255,91,31,0.55);box-shadow:0 4px 18px rgba(0,0,0,0.45),0 0 18px rgba(255,91,31,0.28);color:#fff;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap;}
+          .dot{width:7px;height:7px;border-radius:50%;background:#FF5B1F;box-shadow:0 0 8px #FF5B1F;}
+          .time{font-family:Consolas,monospace;font-size:12px;color:#fff;background:rgba(255,91,31,0.2);border:1px solid rgba(255,91,31,0.45);padding:2px 8px;border-radius:999px;}
+        </style></head><body><div class="pill"><span class="dot"></span><span id="label"></span><span class="time" id="time">0:00</span></div></body></html>`;
+        emergencyOverlayWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+        emergencyOverlayWindow.on('closed', () => { emergencyOverlayWindow = null; });
+        return emergencyOverlayWindow;
+    };
+
+    ipcMain.handle('update-emergency-overlay', (event, payload) => {
+        if (!payload || typeof payload.remainingSeconds !== 'number' || payload.remainingSeconds <= 0) {
+            if (emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()) {
+                emergencyOverlayWindow.destroy();
+                emergencyOverlayWindow = null;
+            }
+            return true;
+        }
+        const win = ensureEmergencyOverlay();
+        const mins = Math.floor(payload.remainingSeconds / 60);
+        const secs = String(payload.remainingSeconds % 60).padStart(2, '0');
+        const safeLabel = JSON.stringify(String(payload.appName || 'Distraction').slice(0, 22));
+        const safeTime = JSON.stringify(`${mins}:${secs}`);
+        const apply = () => {
+            if (!win.isDestroyed()) {
+                win.setAlwaysOnTop(true, 'screen-saver');
+                win.webContents.executeJavaScript(
+                    `var l=document.getElementById('label'),t=document.getElementById('time');if(l)l.textContent=${safeLabel};if(t)t.textContent=${safeTime};`
+                ).catch(() => {});
+            }
+        };
+        if (win.webContents.isLoading()) {
+            win.webContents.once('did-finish-load', apply);
+        } else {
+            apply();
+        }
+        return true;
+    });
+
+    const getFloatingPopupBounds = (textSize, zoomFactor) => {
+        const workArea = screen.getPrimaryDisplay().workArea || { x: 0, y: 0, width: 1920, height: 1080 };
+        const sizeScale = textSize === 'xl' ? 1.28 : textSize === 'large' ? 1.14 : 1;
+        const zoomScale = Math.max(1, (Number(zoomFactor) || 0.69) / 0.69);
+        const winWidth = Math.min(workArea.width - 32, Math.round(600 * sizeScale * zoomScale));
+        const winHeight = Math.min(workArea.height - 32, Math.round(680 * sizeScale * zoomScale));
+        const x = Math.round((workArea.x || 0) + (workArea.width - winWidth) / 2);
+        const y = Math.round((workArea.y || 0) + (workArea.height - winHeight) / 2);
+        return { x, y, width: winWidth, height: winHeight };
+    };
+
+    const ensureFloatingPopupWindow = () => {
+        if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) return floatingPopupWindow;
+        const { x, y, width: winWidth, height: winHeight } = getFloatingPopupBounds(
+            pendingFloatingPopupPayload?.textSize,
+            pendingFloatingPopupPayload?.zoomFactor
+        );
+
+        floatingPopupWindow = new BrowserWindow({
+            width: winWidth,
+            height: winHeight,
+            x,
+            y,
+            transparent: true,
+            backgroundColor: '#00000000',
+            frame: false,
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            resizable: false,
+            hasShadow: false,
+            icon: getAppIcon(),
+            webPreferences: {
+                preload: path.join(__dirname, 'preload.js'),
+                nodeIntegration: false,
+                contextIsolation: true,
+                backgroundThrottling: false,
+            },
+        });
+
+        floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
+        floatingPopupWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+        const isDev = process.env.NODE_ENV === 'development';
+        if (isDev) {
+            floatingPopupWindow.loadURL('http://localhost:3005/?mode=popup').catch(() => {
+                if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
+                    floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
+                }
+            });
+        } else {
+            floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
+        }
+
+        floatingPopupWindow.webContents.on('did-fail-load', () => {
+            if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
+                floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
+            }
+        });
+
+        floatingPopupWindow.webContents.on('did-finish-load', () => {
+            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed() && pendingFloatingPopupPayload) {
+                floatingPopupWindow.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+                floatingPopupWindow.showInactive();
+                floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
+                floatingPopupWindow.moveTop();
+            }
+        });
+
+        floatingPopupWindow.on('closed', () => {
+            floatingPopupWindow = null;
+        });
+
+        return floatingPopupWindow;
+    };
+
+    ipcMain.handle('show-floating-popup', (event, payload) => {
+        console.log('[Main] show-floating-popup:', payload?.kind, payload?.blockingState?.type);
+        pendingFloatingPopupPayload = payload || null;
+        const win = ensureFloatingPopupWindow();
+        win.setBounds(getFloatingPopupBounds(payload?.textSize, payload?.zoomFactor));
+        if (!win.webContents.isLoading() && pendingFloatingPopupPayload) {
+            win.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+        }
+        win.showInactive();
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.moveTop();
+        return true;
+    });
+
+    ipcMain.handle('sync-zoom-factor', (event, factor) => {
+        const numeric = Number(factor);
+        if (!Number.isFinite(numeric) || numeric <= 0.3 || numeric > 2) return false;
+        saveZoomFactor(numeric);
+        if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+            mainWindow.webContents.setZoomFactor(numeric);
+            mainWindow.webContents.send('set-zoom', numeric);
+        }
+        if (floatingPopupWindow && !floatingPopupWindow.isDestroyed() && event.sender !== floatingPopupWindow.webContents) {
+            floatingPopupWindow.webContents.send('set-zoom', numeric);
+        }
+        return true;
+    });
+
+    ipcMain.handle('get-floating-popup-data', () => pendingFloatingPopupPayload);
+
+    ipcMain.handle('close-floating-popup', () => {
+        pendingFloatingPopupPayload = null;
+        if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
+            floatingPopupWindow.destroy();
+            floatingPopupWindow = null;
+        }
+        return true;
+    });
+
+    ipcMain.handle('is-youtube-open', async () => {
+        if (process.platform !== 'win32') return false;
+        return new Promise((resolve) => {
+            const psScript = [
+                '$procs = Get-Process -Name chrome,brave,msedge,firefox,opera,vivaldi,arc,chromium,waterfox,librewolf,thorium,zen -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }',
+                'if (-not $procs) { Write-Output "0"; exit 0 }',
+                'if ($procs | Where-Object { $_.MainWindowTitle -match "YouTube" }) { Write-Output "1"; exit 0 }',
+                'Add-Type -AssemblyName UIAutomationClient',
+                '$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)',
+                'foreach ($p in $procs) {',
+                '  $el = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)',
+                '  if ($null -eq $el) { continue }',
+                '  $tabs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)',
+                '  foreach ($t in $tabs) {',
+                '    if ($t.Current.Name -match "YouTube") { Write-Output "1"; exit 0 }',
+                '  }',
+                '}',
+                'Write-Output "0"'
+            ].join('; ');
+            execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 2000, windowsHide: true }, (err, stdout) => {
+                if (err) return resolve(true); // Fail-safe: assume still open on transient timeout so we don't spam popup
+                resolve(String(stdout || '').trim() === '1');
+            });
+        });
+    });
+
+    const sendCloseTabShortcut = (label = 'tab') => {
+        if (process.platform !== 'win32') return false;
+        execFile(
+            'powershell.exe',
+            [
+                '-NoProfile',
+                '-NonInteractive',
+                '-WindowStyle',
+                'Hidden',
+                '-Command',
+                "(New-Object -ComObject WScript.Shell).SendKeys('^w')"
+            ],
+            (err) => {
+                if (err) console.error('[Main] Failed to send Ctrl+W:', err);
+                else console.log(`[Main] Sent Ctrl+W to close ${label}`);
+            }
+        );
+        return true;
+    };
+
+    const closeActiveBrowserTabIfMatches = async (predicate, label) => {
+        if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
+            floatingPopupWindow.destroy();
+            floatingPopupWindow = null;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+
+        const activeWinFunc = await getActiveWinModule();
+        const fn = typeof activeWinFunc?.default === 'function'
+            ? activeWinFunc.default
+            : (typeof activeWinFunc === 'function' ? activeWinFunc : null);
+        if (fn) {
+            const win = await fn();
+            const title = (win?.title || '').toLowerCase();
+            const url = (win?.url || '').toLowerCase();
+            const appName = (win?.owner?.name || '').toLowerCase();
+            console.log(`[Main] ${label} active window:`, { appName, title, url });
+            const isZenith = title.includes('zenith') || appName.includes('electron');
+            if (isZenith || !predicate({ appName, title, url })) {
+                return false;
+            }
+        }
+        return sendCloseTabShortcut(label);
+    };
+
+    ipcMain.handle('close-youtube-tab', async () => {
+        try {
+            return await closeActiveBrowserTabIfMatches(
+                ({ title, url }) => title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be'),
+                'YouTube tab'
+            );
+        } catch (err) {
+            console.error('[Main] close-youtube-tab failed:', err);
+            return false;
+        }
+    });
+
+    ipcMain.handle('close-browser-tab', async (event, payload) => {
+        try {
+            const matchTerm = String(payload?.matchTerm || '').trim().toLowerCase();
+            const browserRegex = /\b(google chrome|chrome|brave|microsoft edge|msedge|edge|mozilla firefox|firefox|opera|arc|vivaldi|chromium|safari)\b/i;
+            return await closeActiveBrowserTabIfMatches(
+                ({ appName, title, url }) => {
+                    if (!browserRegex.test(appName)) return false;
+                    if (!matchTerm || matchTerm === 'website' || matchTerm === 'distraction') return true;
+                    return title.includes(matchTerm) || url.includes(matchTerm);
+                },
+                matchTerm ? `${matchTerm} tab` : 'browser tab'
+            );
+        } catch (err) {
+            console.error('[Main] close-browser-tab failed:', err);
+            return false;
+        }
+    });
+
+    ipcMain.handle('floating-popup-action', (event, action) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('floating-popup-action', action);
+        }
+        return true;
+    });
+
     ipcMain.handle('resize-widget-window', (event, { type, height }) => {
         let targetWin = type === 'habit' ? habitWidgetWindow : type === 'objective' ? objectiveWidgetWindow : goalWidgetWindow;
         if (targetWin && !targetWin.isDestroyed()) {
@@ -929,6 +1469,50 @@ if (gotTheLock) {
             });
         }
         return true;
+    });
+
+    ipcMain.handle('gemini-chat', async (event, { message, systemInstruction, apiKey, chatHistory, maxOutputTokens, temperature, responseMimeType }) => {
+        const contents = [];
+        if (Array.isArray(chatHistory)) {
+            for (const item of chatHistory) {
+                if (!item?.message) continue;
+                contents.push({
+                    role: item.role === 'USER' || item.role === 'user' ? 'user' : 'model',
+                    parts: [{ text: String(item.message) }]
+                });
+            }
+        }
+        contents.push({ role: 'user', parts: [{ text: String(message || '') }] });
+
+        return generateWithGeminiFallback({
+            models: GEMINI_DEFAULT_MODELS,
+            apiKey,
+            contents,
+            systemInstruction,
+            maxOutputTokens,
+            temperature,
+            responseMimeType
+        });
+    });
+
+    ipcMain.handle('gemini-transcribe', async (event, { audioBase64, mimeType, apiKey }) => {
+        if (!audioBase64) return { success: false, error: 'No audio data.' };
+        const result = await generateWithGeminiFallback({
+            models: GEMINI_STT_MODELS,
+            apiKey,
+            contents: [{
+                role: 'user',
+                parts: [
+                    { inlineData: { data: audioBase64, mimeType: mimeType || 'audio/wav' } },
+                    { text: 'Transcribe spoken words verbatim. Output text only. If silent or noise only, output nothing.' }
+                ]
+            }],
+            maxOutputTokens: 120,
+            temperature: 0,
+            allowEmptyText: true
+        });
+        if (!result.success) return result;
+        return { success: true, transcript: result.text || '', model: result.model, usage: result.usage };
     });
 
     ipcMain.handle('cohere-chat', async (event, { message, preamble, apiKey, chatHistory }) => {
@@ -946,7 +1530,7 @@ if (gotTheLock) {
                     preamble,
                     model,
                     temperature: 0.7,
-                    max_tokens: 160
+                    max_tokens: 950
                 };
                 if (Array.isArray(chatHistory) && chatHistory.length > 0) {
                     payload.chat_history = chatHistory;
@@ -1066,6 +1650,124 @@ if (gotTheLock) {
         }
     });
 
+    // Python SpeechRecognition Process Instance
+    let speechProcess = null;
+
+    const sendVoiceEvent = (channel, payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send(channel, payload);
+        }
+    };
+
+    const killSpeechProcess = (proc) => {
+        if (!proc) return;
+        if (speechProcess === proc) {
+            speechProcess = null;
+        }
+        try { proc.kill(); } catch (_) {}
+    };
+
+    const resolveSpeechCommand = () => {
+        const scriptPath = [
+            path.join(__dirname, 'speech_listener.py'),
+            path.join(process.resourcesPath || '', 'app.asar.unpacked', 'electron', 'speech_listener.py'),
+            path.join(process.resourcesPath || '', 'electron', 'speech_listener.py')
+        ].find((p) => p && fs.existsSync(p));
+
+        if (scriptPath) {
+            return { command: process.env.PYTHON_PATH || 'python', args: ['-u', scriptPath] };
+        }
+
+        const exePath = [
+            path.join(__dirname, 'SpeechListener.exe'),
+            path.join(process.resourcesPath || '', 'app.asar.unpacked', 'electron', 'SpeechListener.exe')
+        ].find((p) => p && fs.existsSync(p));
+
+        return exePath ? { command: exePath, args: [] } : null;
+    };
+
+    ipcMain.handle('start-voice-input', async () => {
+        killSpeechProcess(speechProcess);
+
+        const target = resolveSpeechCommand();
+        if (!target) {
+            console.error('[Voice Input] Neither speech_listener.py nor SpeechListener.exe found');
+            return { success: false, error: 'Speech listener not found' };
+        }
+
+        try {
+            const { spawn } = require('child_process');
+            const proc = spawn(target.command, target.args, {
+                windowsHide: true,
+                env: { ...process.env, PYTHONUNBUFFERED: '1' }
+            });
+            speechProcess = proc;
+
+            let stdoutBuffer = '';
+            proc.stdout.on('data', (data) => {
+                if (speechProcess !== proc) return;
+                stdoutBuffer += data.toString('utf8');
+                const lines = stdoutBuffer.split(/\r?\n/);
+                stdoutBuffer = lines.pop() || '';
+
+                for (const line of lines) {
+                    if (line.startsWith('SPEECH:')) {
+                        const text = line.slice('SPEECH:'.length).trim();
+                        if (text) sendVoiceEvent('voice-text', { text, isFinal: true });
+                    } else if (line.startsWith('INTERIM:')) {
+                        const text = line.slice('INTERIM:'.length).trim();
+                        if (text) sendVoiceEvent('voice-text', { text, isFinal: false });
+                    } else if (line.startsWith('ERROR:')) {
+                        const errMsg = line.slice('ERROR:'.length).trim();
+                        console.error('[Voice Input Error]', errMsg);
+                        sendVoiceEvent('voice-state', { listening: false, error: errMsg });
+                    } else if (line.startsWith('READY')) {
+                        sendVoiceEvent('voice-state', { listening: true });
+                    }
+                }
+            });
+
+            proc.stderr.on('data', (data) => {
+                const errText = data.toString('utf8').trim();
+                if (errText) console.error('[Voice Input stderr]', errText);
+            });
+
+            proc.on('exit', () => {
+                if (speechProcess === proc) {
+                    speechProcess = null;
+                    sendVoiceEvent('voice-state', { listening: false });
+                }
+            });
+
+            proc.on('error', (err) => {
+                console.error('[Voice Input Process Error]', err);
+                if (speechProcess === proc) {
+                    speechProcess = null;
+                    sendVoiceEvent('voice-state', { listening: false, error: err.message });
+                }
+            });
+
+            return { success: true };
+        } catch (err) {
+            console.error('[Voice Input Start Error]', err);
+            return { success: false, error: err.message };
+        }
+    });
+
+    ipcMain.handle('stop-voice-input', async () => {
+        const proc = speechProcess;
+        if (proc) {
+            speechProcess = null;
+            try {
+                proc.stdin.write('\n');
+                setTimeout(() => killSpeechProcess(proc), 300);
+            } catch (_) {
+                killSpeechProcess(proc);
+            }
+        }
+        return { success: true };
+    });
+
     // Native Speech Recognition bridge using audio buffer to speech API fallback
     ipcMain.handle('speech-recognize', async (event, { audioBase64, mimeType }) => {
         try {
@@ -1133,28 +1835,26 @@ if (gotTheLock) {
         }
     });
 
+    let isSystemIdleOrLocked = false;
+    powerMonitor.on('lock-screen', () => { isSystemIdleOrLocked = true; });
+    powerMonitor.on('unlock-screen', () => { isSystemIdleOrLocked = false; });
+    powerMonitor.on('suspend', () => { isSystemIdleOrLocked = true; });
+    powerMonitor.on('resume', () => { isSystemIdleOrLocked = false; });
+
     setInterval(async () => {
+        if (isSystemIdleOrLocked) return;
         try {
             const activeWinFunc = await getActiveWinModule();
-            if (!activeWinFunc) {
-                console.error("[Main] active-win module not loaded");
-                return;
-            }
+            if (!activeWinFunc) return;
             
-            // Standard active-win (v7+) exports the function as default if imported via require,
-            // but if imported via dynamic import, it might be the function itself or have a .default property.
             const fn = typeof activeWinFunc.default === 'function' ? activeWinFunc.default : (typeof activeWinFunc === 'function' ? activeWinFunc : null);
-            
-            if (!fn) {
-                console.error("[Main] active-win function not found in module");
-                return;
-            }
+            if (!fn) return;
 
-            const result = await fn();
+            const rawResult = await fn();
+            const result = await enrichActiveWindowWithUrl(rawResult);
             
-            if (result && (!lastActiveWindow || lastActiveWindow.title !== result.title || lastActiveWindow.owner.processId !== result.owner.processId)) {
+            if (result && (!lastActiveWindow || lastActiveWindow.title !== result.title || (lastActiveWindow.url || '') !== (result.url || '') || lastActiveWindow.owner.processId !== result.owner.processId)) {
                 lastActiveWindow = result;
-                console.log(`[Main] Window Changed: "${result.title}" (${result.owner.name})`);
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     mainWindow.webContents.send('window-changed', result);
                 }
@@ -1162,7 +1862,7 @@ if (gotTheLock) {
         } catch (e) {
             console.error("[Main] Error in background window monitor:", e);
         }
-    }, 5000); // 5s interval to save massive CPU cycles (was 1.5s)
+    }, 2000); // 2s interval so YouTube video URL changes are caught promptly
 });
 
     // ── Payment: open checkout URL in system browser ──────────────────────
@@ -1176,7 +1876,9 @@ if (gotTheLock) {
             'api.razorpay.com',
             'github.com',
             'zenithfocus.app',
-            'localhost'
+            'localhost',
+            'youtube.com',
+            'youtu.be'
         ];
         try {
             const parsed = new URL(url);

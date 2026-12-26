@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import { Youtube, Search, Play, BookOpen, ExternalLink, AlertTriangle } from 'lucide-react';
 
 interface StudyPortalProps {
@@ -49,7 +49,7 @@ export const StudyPortal: React.FC<StudyPortalProps> = ({ isActive }) => {
                     </p>
                 </div>
                 <div className="flex items-center gap-2 px-3 py-1 bg-white/5 rounded-full border border-white/10">
-                    <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+                    <div className="w-1.5 h-1.5 rounded-full bg-[#a3e635] animate-pulse" />
                     <span className="text-[9px] font-bold uppercase tracking-wider text-green-500">Secure Connection</span>
                 </div>
             </div>

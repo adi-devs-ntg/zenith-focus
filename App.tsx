@@ -1,46 +1,55 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { TimerMode, PomodoroState, UserStats, JournalEntry, SessionVerdict, Task, User, Habit, FocusSession, BlockedApp, Rank } from './types';
 import { DEFAULT_WORK_TIME, DEFAULT_BREAK_TIME, DEFAULT_TIMER_TIME, MODE_LABELS, BLOCKED_APPS, BLOCKED_PROCESSES, BLOCKED_TITLES } from './constants';
 import { Sidebar as SidebarComponent } from './components/Sidebar';
-import { LoginView } from './components/LoginView';
-import { CustomTimerModal } from './components/CustomTimerModal';
-import { TaskView } from './components/TaskView';
 import { WatchDog } from './components/WatchDog';
 import { StudyPortal } from './components/StudyPortal';
 import { DisciplineLevel } from './components/DisciplineLevel';
 import { DashboardObjectives } from './components/DashboardObjectives';
 import { TemporalConsistencyHeatmap } from './components/TemporalConsistencyHeatmap';
-import { HabitTracker } from './components/HabitTracker';
-import { JournalView as JournalViewComponent } from './components/JournalView';
-import { TacticalGrid } from './components/TacticalGrid';
 import { FocusGoal } from './components/FocusGoal';
 import { WindowControls } from './components/WindowControls';
-import { Scheduler } from './components/Scheduler';
-import { ScheduleAlertModal } from './components/ScheduleAlertModal';
 import { ScheduledItem } from './types';
 import { getStats, saveStats, INITIAL_STATS, calculateVerdict } from './utils/storage';
+import { loadUserStatsFromCloud, signOutFirebase } from './utils/firebase';
 import { decode, decodeAudioData, createBlob, playAlarmSound, playFallbackBeep } from './utils/audio';
-import { OnboardingView } from './components/OnboardingView';
-import { SettingsView } from './components/SettingsView';
-// import { DailyGoalPanel } from './components/DailyGoalPanel.tsx'; // Removed
-import { processDailyUpdates } from './utils/xp';
+import { processDailyUpdates, calculateSessionXP, determineRank, MAX_XP } from './utils/xp';
 import { getTodayDateString } from './utils/storage';
 import { calculateFSS, calculateSessionRank, calculateFCR, getUserRankLevel } from './utils/ranking';
-import { calculateSessionXP, determineRank } from './utils/xp';
-import { BlockingOverlay } from './components/BlockingOverlay';
 import { useGuardian } from './hooks/useGuardian';
 import { useBackgroundMonitor } from './hooks/useBackgroundMonitor';
-import { SafeViewer as SafeViewerComponent } from './components/SafeViewer';
-import { ModeSelectionModal } from './components/ModeSelectionModal';
-import { ZeincyAssistant } from './components/ZeincyAssistant';
-import { speakZeincy } from './utils/cohere';
+import type { ModeConfirmOptions } from './components/ModeSelectionModal';
+import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './components/PopupShell';
+import { getGeminiApiKey, speakZeincy } from './utils/gemini';
+import {
+  getExcludedObjectiveTitles,
+  getPendingObjectives,
+  isObjectiveTask,
+  normalizeObjectiveText,
+  recordForgottenObjectiveTitle
+} from './utils/objectives';
 import minimalBg from './public/minimal-bg.png';
 // Memoized heavy components to prevent interaction lag
 const Sidebar = React.memo(SidebarComponent);
-const SafeViewer = React.memo(SafeViewerComponent);
 
-// Lazy Loaded Components
+// Lazy Loaded Components & Views (keeps initial bundle & memory footprint minimal on 2GB RAM)
+const SafeViewer = React.memo(React.lazy(() => import('./components/SafeViewer').then(m => ({ default: m.SafeViewer }))));
+const LoginView = React.lazy(() => import('./components/LoginView').then(m => ({ default: m.LoginView })));
+const OnboardingView = React.lazy(() => import('./components/OnboardingView').then(m => ({ default: m.OnboardingView })));
+const CustomTimerModal = React.lazy(() => import('./components/CustomTimerModal').then(m => ({ default: m.CustomTimerModal })));
+const TaskView = React.lazy(() => import('./components/TaskView').then(m => ({ default: m.TaskView })));
+const HabitTracker = React.lazy(() => import('./components/HabitTracker').then(m => ({ default: m.HabitTracker })));
+const TacticalGrid = React.lazy(() => import('./components/TacticalGrid').then(m => ({ default: m.TacticalGrid })));
+const Scheduler = React.lazy(() => import('./components/Scheduler').then(m => ({ default: m.Scheduler })));
+const ScheduleAlertModal = React.lazy(() => import('./components/ScheduleAlertModal').then(m => ({ default: m.ScheduleAlertModal })));
+const IdleSessionModal = React.lazy(() => import('./components/IdleSessionModal').then(m => ({ default: m.IdleSessionModal })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const BlockingOverlay = React.lazy(() => import('./components/BlockingOverlay').then(m => ({ default: m.BlockingOverlay })));
+const InitiateObjectiveModal = React.lazy(() => import('./components/InitiateObjectiveModal').then(m => ({ default: m.InitiateObjectiveModal })));
+const ModeSelectionModal = React.lazy(() => import('./components/ModeSelectionModal').then(m => ({ default: m.ModeSelectionModal })));
+const ZeincyAssistant = React.lazy(() => import('./components/ZeincyAssistant').then(m => ({ default: m.ZeincyAssistant })));
+const PopupLabView = React.lazy(() => import('./components/PopupLabView').then(m => ({ default: m.PopupLabView })));
 const FocusCore = React.lazy(() => import('./components/FocusCore').then(m => ({ default: m.FocusCore })));
 const VisionGuard = React.lazy(() => import('./components/VisionGuard').then(m => ({ default: m.VisionGuard })));
 const StatsView = React.lazy(() => import('./components/StatsView').then(m => ({ default: m.StatsView })));
@@ -49,10 +58,13 @@ const WidgetView = React.lazy(() => import('./components/WidgetView').then(m => 
 const ObjectiveWidget = React.lazy(() => import('./components/ObjectiveWidget'));
 const HabitWidget = React.lazy(() => import('./components/HabitWidget').then(m => ({ default: m.HabitWidget })));
 const BackgroundAlert = React.lazy(() => import('./components/BackgroundAlert').then(m => ({ default: m.BackgroundAlert })));
+import { FloatingPopupView } from './components/FloatingPopupView';
 const MiniTimerWidget = React.lazy(() => import('./components/MiniTimerWidget').then(m => ({ default: m.MiniTimerWidget })));
-// const WallpaperApp = React.lazy(() => import('./wallpaper/WallpaperApp'));
+const NotAnotherPlanner = React.lazy(() => import('./components/NotAnotherPlanner').then(m => ({ default: m.NotAnotherPlanner })));
 
-import { Settings2, ShieldCheck, Zap, ShieldAlert, Activity, Skull, Mic2, ShieldX, Radio, Volume2, Loader2, MessageSquareText, Terminal, Waves, Layout, SendHorizontal, Timer, Target, Plus, Eye, Power, TrendingUp, Maximize2, Minimize2 } from 'lucide-react';
+import { Settings2, ShieldCheck, Zap, ShieldAlert, Activity, Skull, Mic2, ShieldX, Radio, Volume2, Loader2, MessageSquareText, Terminal, Waves, Layout, SendHorizontal, Timer, Target, Plus, Eye, Power, TrendingUp, Maximize2, Minimize2, CalendarDays, Clock } from 'lucide-react';
+import { DraggableWidgetButton } from './components/DraggableWidgetButton';
+import { getGlassStyles } from './utils/glass';
 // import { GoogleGenAI, Type, FunctionDeclaration, Modality, LiveServerMessage } from "@google/genai";
 // import { Modality } from "@google/genai";
 // Temporary fix for crash:
@@ -67,6 +79,7 @@ const App: React.FC = () => {
   const isAlertMode = params.get('mode') === 'alert';
   const isWidgetMode = params.get('mode') === 'widget' || params.get('mode') === 'objective' || params.get('mode') === 'habit';
   const isMiniTimerMode = params.get('mode') === 'mini-timer' || window.location.href.includes('mode=mini-timer');
+  const isPopupMode = params.get('mode') === 'popup' || window.location.href.includes('mode=popup');
   const isWallpaperMode = params.get('mode') === 'wallpaper';
   const alertAppName = params.get('app') || 'Unknown';
   const alertRemaining = parseInt(params.get('remaining') || '0', 10);
@@ -96,6 +109,10 @@ const App: React.FC = () => {
     );
   }
 
+  if (isPopupMode) {
+    return <FloatingPopupView />;
+  }
+
   if (isWidgetMode) {
     const params = new URLSearchParams(window.location.search);
     const mode = params.get('mode');
@@ -114,7 +131,7 @@ const App: React.FC = () => {
   }
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState('planner');
   const [mode, setMode] = useState<TimerMode>(TimerMode.POMODORO);
   const [pomodoroState, setPomodoroState] = useState<PomodoroState>(PomodoroState.WORK);
   const [timeLeft, setTimeLeft] = useState(DEFAULT_WORK_TIME);
@@ -135,16 +152,35 @@ const App: React.FC = () => {
     return (localStorage.getItem('zenith_bg_scope') as 'minimal' | 'all') || 'all';
   });
 
-  // Sidebar Glassmorphism & Text Contrast Mode (Dark vs Light Wallpapers)
+  // Sidebar & Widget Glassmorphism (1 to 10 Points Scale) & Text Contrast Mode
   const [isSidebarGlass, setIsSidebarGlass] = useState<boolean>(() => {
     return localStorage.getItem('zenith_sidebar_glass') !== 'false';
   });
+  const [glassLevel, setGlassLevel] = useState<number>(() => {
+    const saved = localStorage.getItem('zenith_glass_level');
+    if (saved !== null) {
+      const parsed = parseInt(saved, 10);
+      if (!isNaN(parsed) && parsed >= 1 && parsed <= 10) return parsed;
+    }
+    const legacyGlass = localStorage.getItem('zenith_widget_glass');
+    if (legacyGlass === 'true') return 6;
+    return 1; // Default: 1 (Full Transparent)
+  });
+  const isWidgetGlass = glassLevel > 1;
+
+  const handleGlassLevelChange = (level: number) => {
+    const clamped = Math.max(1, Math.min(10, Math.round(level)));
+    setGlassLevel(clamped);
+    localStorage.setItem('zenith_glass_level', clamped.toString());
+    localStorage.setItem('zenith_widget_glass', (clamped > 1).toString());
+  };
+
   const [textColorMode, setTextColorMode] = useState<'white' | 'black'>(() => {
     return (localStorage.getItem('zenith_text_color_mode') as 'white' | 'black') || 'white';
   });
   const isBlackText = textColorMode === 'black';
 
-  // Focus Timer Display Size State
+  // Focus Timer Display Size & Font Style State
   const [timerSize, setTimerSize] = useState<'normal' | 'large' | 'xl' | 'huge'>(() => {
     return (localStorage.getItem('zenith_timer_size') as 'normal' | 'large' | 'xl' | 'huge') || 'normal';
   });
@@ -152,6 +188,15 @@ const App: React.FC = () => {
   const handleTimerSizeChange = (size: 'normal' | 'large' | 'xl' | 'huge') => {
     setTimerSize(size);
     localStorage.setItem('zenith_timer_size', size);
+  };
+
+  const [timerFont, setTimerFont] = useState<'architectural' | 'geometric' | 'editorial' | 'mono' | 'classic'>(() => {
+    return (localStorage.getItem('zenith_timer_font') as 'architectural' | 'geometric' | 'editorial' | 'mono' | 'classic') || 'architectural';
+  });
+
+  const handleTimerFontChange = (font: 'architectural' | 'geometric' | 'editorial' | 'mono' | 'classic') => {
+    setTimerFont(font);
+    localStorage.setItem('zenith_timer_font', font);
   };
 
   const handleToggleSidebarGlass = () => {
@@ -162,13 +207,20 @@ const App: React.FC = () => {
     });
   };
 
+  const handleToggleWidgetGlass = () => {
+    handleGlassLevelChange(glassLevel > 1 ? 1 : 6);
+  };
+
   const handleSetTextColorMode = (mode: 'white' | 'black') => {
     setTextColorMode(mode);
     localStorage.setItem('zenith_text_color_mode', mode);
   };
 
-  // Sync Electron titleBarOverlay theme with text color mode
+  // Sync Electron titleBarOverlay theme and document root class with text color mode
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('black-text-mode', isBlackText);
+    }
     if ((window as any).electronAPI?.updateTitlebarTheme) {
       (window as any).electronAPI.updateTitlebarTheme(isBlackText);
     }
@@ -191,7 +243,15 @@ const App: React.FC = () => {
     try {
       const saved = localStorage.getItem('blockedApps');
       const parsed = saved ? JSON.parse(saved) : null;
-      return Array.isArray(parsed) ? parsed : BLOCKED_APPS;
+      if (!Array.isArray(parsed)) return BLOCKED_APPS;
+      // Migrate legacy 30m default SOFT limits down to the strict 2m default
+      const migrated = parsed.map((app: BlockedApp) =>
+        app.tier === 'SOFT' && app.limit === 30 ? { ...app, limit: 2 } : app
+      );
+      if (migrated.some((app: BlockedApp, i: number) => app.limit !== parsed[i].limit)) {
+        localStorage.setItem('blockedApps', JSON.stringify(migrated));
+      }
+      return migrated;
     } catch (e) {
       console.error("Failed to parse blockedApps", e);
       return BLOCKED_APPS;
@@ -220,9 +280,38 @@ const App: React.FC = () => {
   const [isUserPresent, setIsUserPresent] = useState(true);
   const [customDuration, setCustomDuration] = useState(DEFAULT_TIMER_TIME);
   const [isTimerModalOpen, setIsTimerModalOpen] = useState(false);
-  const [isMinimalView, setIsMinimalView] = useState(true);
+  const [isMinimalView, setIsMinimalView] = useState(false);
+
+  // Floating Draggable Widgets State (persisted across restarts)
+  const [openWidgets, setOpenWidgets] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('zenith_open_widgets_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {
+      objectives: true,
+      consistency: true,
+      discipline: true,
+      surveillance: true,
+      focusGoal: true,
+    };
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('zenith_open_widgets_v1', JSON.stringify(openWidgets));
+    } catch {}
+  }, [openWidgets]);
+  const toggleWidgetOpen = (id: string) => {
+    setOpenWidgets(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+  const closeWidget = (id: string) => {
+    setOpenWidgets(prev => ({ ...prev, [id]: false }));
+  };
+  const homeContainerRef = useRef<HTMLDivElement>(null);
 
   const timerRef = useRef<number | null>(null);
+  const activeWorkIntervalRef = useRef<number>(DEFAULT_WORK_TIME);
+  const activeBreakIntervalRef = useRef<number>(DEFAULT_BREAK_TIME);
   const sessionPromiseRef = useRef<Promise<any> | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const inputAudioContextRef = useRef<AudioContext | null>(null);
@@ -283,6 +372,7 @@ const App: React.FC = () => {
   }, [userStats.habits]);
 
   // Single Active Objective Logic
+  const [isInitiateModalOpen, setIsInitiateModalOpen] = useState(false);
   const [isModeSelectionOpen, setIsModeSelectionOpen] = useState(false);
   const [isModeLocked, setIsModeLocked] = useState(false);
   const [objectiveTargetSeconds, setObjectiveTargetSeconds] = useState(0);
@@ -291,17 +381,77 @@ const App: React.FC = () => {
   const [pendingSelectionTitle, setPendingSelectionTitle] = useState<string>('');
   const [pendingSelectionDuration, setPendingSelectionDuration] = useState<number>(45);
 
-  // Precision AI Schedule Alert System
+  // Precision AI Schedule Alert System & Idle Watchdog
   const [activeScheduleAlert, setActiveScheduleAlert] = useState<ScheduledItem | null>(null);
+  const [isIdleAlertOpen, setIsIdleAlertOpen] = useState(false);
   const alertedIdsRef = useRef<Set<string>>(new Set());
 
-  // Precision Real-time Schedule Tracker (checks every second for exact time match)
+  // Request browser notification permission on mount for background notification support
   useEffect(() => {
-    const checkScheduleInterval = setInterval(() => {
-      const items = userStats.scheduledItems || [];
-      if (items.length === 0) return;
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, []);
 
+  // Precision Real-time Schedule Tracker (checks every second for exact time match on scheduledItems + Today's Plan)
+  useEffect(() => {
+    const parsePlanTimeToMs = (timeStr: string, todayStr: string): number | null => {
+      const clean = (timeStr || '').trim().toLowerCase();
+      if (!clean) return null;
+      const m12 = clean.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/);
+      let h = 0;
+      let m = 0;
+      if (m12) {
+        h = parseInt(m12[1], 10);
+        m = m12[2] ? parseInt(m12[2], 10) : 0;
+        if (m12[3] === 'pm' && h < 12) h += 12;
+        if (m12[3] === 'am' && h === 12) h = 0;
+      } else {
+        const m24 = clean.match(/^(\d{1,2}):(\d{2})$/);
+        if (!m24) return null;
+        h = parseInt(m24[1], 10);
+        m = parseInt(m24[2], 10);
+      }
+      if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+      const ts = new Date(`${todayStr}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`).getTime();
+      return Number.isNaN(ts) ? null : ts;
+    };
+
+    const fireScheduleAlert = (item: ScheduledItem) => {
+      setActiveScheduleAlert(item);
+
+      try {
+        playFallbackBeep();
+        if (audioContextRef.current) {
+          playAlarmSound(audioContextRef.current);
+        }
+      } catch (e) {
+        console.warn('[Schedule Alert] Audio play warning:', e);
+      }
+
+      speakZeincy(`Attention. Target time ${item.timeFormatted} reached for: ${item.title}. Let's execute now.`);
+
+      if (typeof window !== 'undefined' && (window as any).electronAPI?.triggerScheduleAlert) {
+        (window as any).electronAPI.triggerScheduleAlert({
+          title: item.title,
+          description: item.description || `Target scheduled time: ${item.timeFormatted}`,
+          time: item.timeFormatted
+        });
+      } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(`🎯 SCHEDULE ALERT: ${item.title}`, {
+            body: item.description || `Target scheduled time: ${item.timeFormatted}. Time to execute!`,
+            icon: '/favicon.ico'
+          });
+        } catch (e) {}
+      }
+    };
+
+    const checkScheduleInterval = setInterval(() => {
       const nowMs = Date.now();
+      const todayStr = getTodayDateString();
+      const items = userStats.scheduledItems || [];
+
       let hasUpdates = false;
       const updatedList = items.map(item => {
         if (item.completed || item.alerted || alertedIdsRef.current.has(item.id)) {
@@ -309,37 +459,10 @@ const App: React.FC = () => {
         }
 
         const targetMs = new Date(item.targetDateTime).getTime();
-        // Exact time reached (within current or past 60 seconds)
-        if (nowMs >= targetMs && (nowMs - targetMs) < 180000) {
+        if (!Number.isNaN(targetMs) && nowMs >= targetMs && (nowMs - targetMs) < 180000) {
           alertedIdsRef.current.add(item.id);
           hasUpdates = true;
-
-          // 1. Trigger Modal in App
-          setActiveScheduleAlert(item);
-
-          // 2. Play Alarm Audio Alert
-          try {
-            playFallbackBeep();
-            if (audioContextRef.current) {
-              playAlarmSound(audioContextRef.current);
-            }
-          } catch (e) {
-            console.warn('[Schedule Alert] Audio play warning:', e);
-          }
-
-          // 3. AI Voice Alert Announcement
-          const alertSpeech = `Attention operator. Target time ${item.timeFormatted} reached for: ${item.title}. Stand up and execute immediately. Zero excuses.`;
-          speakZeincy(alertSpeech);
-
-          // 4. Electron Native OS Notification & Bring-To-Front
-          if (typeof window !== 'undefined' && (window as any).electronAPI?.triggerScheduleAlert) {
-            (window as any).electronAPI.triggerScheduleAlert({
-              title: item.title,
-              description: item.description || `Target scheduled time: ${item.timeFormatted}`,
-              time: item.timeFormatted
-            });
-          }
-
+          fireScheduleAlert(item);
           return { ...item, alerted: true };
         }
         return item;
@@ -351,6 +474,38 @@ const App: React.FC = () => {
           saveStats(next);
           return next;
         });
+      }
+
+      // Also check Today's Plan timestamps from NotAnotherPlanner
+      try {
+        const rawPlanner = localStorage.getItem('zenith_not_another_planner_v2');
+        if (rawPlanner) {
+          const parsedPlanner = JSON.parse(rawPlanner);
+          if (parsedPlanner?.planDate === todayStr && Array.isArray(parsedPlanner.plan)) {
+            for (const block of parsedPlanner.plan) {
+              const alertKey = `plan:${todayStr}:${block.id}`;
+              if (block.done || block.alerted || alertedIdsRef.current.has(alertKey)) continue;
+              const targetMs = parsePlanTimeToMs(block.time, todayStr);
+              if (targetMs !== null && nowMs >= targetMs && (nowMs - targetMs) < 180000) {
+                alertedIdsRef.current.add(alertKey);
+                fireScheduleAlert({
+                  id: alertKey,
+                  title: block.title,
+                  targetDateTime: new Date(targetMs).toISOString(),
+                  timeFormatted: String(block.time || '').toUpperCase(),
+                  dateFormatted: todayStr,
+                  description: block.meta ? `Today's Plan (${block.meta})` : "Today's Plan block",
+                  category: 'focus',
+                  durationMinutes: 45,
+                  createdAt: nowMs,
+                });
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore planner parse errors
       }
     }, 1000);
 
@@ -478,7 +633,14 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const { blockingState, setBlockingState, handleIgnore, grantAccess, temporaryAllowList, activeWindow, hasCompletedAllObjectives, activeEmergencyGrant } = useGuardian(
+  const activeObjectiveTitle = useMemo(() => {
+    const activeTask = activeTaskId ? userStats.tasks.find(t => t.id === activeTaskId && !t.completed) : null;
+    if (activeTask?.title) return activeTask.title;
+    const pending = getPendingObjectives(userStats.tasks || []);
+    return pending[0]?.title || '';
+  }, [activeTaskId, userStats.tasks]);
+
+  const { blockingState, setBlockingState, handleIgnore, acknowledgeYouTube, grantAccess, temporaryAllowList, activeWindow, hasCompletedAllObjectives, activeEmergencyGrant, isProductiveYouTube, youtubeConfirmation } = useGuardian(
     isActive,
     dailyGoalMet,
     blockedApps,
@@ -489,8 +651,18 @@ const App: React.FC = () => {
       setActiveThreat(name);
       handleViolation();
     },
-    handleUsageDeduction
+    handleUsageDeduction,
+    activeObjectiveTitle
   );
+
+  const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
+
+  useEffect(() => {
+    if (!youtubeConfirmation) return;
+    setShowYoutubeConfirmToast(true);
+    const timer = setTimeout(() => setShowYoutubeConfirmToast(false), 4500);
+    return () => clearTimeout(timer);
+  }, [youtubeConfirmation?.timestamp]);
 
   // Active Usage Tracking
   useEffect(() => {
@@ -502,9 +674,22 @@ const App: React.FC = () => {
 
       setBlockedApps(prev => {
         const newList = prev.map(app => {
+          const isYouTubeApp = app.name.toLowerCase().includes('youtube');
+          if (isYouTubeApp && isProductiveYouTube) {
+            return app;
+          }
           // If app is active AND matching a blocked app
           if (title.includes(app.name.toLowerCase()) || processName.includes(app.name.toLowerCase())) {
-            // Active Usage Tracking
+            const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
+
+  useEffect(() => {
+    if (!youtubeConfirmation) return;
+    setShowYoutubeConfirmToast(true);
+    const timer = setTimeout(() => setShowYoutubeConfirmToast(false), 4500);
+    return () => clearTimeout(timer);
+  }, [youtubeConfirmation?.timestamp]);
+
+  // Active Usage Tracking
             // Check every 5 seconds for higher precision
             const newUsage = (app.used || 0) + (5 / 60);
 
@@ -520,7 +705,7 @@ const App: React.FC = () => {
     }, 5000); // Check every 5 seconds
 
     return () => clearInterval(interval);
-  }, [activeWindow]);
+  }, [activeWindow, isProductiveYouTube]);
 
   // Background Monitor Hook
   const currentDailyFocus = userStats.sessions
@@ -575,7 +760,8 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (window.electronAPI?.setZoomFactor) {
-      window.electronAPI.setZoomFactor(0.69);
+      const saved = parseFloat(localStorage.getItem('zenith_zoom_factor') || '0.69');
+      window.electronAPI.setZoomFactor(Number.isFinite(saved) && saved > 0 ? saved : 0.69);
     }
   }, []);
 
@@ -624,7 +810,6 @@ const App: React.FC = () => {
           // but we want to persist the SORT.
           saveStats(stats);
         }
-        setActiveTaskId(stats.tasks[0]?.id || null);
       }
 
       if (stats.userProfile) setCurrentUser(stats.userProfile);
@@ -640,7 +825,7 @@ const App: React.FC = () => {
           const hour = now.getHours();
           const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
           const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          const pending = (stats.tasks || []).filter(t => !t.completed && t.title !== 'Primary Directive');
+          const pending = getPendingObjectives(stats.tasks || []);
 
           let greeting = `${timeGreeting}! The current time is ${timeFormatted}.`;
           if (pending.length > 0) {
@@ -694,16 +879,15 @@ const App: React.FC = () => {
   useEffect(() => {
     isActiveRef.current = isActive;
     if (isActive) {
-      // Whenever a session becomes active, refresh the idle marker
+      // Whenever a session becomes active, refresh the idle marker and clear any open idle nudge
       localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+      setIsIdleAlertOpen(false);
     }
   }, [isActive]);
 
   useEffect(() => {
-    // Initialize idle start time if not already present
-    if (!localStorage.getItem('zenith_last_active_session_time')) {
-      localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
-    }
+    // Reset idle start time on app launch so it always waits 5 minutes before nudging
+    localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
 
     const idleCheckInterval = setInterval(() => {
       // If user is currently focusing, update the timestamp so idle countdown resets
@@ -722,20 +906,97 @@ const App: React.FC = () => {
         localStorage.setItem('zenith_last_active_session_time', now.toString());
 
         const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
-        console.log(`[Idle Watchdog] 5 minutes idle threshold reached. Voice enabled: ${isVoiceOn}`);
+        console.log(`[Idle Watchdog] 5 minutes idle threshold reached. Triggering idle pop-up modal.`);
+
+        // 1. Open Interactive Pop-up Modal
+        setIsIdleAlertOpen(true);
+
+        // 2. Play Audio Alert Beep
+        try {
+          playFallbackBeep();
+        } catch (e) {}
+
+        // 3. Electron Native OS Notification & Bring-To-Front (even if user is out of app)
+        if (typeof window !== 'undefined' && (window as any).electronAPI?.triggerIdleAlert) {
+          (window as any).electronAPI.triggerIdleAlert({
+            title: '⏳ IDLE PROTOCOL: 5 MINUTES IN STANDBY',
+            description: "You've been sitting idle for 5 minutes without an active focus session. Choose a focus session now.",
+            idleMinutes: 5
+          });
+        } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification('⏳ IDLE PROTOCOL: 5 MINUTES IN STANDBY', {
+              body: "You've been sitting idle for 5 minutes without an active focus session. Choose a focus session now.",
+              icon: '/favicon.ico'
+            });
+          } catch (e) {}
+        }
 
         const currentTasks = userStatsRef.current?.tasks || [];
-        const pending = currentTasks.filter(t => !t.completed && t.title !== 'Primary Directive');
+        const currentScheduled = userStatsRef.current?.scheduledItems || [];
+        const priorityWeight: Record<string, number> = { high: 3, medium: 2, low: 1 };
+        const pending = getPendingObjectives(currentTasks)
+          .sort((a, b) => (priorityWeight[b.priority] || 2) - (priorityWeight[a.priority] || 2));
         const firstTaskName = pending[0]?.title || 'your pending objective';
 
-        const idlePrompts = [
-          `You still have not initiated any focus session. Why are you waiting? Start ${firstTaskName} right now. Lock in and see what happens.`,
-          `The clock is ticking and you are sitting in standby. No focus session is running. Attack ${firstTaskName} immediately. No drift.`,
-          `Zero minutes focused in the last interval. Stop hesitating. Hit Initiate and prove your discipline right now.`
-        ];
-        const chosenPrompt = idlePrompts[Math.floor(Math.random() * idlePrompts.length)];
+        const stripSuffix = (raw: string) =>
+          normalizeObjectiveText(raw)
+            .replace(/\b(\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)|session|block|sprint)\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const excludedBases = new Set(
+          getExcludedObjectiveTitles(currentTasks).map(stripSuffix).filter(Boolean)
+        );
+        const missedItem = currentScheduled
+          .filter(item => {
+            if (item.completed) return false;
+            if (String(item.id || '').startsWith('onboard-')) return false;
+            if (item.category && !['focus', 'work', 'study', 'urgent'].includes(item.category)) return false;
+            const normTitle = normalizeObjectiveText(item.title || '');
+            if (/family|fun|meditat|workout|deep focus:/.test(normTitle)) return false;
+            const baseTitle = stripSuffix(item.title || '');
+            if (excludedBases.has(normTitle) || (baseTitle && excludedBases.has(baseTitle))) {
+              return false;
+            }
+            const targetMs = new Date(item.targetDateTime).getTime();
+            return !Number.isNaN(targetMs) && targetMs < now;
+          })
+          .sort((a, b) => new Date(b.targetDateTime).getTime() - new Date(a.targetDateTime).getTime())[0];
 
-        setAwarenessMessage("IDLE ALERT: INITIATE FOCUS SESSION");
+        const idlePrompts = missedItem
+          ? [
+              `You missed ${missedItem.title} scheduled for ${missedItem.timeFormatted}. Focus on it right now.`,
+              `Heads up — ${missedItem.title} slipped past ${missedItem.timeFormatted}. Start it right now and recover your momentum.`,
+              `Stop stalling. You missed ${missedItem.title}. Lock in and finish it now.`,
+              `${missedItem.title} is overdue from ${missedItem.timeFormatted}. Open a focus block and knock it out.`,
+              `Your schedule called for ${missedItem.title} at ${missedItem.timeFormatted}. Reclaim your day right now.`,
+              `Five minutes idle while ${missedItem.title} is waiting. Hit start and close the gap.`,
+              `Don't let ${missedItem.title} slide further. One focused sprint gets you back on track.`,
+              `Clock is ticking on ${missedItem.title}. Pick a block and execute now.`
+            ]
+          : [
+              `You have been sitting idle for five minutes. Choose a focus session right now. Start ${firstTaskName} and lock in.`,
+              `Five minutes in standby with zero focus. Choose a session and attack ${firstTaskName} immediately. No drift.`,
+              `You are sitting idle for five minutes. Stop hesitating. Choose a focus session and prove your discipline right now.`,
+              `Five minutes gone in standby. Start ${firstTaskName} and turn this pause into momentum.`,
+              `Silence the drift. Pick a timer and give ${firstTaskName} your undivided attention.`,
+              `Don't wait to feel ready. Hit start on ${firstTaskName} — clarity follows action.`,
+              `Your future self is watching this five-minute pause. Lock into a session on ${firstTaskName} now.`,
+              `Small starts beat perfect plans. Launch a focus block for ${firstTaskName} right now.`
+            ];
+
+        let prevVoiceIdx = -1;
+        try {
+          prevVoiceIdx = Number(localStorage.getItem('zenith_last_idle_voice_idx'));
+        } catch {}
+        const voiceCandidates = idlePrompts.map((_, i) => i).filter(i => i !== prevVoiceIdx);
+        const nextVoiceIdx = voiceCandidates[Math.floor(Math.random() * voiceCandidates.length)];
+        try {
+          localStorage.setItem('zenith_last_idle_voice_idx', String(nextVoiceIdx));
+        } catch {}
+        const chosenPrompt = idlePrompts[nextVoiceIdx];
+
+        setAwarenessMessage(missedItem ? `MISSED OBJECTIVE: ${missedItem.title.toUpperCase()}` : "IDLE ALERT: INITIATE FOCUS SESSION");
         setTimeout(() => setAwarenessMessage(null), 6000);
 
         if (isVoiceOn) {
@@ -747,7 +1008,30 @@ const App: React.FC = () => {
     return () => clearInterval(idleCheckInterval);
   }, []);
 
+  const handleUpdateProfileName = useCallback((rawName: string) => {
+    const clean = rawName.trim();
+    if (!clean) return;
+    setCurrentUser((prev) => (prev ? { ...prev, name: clean } : prev));
+    setUserStats((prev) => {
+      const nextProfile = prev.userProfile
+        ? { ...prev.userProfile, name: clean }
+        : { id: 'local-operator', name: clean, email: 'operator@zenith.local', avatar: '' };
+      const nextStats: UserStats = { ...prev, userProfile: nextProfile };
+      saveStats(nextStats);
+      return nextStats;
+    });
+    try {
+      const raw = localStorage.getItem('zenith_not_another_planner_v2');
+      const parsed = raw ? JSON.parse(raw) : {};
+      localStorage.setItem('zenith_not_another_planner_v2', JSON.stringify({ ...parsed, name: clean }));
+      window.dispatchEvent(new Event('zenith-planner-updated'));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const handleOnboardingComplete = (updatedFields: Partial<UserStats>) => {
+    if (updatedFields.userProfile) setCurrentUser(updatedFields.userProfile);
     const newStats = { ...userStats, ...updatedFields };
     setUserStats(newStats);
     saveStats(newStats);
@@ -787,13 +1071,123 @@ const App: React.FC = () => {
 
     const lastSpeakRef = useRef<number>(0);
 
-  // Auto-focus the app when a block is triggered
+  const hasExternalPopup = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.showFloatingPopup);
+
+  // Show Guardian & Idle popups outside the main app window when in Electron
   useEffect(() => {
-    if (blockingState && (window as any).electronAPI?.focusApp) {
-      console.log(`[App] DISTRACTION DETECTED: Focusing app for ${blockingState.appName}`);
-      (window as any).electronAPI.focusApp();
+    const api = (window as any).electronAPI;
+    if (api?.showFloatingPopup) {
+      const savedZoom = parseFloat(localStorage.getItem('zenith_zoom_factor') || '0.69');
+      const zoomFactor = Number.isFinite(savedZoom) && savedZoom > 0 ? savedZoom : 0.69;
+      if (blockingState) {
+        api.showFloatingPopup({
+          kind: 'blocking',
+          isBlackText,
+          textSize,
+          zoomFactor,
+          hasCompletedAllObjectives,
+          blockingState: {
+            ...blockingState,
+            objectiveTitle: blockingState.objectiveTitle || activeObjectiveTitle,
+          },
+        });
+      } else if (isIdleAlertOpen) {
+        api.showFloatingPopup({
+          kind: 'idle',
+          isBlackText,
+          textSize,
+          zoomFactor,
+          idleMinutes: 5,
+          pendingTasks: userStats.tasks || [],
+          scheduledItems: userStats.scheduledItems || [],
+        });
+      } else {
+        api.closeFloatingPopup?.();
+      }
+      return;
     }
-  }, [blockingState]);
+
+    if (blockingState && api?.focusApp) {
+      console.log(`[App] DISTRACTION DETECTED: Focusing app for ${blockingState.appName}`);
+      api.focusApp();
+    }
+  }, [blockingState, isIdleAlertOpen, isBlackText, textSize, hasCompletedAllObjectives, activeObjectiveTitle, userStats.tasks, userStats.scheduledItems]);
+
+  const floatingPopupActionHandlerRef = useRef<(action: any) => void>(() => {});
+  floatingPopupActionHandlerRef.current = (action: any) => {
+    if (!action?.type) return;
+    switch (action.type) {
+      case 'blocking-ignore':
+      case 'blocking-close':
+        handleIgnore();
+        break;
+      case 'blocking-acknowledge':
+        acknowledgeYouTube();
+        break;
+      case 'blocking-start-focus':
+        setBlockingState(null);
+        handleInitiateOrSuspend();
+        break;
+      case 'blocking-grant-access':
+        grantAccess(action.appName, action.minutes, action.reason, blockingState?.processId);
+        setBlockingState(null);
+        break;
+      case 'blocking-safe-viewer':
+        if (blockingState?.type === 'YOUTUBE_INSTRUCTION') {
+          acknowledgeYouTube();
+        } else {
+          setBlockingState(null);
+        }
+        setActiveTab('safe-viewer');
+        (window as any).electronAPI?.focusApp?.();
+        break;
+      case 'idle-start-session': {
+        setIsIdleAlertOpen(false);
+        (window as any).electronAPI?.setAlwaysOnTop?.(false);
+        if (action.taskId) {
+          setActiveTaskId(action.taskId);
+        } else if (action.taskTitle) {
+          const existingTask = userStats.tasks.find(
+            t => t.title.toLowerCase() === String(action.taskTitle).toLowerCase() && !t.completed
+          );
+          if (existingTask) setActiveTaskId(existingTask.id);
+        }
+        if (action.durationMinutes === 25) {
+          setMode(TimerMode.POMODORO);
+          setPomodoroState(PomodoroState.WORK);
+          setTimeLeft(DEFAULT_WORK_TIME);
+        } else {
+          const secs = Number(action.durationMinutes || 45) * 60;
+          setCustomDuration(secs);
+          setTimeLeft(secs);
+          setMode(TimerMode.TIMER);
+        }
+        setIsActive(true);
+        setActiveTab('home');
+        break;
+      }
+      case 'idle-dismiss':
+        setIsIdleAlertOpen(false);
+        (window as any).electronAPI?.setAlwaysOnTop?.(false);
+        localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+        break;
+      case 'idle-custom-timer':
+        setIsIdleAlertOpen(false);
+        (window as any).electronAPI?.setAlwaysOnTop?.(false);
+        setIsTimerModalOpen(true);
+        (window as any).electronAPI?.focusApp?.();
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = (window as any).electronAPI?.onFloatingPopupAction?.((action: any) => {
+      floatingPopupActionHandlerRef.current(action);
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, []);
 
   const speakAsJarvis = useCallback((text: string) => {
     console.log("[JARVIS]", text);
@@ -853,68 +1247,20 @@ const App: React.FC = () => {
 
     const updatedSessions = [...userStats.sessions, newSession];
 
-    // 3. XP Calculation (Unified)
+    // 3. XP Calculation (single source of truth in utils/xp.ts)
     let xp = 0;
     if (verdict !== 'INVALID' && sessionType === 'WORK') {
-      const currentRank = userStats.rank;
-
-      // Calculate Today's Focus Time including this session
       const todayStr = new Date().toISOString().split('T')[0];
-      const todaySessions = updatedSessions.filter(s => s.date === todayStr && s.verdict !== 'INVALID');
-      const todaySeconds = todaySessions.reduce((acc, s) => acc + s.duration, 0);
-
+      const todaySeconds = updatedSessions
+        .filter(s => s.date === todayStr && s.verdict !== 'INVALID')
+        .reduce((acc, s) => acc + s.duration, 0);
       const dailyGoalMet = todaySeconds >= userStats.dailyGoalSeconds;
 
-      // 3. XP Calculation (Strict & Transparent - REBUILT)
-      // Step 1: Convert to Hours
-      // focusMinutes = sessionDuration / 60
-      const focusMinutes = sessionSecondsElapsed / 60;
-      const hours = focusMinutes / 60;
-
-      // Step 2: Base XP
-      // Ensure we have a valid rank
-      const effectiveRank = currentRank || Rank.STABLE;
-
-      // HARD BASE CONSTANTS (Strictly enforced)
-      const STRICT_BASE_XP: Record<string, number> = {
-        'Stable': 12, 'Drifter': 9, 'Seeker': 8, 'Builder': 6,
-        'Monk': 5, 'Shadow': 4, 'Vanguard': 3
-      };
-
-      // DAILY BONUS MULTIPLIERS (Strictly enforced from previous logic/user implication)
-      const DAILY_BONUS_MULTIPLIERS: Record<string, number> = {
-        'Stable': 1.5, 'Drifter': 1.4, 'Seeker': 1.3, 'Builder': 1.25,
-        'Monk': 1.2, 'Shadow': 1.1, 'Vanguard': 1.05
-      };
-
-      const rankBaseXP = STRICT_BASE_XP[effectiveRank] || 12;
-      let baseXP = hours * rankBaseXP;
-
-      // Step 3: Apply Bonuses Sequentially
-      console.log(`[XP_DEBUG] Minutes: ${focusMinutes.toFixed(2)}`);
-      console.log(`[XP_DEBUG] Rank Base: ${rankBaseXP}`);
-      console.log(`[XP_DEBUG] Hours: ${hours.toFixed(4)}`);
-      console.log(`[XP_DEBUG] Base XP (Pre-Bonus): ${baseXP.toFixed(4)}`);
-
-      if (dailyGoalMet) {
-        const dailyMultiplier = DAILY_BONUS_MULTIPLIERS[effectiveRank] || 1.0;
-        baseXP *= dailyMultiplier;
-        console.log(`[XP_DEBUG] Daily Goal Met. Multiplier: ${dailyMultiplier}. New Base XP: ${baseXP.toFixed(4)}`);
-      }
-
-      if (isVisionEnabled) {
-        baseXP *= 1.5;
-        console.log(`[XP_DEBUG] Vision Guard Enabled. Multiplier: 1.5. New Base XP: ${baseXP.toFixed(4)}`);
-      }
-
-      if (verdict === 'PARTIAL') {
-        baseXP *= 0.5;
-        console.log(`[XP_DEBUG] Session Stopped Early (PARTIAL). Multiplier: 0.5. New Base XP: ${baseXP.toFixed(4)}`);
-      }
-
-      // Step 4: Final Rounding
-      xp = Math.round(baseXP);
-      console.log(`[XP_DEBUG] Final XP: ${xp}`);
+      xp = calculateSessionXP(sessionSecondsElapsed, dailyGoalMet, {
+        isVisionEnabled,
+        streak: userStats.streak,
+        isPartial: verdict === 'PARTIAL',
+      });
     }
 
     // 4. Update Stats
@@ -928,7 +1274,7 @@ const App: React.FC = () => {
       fcr,
       rankLevel,
       sessions: updatedSessions,
-      xp: Math.min(1100, (userStats.xp || 0) + xp)
+      xp: Math.min(MAX_XP, (userStats.xp || 0) + xp)
     };
 
     // Update Rank
@@ -1029,7 +1375,7 @@ const App: React.FC = () => {
     setCurrentTurn({ user: '', jarvis: 'Neural synchronization in progress...' });
    
     try {
-      const ai = new GoogleGenAI({ apiKey: import.meta.env.VITE_GEMINI_API_KEY });
+      const ai = new GoogleGenAI({ apiKey: getGeminiApiKey() });
       if (!inputAudioContextRef.current) inputAudioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
       if (!audioContextRef.current) audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
       const inputCtx = inputAudioContextRef.current;
@@ -1212,7 +1558,7 @@ const App: React.FC = () => {
           description: `Objective target execution: ${newTask.title}`,
           category: 'focus',
           priority: newTask.priority,
-          durationMinutes: newTask.defaultDuration || 45,
+          durationMinutes: newTask.defaultDuration || 60,
           completed: false,
           alerted: false,
           createdAt: Date.now()
@@ -1245,9 +1591,66 @@ const App: React.FC = () => {
     });
   }, []);
 
+  const stripDurationSuffix = (value: string): string =>
+    normalizeObjectiveText(value)
+      .replace(/\b(\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)|session|block|sprint)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const removeLinkedScheduledItems = (
+    items: ScheduledItem[] = [],
+    taskId: string,
+    taskTitle?: string
+  ): ScheduledItem[] => {
+    const normalizedTitle = taskTitle ? normalizeObjectiveText(taskTitle) : '';
+    const baseTitle = taskTitle ? stripDurationSuffix(taskTitle) : '';
+    return items.filter(item => {
+      if (item.id === `sched-task-${taskId}`) return false;
+      if (normalizedTitle && !item.isRepeating) {
+        const itemNorm = normalizeObjectiveText(item.title);
+        const itemBase = stripDurationSuffix(item.title);
+        if (itemNorm === normalizedTitle || (baseTitle && itemBase === baseTitle)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  };
+
+  const clearObjectiveState = useCallback(() => {
+    setActiveTaskId(null);
+    setPendingSelectionTaskId(null);
+    setIsModeLocked(false);
+    setAccumulatedSeconds(0);
+    setObjectiveTargetSeconds(0);
+    activeWorkIntervalRef.current = DEFAULT_WORK_TIME;
+    activeBreakIntervalRef.current = DEFAULT_BREAK_TIME;
+  }, []);
+
+  const dismissLinkedScheduleAlert = useCallback((taskId: string, taskTitle?: string) => {
+    const normalizedTitle = taskTitle ? normalizeObjectiveText(taskTitle) : '';
+    const baseTitle = taskTitle ? stripDurationSuffix(taskTitle) : '';
+    setActiveScheduleAlert(prev => {
+      if (!prev) return null;
+      const isLinkedById = prev.id === `sched-task-${taskId}`;
+      const prevNorm = normalizeObjectiveText(prev.title);
+      const prevBase = stripDurationSuffix(prev.title);
+      const isLinkedByTitle = Boolean(
+        normalizedTitle && !prev.isRepeating && (prevNorm === normalizedTitle || (baseTitle && prevBase === baseTitle))
+      );
+      return isLinkedById || isLinkedByTitle ? null : prev;
+    });
+  }, []);
+
   const handleToggleTask = useCallback((id: string, currentStats?: UserStats) => {
+    const snapshot = currentStats || userStatsRef.current;
+    const toggledTask = snapshot.tasks.find(t => t.id === id);
+    const isMarkingComplete = toggledTask ? !toggledTask.completed : false;
+
     setUserStats(prev => {
       const baseStats = currentStats || prev;
+      const target = baseStats.tasks.find(t => t.id === id);
+      const becomingCompleted = target ? !target.completed : false;
       const newTasks = baseStats.tasks.map(t => {
         if (t.id === id) {
           const isCompleted = !t.completed;
@@ -1256,23 +1659,56 @@ const App: React.FC = () => {
         return t;
       });
 
+      const nextScheduledItems = becomingCompleted && target
+        ? removeLinkedScheduledItems(baseStats.scheduledItems, id, target.title)
+        : baseStats.scheduledItems;
+
       const newStats: UserStats = {
         ...baseStats,
         tasks: newTasks,
+        scheduledItems: nextScheduledItems,
       };
       saveStats(newStats);
       return newStats;
     });
-  }, []);
+
+    if (isMarkingComplete) {
+      setActiveTaskId(prev => (prev === id ? null : prev));
+      setPendingSelectionTaskId(prev => (prev === id ? null : prev));
+      if (activeTaskId === id && !isActive) {
+        setIsModeLocked(false);
+        setAccumulatedSeconds(0);
+        setObjectiveTargetSeconds(0);
+      }
+      dismissLinkedScheduleAlert(id, toggledTask?.title);
+    }
+  }, [activeTaskId, isActive, dismissLinkedScheduleAlert]);
 
   const handleDeleteTask = useCallback((id: string) => {
+    const deletedTask = userStatsRef.current.tasks.find(t => t.id === id);
+    if (deletedTask && isObjectiveTask(deletedTask)) {
+      recordForgottenObjectiveTitle(deletedTask.title);
+    }
+
     setUserStats(prev => {
-      const newStats = { ...prev, tasks: prev.tasks.filter(t => t.id !== id) };
+      const target = prev.tasks.find(t => t.id === id);
+      const newStats: UserStats = {
+        ...prev,
+        tasks: prev.tasks.filter(t => t.id !== id),
+        scheduledItems: removeLinkedScheduledItems(prev.scheduledItems, id, target?.title),
+      };
       saveStats(newStats);
       return newStats;
     });
     setActiveTaskId(prev => (prev === id ? null : prev));
-  }, []);
+    setPendingSelectionTaskId(prev => (prev === id ? null : prev));
+    if (activeTaskId === id && !isActive) {
+      setIsModeLocked(false);
+      setAccumulatedSeconds(0);
+      setObjectiveTargetSeconds(0);
+    }
+    dismissLinkedScheduleAlert(id, deletedTask?.title);
+  }, [activeTaskId, isActive, dismissLinkedScheduleAlert]);
 
   const handleUpdateTask = useCallback((updatedTask: Task) => {
     setUserStats(prev => {
@@ -1301,10 +1737,10 @@ const App: React.FC = () => {
   }, []);
 
   const handleObjectiveComplete = useCallback((stats?: UserStats) => {
+    const completedTaskId = activeTaskId;
     setIsActive(false);
-    setIsModeLocked(false);
-    setAccumulatedSeconds(0);
-    setObjectiveTargetSeconds(0);
+    setPauseStartTime(null);
+    clearObjectiveState();
 
     // Reset to Standard 25m Focus State (Standby)
     setMode(TimerMode.POMODORO);
@@ -1316,10 +1752,10 @@ const App: React.FC = () => {
     speakAsJarvis("Objective target achieved. System ready for next directive.");
 
     // Mark Task Complete - PASSING STATS to avoid race condition
-    if (activeTaskId) {
-      handleToggleTask(activeTaskId, stats);
+    if (completedTaskId) {
+      handleToggleTask(completedTaskId, stats);
     }
-  }, [activeTaskId, handleToggleTask]);
+  }, [activeTaskId, handleToggleTask, clearObjectiveState, speakAsJarvis]);
 
   const handleTimerComplete = useCallback(() => {
     // Check if we are finishing a BREAK (regardless of mode)
@@ -1351,8 +1787,9 @@ const App: React.FC = () => {
       const effectiveTarget = Math.max(objectiveTargetSeconds, taskTargetSeconds);
       const remaining = effectiveTarget - currentTotal;
 
-      // Next chunk is either standard 25m, or whatever is left if less.
-      const nextChunk = remaining > 0 ? Math.min(DEFAULT_WORK_TIME, remaining) : DEFAULT_WORK_TIME;
+      // Next chunk is based on active interval mode (standard 25m or custom interval)
+      const workInterval = activeWorkIntervalRef.current || DEFAULT_WORK_TIME;
+      const nextChunk = remaining > 0 ? Math.min(workInterval, remaining) : workInterval;
 
       setTimeLeft(nextChunk);
       setSessionStartTimeLeft(nextChunk);
@@ -1375,21 +1812,22 @@ const App: React.FC = () => {
       setAccumulatedSeconds(totalProgress);
 
       const ratio = presenceSeconds / (currentSessionDuration || 1);
-      const verdict = calculateVerdict(ratio, currentSessionDuration, mode === TimerMode.STOPWATCH ? 0 : sessionStartTimeLeft, userStats.trustScore);
+      const verdict = calculateVerdict(ratio, currentSessionDuration, sessionStartTimeLeft, userStats.trustScore);
       
       const isObjectiveMet = objectiveTargetSeconds > 0 && totalProgress >= objectiveTargetSeconds;
       // Suppress verdict speech so only one clean announcement plays
-      triggerVerdict(verdict, true);
+      const updatedStats = triggerVerdict(verdict, true);
 
       // Check against Objective Target (target is total target for the objective)
       if (isObjectiveMet) {
-        handleObjectiveComplete(undefined);
+        handleObjectiveComplete(updatedStats);
         return;
       }
 
       setPomodoroState(PomodoroState.BREAK);
-      setTimeLeft(DEFAULT_BREAK_TIME);
-      setSessionStartTimeLeft(DEFAULT_BREAK_TIME);
+      const breakInterval = activeBreakIntervalRef.current || DEFAULT_BREAK_TIME;
+      setTimeLeft(breakInterval);
+      setSessionStartTimeLeft(breakInterval);
 
       setIsActive(true);
       speakAsJarvis("Focus session verified. Break protocols initiated.");
@@ -1463,44 +1901,61 @@ const App: React.FC = () => {
     setActiveTab('home');
   };
 
-  const handleModeConfirm = (selectedMode: TimerMode, customDuration?: number) => {
+  const handleModeConfirm = (
+    selectedMode: TimerMode,
+    customDuration?: number,
+    options?: ModeConfirmOptions
+  ) => {
     if (!pendingSelectionTaskId) return;
 
     handleSelectTask(pendingSelectionTaskId);
-    setMode(selectedMode);
-    setPomodoroState(PomodoroState.WORK);
     setIsModeLocked(true);
     setAccumulatedSeconds(0);
+    setTabViolations(0);
 
-    let durationToSet = 0;
+    const totalTarget = (options?.totalTargetMinutes || pendingSelectionDuration) * 60;
+    setObjectiveTargetSeconds(totalTarget);
 
-    if (selectedMode === TimerMode.TIMER) {
-      // Custom Timer Mode
-      durationToSet = customDuration ? customDuration : (pendingSelectionDuration * 60);
-      setTimeLeft(durationToSet);
-      setSessionStartTimeLeft(durationToSet);
-      // Fix: Objective target should be the TOTAL objective goal, not just this session duration
-      setObjectiveTargetSeconds(pendingSelectionDuration * 60); 
+    if (options?.engagementType === 'stretch') {
+      setMode(TimerMode.TIMER);
+      setPomodoroState(PomodoroState.WORK);
+      const stretchSecs = customDuration ? customDuration : totalTarget;
+      setTimeLeft(stretchSecs);
+      setSessionStartTimeLeft(stretchSecs);
+      setCustomDuration(stretchSecs);
+      speakAsJarvis(`Deep stretch protocol initiated. Target: ${Math.round(stretchSecs / 60)} minutes unbroken focus.`);
+    } else if (options?.engagementType === 'custom_interval') {
+      setMode(TimerMode.POMODORO);
+      setPomodoroState(PomodoroState.WORK);
+      const workSecs = (options.workMinutes || 45) * 60;
+      const breakSecs = (options.breakMinutes || 5) * 60;
+      activeWorkIntervalRef.current = workSecs;
+      activeBreakIntervalRef.current = breakSecs;
 
-      speakAsJarvis(`Custom sequence initiated. Duration: ${durationToSet / 60} minutes.`);
+      const firstChunk = Math.min(workSecs, totalTarget);
+      setTimeLeft(firstChunk);
+      setSessionStartTimeLeft(firstChunk);
+      speakAsJarvis(`Custom interval protocol initiated. ${options.workMinutes} minute blocks with ${options.breakMinutes} minute rest.`);
     } else {
-      // Pomodoro Mode
-      // Target is the Objective's total default duration
-      const totalTarget = pendingSelectionDuration * 60;
-      setObjectiveTargetSeconds(totalTarget);
+      // Standard Pomodoro (25m / 5m)
+      setMode(TimerMode.POMODORO);
+      setPomodoroState(PomodoroState.WORK);
+      activeWorkIntervalRef.current = DEFAULT_WORK_TIME;
+      activeBreakIntervalRef.current = DEFAULT_BREAK_TIME;
 
-      // First chunk is 25m or remaining if less
       const firstChunk = Math.min(DEFAULT_WORK_TIME, totalTarget);
       setTimeLeft(firstChunk);
       setSessionStartTimeLeft(firstChunk);
-
-      speakAsJarvis(`Pomodoro sequence initiated. Target: ${pendingSelectionDuration} minutes.`);
+      speakAsJarvis(`Pomodoro sequence initiated. 25 minute work cycles with 5 minute rest.`);
     }
 
+    setPauseStartTime(null);
+    setSessionSecondsElapsed(0);
+    setPresenceSeconds(0);
     setIsActive(true);
     setIsMinimalView(true);
     setIsModeSelectionOpen(false);
-    setTabViolations(0);
+    setPendingSelectionTaskId(null);
   };
 
   const handleSkipBreak = () => {
@@ -1517,10 +1972,11 @@ const App: React.FC = () => {
       savedSessionRef.current = null;
       speakAsJarvis("Break skipped. Previous sequence ready.");
     } else {
-      // Default Pomodoro Resume
+      // Resume active work chunk (custom or standard pomodoro)
+      const defaultWork = activeWorkIntervalRef.current || DEFAULT_WORK_TIME;
       const task = userStats.tasks.find(t => t.id === activeTaskId);
-      const remaining = task && task.defaultDuration ? (task.defaultDuration * 60 - task.totalTimeSpent) : DEFAULT_WORK_TIME;
-      const nextChunk = remaining > 0 ? Math.min(DEFAULT_WORK_TIME, remaining) : DEFAULT_WORK_TIME;
+      const remaining = task && task.defaultDuration ? (task.defaultDuration * 60 - task.totalTimeSpent) : defaultWork;
+      const nextChunk = remaining > 0 ? Math.min(defaultWork, remaining) : defaultWork;
 
       setTimeLeft(nextChunk);
       setSessionStartTimeLeft(nextChunk);
@@ -1528,55 +1984,96 @@ const App: React.FC = () => {
     }
   };
 
-  const handleInitiateOrSuspend = () => {
+  const startTimerSession = useCallback((clearObjective: boolean) => {
+    if (mode === TimerMode.TIMER && timeLeft <= 0 && !pauseStartTime) {
+      setIsTimerModalOpen(true);
+      return;
+    }
+
+    if (clearObjective) {
+      clearObjectiveState();
+    }
+
+    // Resume / Start Logic
+    if (pauseStartTime) {
+      const elapsed = Date.now() - pauseStartTime;
+      if (elapsed > 5 * 60 * 1000) {
+        // Penalty Logic: Enforce 10 minutes minimum
+        if (timeLeft < 600) {
+          setTimeLeft(600);
+          setSessionStartTimeLeft(Math.max(sessionStartTimeLeft, 600));
+          speakAsJarvis("Pause limit exceeded. Minimum engagement protocol extended to 10 minutes.");
+        } else {
+          speakAsJarvis("Engagement resumed.");
+        }
+      } else {
+        speakAsJarvis("Engagement resumed.");
+      }
+      setPauseStartTime(null);
+    } else {
+      speakAsJarvis("Sequence initiated.");
+      setSessionSecondsElapsed(0);
+      setPresenceSeconds(0);
+      if (mode === TimerMode.STOPWATCH) {
+        setSessionStartTimeLeft(0);
+      } else if (mode === TimerMode.POMODORO && pomodoroState === PomodoroState.WORK && timeLeft <= 0) {
+        setTimeLeft(DEFAULT_WORK_TIME);
+        setSessionStartTimeLeft(DEFAULT_WORK_TIME);
+      } else {
+        setSessionStartTimeLeft(timeLeft);
+      }
+    }
+
+    setIsActive(true);
+    setIsMinimalView(true);
+    wasAutoPausedRef.current = false;
+    setTabViolations(0);
+  }, [clearObjectiveState, pauseStartTime, timeLeft, sessionStartTimeLeft, mode, pomodoroState, speakAsJarvis]);
+
+  const handleStartDefaultTimer = useCallback(() => {
+    setIsInitiateModalOpen(false);
+    startTimerSession(true);
+  }, [startTimerSession]);
+
+  const handleSelectObjectiveFromInitiate = useCallback((task: Task) => {
+    setIsInitiateModalOpen(false);
+    setPendingSelectionTaskId(task.id);
+    setPendingSelectionTitle(task.title);
+    setPendingSelectionDuration(task.defaultDuration || 45);
+    setIsModeSelectionOpen(true);
+  }, []);
+
+  const handleInitiateOrSuspend = useCallback(() => {
     if (isActive) {
       if (mode === TimerMode.STOPWATCH) {
         handleTimerCompleteRef.current();
       } else {
         setShowCommitmentViolation(true);
       }
-    } else {
-      if (mode === TimerMode.TIMER && timeLeft === 0) {
-        setIsTimerModalOpen(true);
-        return;
-      }
-      // Resume / Start Logic
-      if (pauseStartTime) {
-        const elapsed = Date.now() - pauseStartTime;
-        if (elapsed > 5 * 60 * 1000) {
-          // Penalty Logic: Enforce 10 minutes minimum
-          if (timeLeft < 600) {
-            setTimeLeft(600);
-            setSessionStartTimeLeft(Math.max(sessionStartTimeLeft, 600));
-            speakAsJarvis("Pause limit exceeded. Minimum engagement protocol extended to 10 minutes.");
-          } else {
-            speakAsJarvis("Engagement resumed.");
-          }
-        } else {
-          speakAsJarvis("Engagement resumed.");
-        }
-        setPauseStartTime(null);
-      } else {
-        speakAsJarvis("Sequence initiated.");
-        setSessionSecondsElapsed(0);
-      }
-
-      setIsActive(true);
-      setIsMinimalView(true);
-      wasAutoPausedRef.current = false;
-      // setSessionStartTimeLeft(timeLeft); // Don't reset this on resume! Only on fresh start?
-      // actually setSessionStartTimeLeft is used for ratio calc. If we resume, we keep original plan?
-      // If we extended it (penalty), we updated it above.
-      // If fresh start (pauseStartTime null), we might want to set it.
-      if (!sessionStartTimeLeft || sessionStartTimeLeft <= 0) setSessionStartTimeLeft(timeLeft);
-
-      setTabViolations(0);
+      return;
     }
-  };
 
-  const handleReset = (targetMode?: TimerMode) => {
+    if (mode === TimerMode.TIMER && timeLeft === 0) {
+      setIsTimerModalOpen(true);
+      return;
+    }
+
+    // Resume paused focus or start an active break directly without re-prompting for an objective
+    if (pauseStartTime || wasAutoPausedRef.current || (mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK)) {
+      startTimerSession(false);
+      return;
+    }
+
+    setIsInitiateModalOpen(true);
+  }, [isActive, mode, timeLeft, pauseStartTime, pomodoroState, startTimerSession]);
+
+  const handleReset = useCallback((targetMode?: TimerMode) => {
     const activeMode = targetMode || mode;
     setIsActive(false);
+    setPauseStartTime(null);
+    setSessionSecondsElapsed(0);
+    setPresenceSeconds(0);
+    clearObjectiveState();
     wasAutoPausedRef.current = false;
     if (activeMode === TimerMode.POMODORO) {
       setTimeLeft(DEFAULT_WORK_TIME);
@@ -1589,7 +2086,7 @@ const App: React.FC = () => {
       setSessionStartTimeLeft(0);
     }
     speakAsJarvis("Engine reset.");
-  };
+  }, [mode, customDuration, clearObjectiveState, speakAsJarvis]);
 
   // Remote Timer Commands (from Floating Mini Timer Box)
   useEffect(() => {
@@ -1600,12 +2097,12 @@ const App: React.FC = () => {
           if (isActive) {
             handleJustPause();
           } else {
-            handleInitiateOrSuspend();
+            startTimerSession(false);
           }
         } else if (cmd.action === 'pause') {
           handleJustPause();
         } else if (cmd.action === 'resume') {
-          if (!isActive) handleInitiateOrSuspend();
+          if (!isActive) startTimerSession(false);
         } else if (cmd.action === 'add-time') {
           const seconds = (cmd.value || 5) * 60;
           setTimeLeft(prev => prev + seconds);
@@ -1621,7 +2118,7 @@ const App: React.FC = () => {
       });
       return unsub;
     }
-  }, [isActive, handleJustPause, handleInitiateOrSuspend, handleReset]);
+  }, [isActive, handleJustPause, startTimerSession, handleReset, speakAsJarvis]);
 
   const handleCustomTimeSubmit = (totalSeconds: number) => {
     setCustomDuration(totalSeconds);
@@ -1817,6 +2314,8 @@ const App: React.FC = () => {
 
   const handleEndSession = () => {
     setIsActive(false);
+    setPauseStartTime(null);
+    clearObjectiveState();
     setPomodoroState(PomodoroState.WORK);
     if (mode === TimerMode.POMODORO) {
       setTimeLeft(DEFAULT_WORK_TIME);
@@ -1884,7 +2383,7 @@ const App: React.FC = () => {
             return prev - secondsPassed;
           });
         }
-      }, 100);
+      }, 500);
     } else {
       if (timerRef.current) clearInterval(timerRef.current);
     }
@@ -1893,69 +2392,168 @@ const App: React.FC = () => {
     };
   }, [isActive]);
 
-  // Persist Live State for Widgets
+  // Persist Live State for Widgets (non-blocking)
   useEffect(() => {
-    const liveState = {
-      activeTaskId,
-      isActive,
-      timeLeft,
-      sessionStartTimeLeft,
-      mode,
-      pomodoroState,
-      objectiveTargetSeconds,
-      accumulatedSeconds,
-      lastUpdate: Date.now()
-    };
-    localStorage.setItem('zenith_live_session', JSON.stringify(liveState));
+    const t = window.setTimeout(() => {
+      const liveState = {
+        activeTaskId,
+        isActive,
+        timeLeft,
+        sessionStartTimeLeft,
+        mode,
+        pomodoroState,
+        objectiveTargetSeconds,
+        accumulatedSeconds,
+        lastUpdate: Date.now()
+      };
+      localStorage.setItem('zenith_live_session', JSON.stringify(liveState));
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [activeTaskId, isActive, timeLeft, sessionStartTimeLeft, mode, pomodoroState, objectiveTargetSeconds, accumulatedSeconds]);
 
+  // Auto-detect low-memory / low-core laptops (e.g. 2GB RAM) for Lite Mode
+  const isLiteMode = React.useMemo(() => {
+    const manual = localStorage.getItem('zenith_lite_mode');
+    if (manual === 'true') return true;
+    if (manual === 'false') return false;
+    const mem = (navigator as any).deviceMemory;
+    const cores = navigator.hardwareConcurrency;
+    return (typeof mem === 'number' && mem <= 4) || (typeof cores === 'number' && cores <= 2);
+  }, []);
+
+  useEffect(() => {
+    document.body.classList.toggle('lite-mode', isLiteMode);
+  }, [isLiteMode]);
+
+
+  // Sync distraction remaining-time pill to the always-on-top desktop overlay
+  useEffect(() => {
+    window.electronAPI?.updateEmergencyOverlay?.(activeEmergencyGrant);
+  }, [activeEmergencyGrant]);
 
   // Calculate current progress for FocusCore
   const progressRatio = isActive
     ? Math.max(0, Math.min(1, 1 - (timeLeft / (sessionStartTimeLeft || 1))))
     : 0;
 
-  if (!currentUser) return <LoginView onLogin={(user) => { setCurrentUser(user); setUserStats(prev => ({ ...prev, userProfile: user })); }} />;
+  if (!currentUser) {
+    return (
+      <React.Suspense
+        fallback={
+          <div
+            className={`flex h-screen items-center justify-center font-mono text-xs ${
+              isBlackText ? 'bg-[#FAF7F5] text-zinc-700' : 'bg-[#050505] text-white'
+            }`}
+          >
+            Loading...
+          </div>
+        }
+      >
+        <LoginView
+          isLight={isBlackText}
+          onLogin={async (user) => {
+            setCurrentUser(user);
+            if (user.id && user.id !== 'local-operator') {
+              const cloudStats = await loadUserStatsFromCloud(user.id);
+              setUserStats(prev => {
+                const merged: UserStats = {
+                  ...prev,
+                  ...(cloudStats || {}),
+                  userProfile: user,
+                };
+                saveStats(merged);
+                return merged;
+              });
+            } else {
+              setUserStats(prev => ({ ...prev, userProfile: user }));
+            }
+          }}
+          onStartFresh={(user) => {
+            setCurrentUser(user);
+            setUserStats(prev => {
+              const resetStats: UserStats = {
+                ...prev,
+                userProfile: user,
+                onboardingComplete: false,
+              };
+              saveStats(resetStats);
+              return resetStats;
+            });
+          }}
+        />
+      </React.Suspense>
+    );
+  }
 
   return (
+    <MotionConfig reducedMotion={isLiteMode ? 'always' : 'user'}>
     <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#050505] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
 
 
-      {blockingState && (
-        <BlockingOverlay
-          type={blockingState.type}
-          appName={blockingState.appName}
-          processId={blockingState.processId}
-          winTitle={blockingState.winTitle}
-          remainingQuota={blockingState.remainingQuota}
-          appLimit={blockingState.appLimit}
-          appUsed={blockingState.appUsed}
-          isQuotaExhausted={blockingState.isQuotaExhausted}
-          dailyGoalMet={blockingState.dailyGoalMet}
-          hasCompletedAllObjectives={hasCompletedAllObjectives}
-          onIgnore={handleIgnore}
-          onStartFocus={handleInitiateOrSuspend}
-          onClose={() => setBlockingState(null)}
-          onGrantAccess={(name, minutes, reason) => {
-            grantAccess(name, minutes, reason, blockingState.processId);
-            setBlockingState(null);
-          }}
-          onNavigateSafeViewer={() => {
-            setBlockingState(null);
-            setActiveTab('safe-viewer');
-          }}
-        />
-      )}
+      <React.Suspense fallback={null}>
+        {showYoutubeConfirmToast && youtubeConfirmation && !blockingState && (
+          <div className="fixed bottom-6 right-6 z-[9998] max-w-sm px-4 py-3 rounded-2xl bg-emerald-950/90 border border-emerald-500/40 backdrop-blur-xl shadow-2xl flex items-start gap-3 animate-fadeIn">
+            <ShieldCheck size={18} className="text-emerald-400 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-300">
+                YouTube Focus Confirmed
+              </p>
+              <p className="text-xs text-white font-medium truncate mt-0.5">
+                {youtubeConfirmation.title}
+              </p>
+              <p className="text-[11px] text-emerald-200/80 leading-snug mt-0.5">
+                {youtubeConfirmation.reason}
+              </p>
+            </div>
+          </div>
+        )}
+        {!hasExternalPopup && blockingState && (
+          <BlockingOverlay
+            type={blockingState.type}
+            appName={blockingState.appName}
+            processId={blockingState.processId}
+            winTitle={blockingState.winTitle}
+            winUrl={blockingState.winUrl}
+            distractionReason={blockingState.distractionReason}
+            objectiveTitle={blockingState.objectiveTitle || activeObjectiveTitle}
+            remainingQuota={blockingState.remainingQuota}
+            appLimit={blockingState.appLimit}
+            appUsed={blockingState.appUsed}
+            isQuotaExhausted={blockingState.isQuotaExhausted}
+            dailyGoalMet={blockingState.dailyGoalMet}
+            hasCompletedAllObjectives={hasCompletedAllObjectives}
+            onIgnore={handleIgnore}
+            onStartFocus={() => {
+              setBlockingState(null);
+              handleInitiateOrSuspend();
+            }}
+            onClose={handleIgnore}
+            onAcknowledge={acknowledgeYouTube}
+            onGrantAccess={(name, minutes, reason) => {
+              grantAccess(name, minutes, reason, blockingState.processId);
+              setBlockingState(null);
+            }}
+            onNavigateSafeViewer={() => {
+              if (blockingState.type === 'YOUTUBE_INSTRUCTION') {
+                acknowledgeYouTube();
+              } else {
+                setBlockingState(null);
+              }
+              setActiveTab('safe-viewer');
+            }}
+          />
+        )}
+      </React.Suspense>
 
 
-      {/* Live 5-Minute Emergency Access Timer HUD */}
-      {activeEmergencyGrant && (
-        <div className="fixed top-3 right-20 z-50 flex items-center gap-2.5 px-4 py-1.5 rounded-2xl bg-black/80 border border-amber-500/40 backdrop-blur-xl shadow-[0_0_30px_rgba(245,158,11,0.25)] animate-in fade-in slide-in-from-top-2">
-          <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-          <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
-            Emergency Access: {activeEmergencyGrant.appName}
+      {/* Fallback in-app remaining-time pill (when running outside Electron) */}
+      {activeEmergencyGrant && !window.electronAPI?.updateEmergencyOverlay && (
+        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[100000] flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#120F0D]/90 border border-[#FF5B1F]/55 backdrop-blur-xl shadow-[0_0_24px_rgba(255,91,31,0.3)] pointer-events-none">
+          <span className="w-2 h-2 rounded-full bg-[#FF5B1F] animate-pulse" />
+          <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-white">
+            {activeEmergencyGrant.appName}
           </span>
-          <span className="text-xs font-mono font-bold text-white bg-amber-500/20 px-2 py-0.5 rounded-lg border border-amber-500/30">
+          <span className="text-xs font-mono font-bold text-white bg-[#FF5B1F]/20 px-2 py-0.5 rounded-full border border-[#FF5B1F]/45">
             {Math.floor(activeEmergencyGrant.remainingSeconds / 60)}:
             {(activeEmergencyGrant.remainingSeconds % 60).toString().padStart(2, '0')}
           </span>
@@ -1963,16 +2561,35 @@ const App: React.FC = () => {
       )}
 
       {/* LOGIN / ONBOARDING / APP */}
-      {!userStats.onboardingComplete && <OnboardingView currentStats={userStats} onComplete={handleOnboardingComplete} />}
-
-      {/* Mode Selection Modal */}
-      <ModeSelectionModal
-        isOpen={isModeSelectionOpen}
-        onClose={() => setIsModeSelectionOpen(false)}
-        onConfirm={handleModeConfirm}
-        taskTitle={pendingSelectionTitle}
-        defaultDuration={pendingSelectionDuration}
-      />
+      <React.Suspense fallback={null}>
+        {!userStats.onboardingComplete && (
+          <OnboardingView
+            currentStats={userStats}
+            onComplete={handleOnboardingComplete}
+            isLight={isBlackText}
+          />
+        )}
+        {isInitiateModalOpen && (
+          <InitiateObjectiveModal
+            isOpen={isInitiateModalOpen}
+            onClose={() => setIsInitiateModalOpen(false)}
+            objectives={getPendingObjectives(userStats.tasks)}
+            currentMode={mode}
+            currentTimeLeft={timeLeft}
+            onSelectObjective={handleSelectObjectiveFromInitiate}
+            onStartDefaultTimer={handleStartDefaultTimer}
+          />
+        )}
+        {isModeSelectionOpen && (
+          <ModeSelectionModal
+            isOpen={isModeSelectionOpen}
+            onClose={() => setIsModeSelectionOpen(false)}
+            onConfirm={handleModeConfirm}
+            taskTitle={pendingSelectionTitle}
+            defaultDuration={pendingSelectionDuration}
+          />
+        )}
+      </React.Suspense>
 
       {/* Dynamic Background Wallpaper (Minimal View & Everywhere) */}
       <AnimatePresence>
@@ -1991,72 +2608,43 @@ const App: React.FC = () => {
       </AnimatePresence>
 
 
+      {/* Shared Ember-Orange Atmospheric Overlay across all views */}
+      <div className="ember-atmosphere fixed inset-0 z-[1] pointer-events-none select-none" />
+
       <WindowControls isBlackText={isBlackText} />
 
       <Sidebar 
         activeTab={activeTab} 
-        onTabChange={setActiveTab} 
+        onTabChange={setActiveTab}
+        user={currentUser}
+        stats={userStats}
+        onUpdateName={handleUpdateProfileName}
+        onToggleTheme={() => handleSetTextColorMode(isBlackText ? 'white' : 'black')}
+        onSignOut={() => {
+          setIsActive(false);
+          signOutFirebase().catch(() => {});
+          setCurrentUser(null);
+        }}
         isGlassmorphism={isSidebarGlass}
         isBlackText={isBlackText}
       />
 
-      <main className="flex-1 flex flex-col p-4 md:p-8 overflow-hidden relative z-10 bg-transparent transition-colors duration-500">
-        <div className="flex-1 w-full h-full overflow-hidden" style={{ display: activeTab === 'safe-viewer' ? 'block' : 'none' }}>
-          <SafeViewer />
-        </div>
+      <main className={`flex-1 flex flex-col overflow-hidden relative z-10 bg-transparent transition-colors duration-500 ${['planner', 'journal', 'zeincy', 'habits', 'settings'].includes(activeTab) ? 'p-0' : 'p-4 md:p-8'}`}>
+        {activeTab === 'safe-viewer' && (
+          <div className="flex-1 w-full h-full overflow-hidden">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Safe Viewer...</div>}>
+              <SafeViewer objectiveTitle={activeObjectiveTitle} />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className="flex-grow grid grid-cols-12 gap-6 max-w-[1800px] mx-auto w-full h-full relative" style={{ display: activeTab === 'home' ? 'grid' : 'none' }}>
-          {/* Vertical Separators - Visible on Large Screens */}
-          {!isMinimalView && (
-            <>
-              <div className="absolute left-[25%] -top-4 -bottom-4 md:-top-8 md:-bottom-8 w-px bg-gradient-to-b from-transparent via-red-500 to-transparent opacity-50 shadow-[0_0_10px_rgba(239,68,68,0.5)] hidden lg:block" />
-              <div className="absolute right-[25%] -top-4 -bottom-4 md:-top-8 md:-bottom-8 w-px bg-gradient-to-b from-transparent via-red-500 to-transparent opacity-50 shadow-[0_0_10px_rgba(239,68,68,0.5)] hidden lg:block" />
-            </>
-          )}
-
-          {/* LEFT COLUMN: Objective Console */}
-          <motion.div
-            layout
-            transition={{ duration: 0.5, ease: "easeInOut" }}
-            className="col-span-12 lg:col-span-3 flex flex-col gap-6 h-full pb-2 overflow-hidden"
-            style={{ display: isMinimalView ? 'none' : undefined }}
-          >
-            <div className="flex-1 overflow-hidden">
-              <DashboardObjectives
-                tasks={userStats.tasks}
-                activeTaskId={activeTaskId}
-                onSelectTask={handleSelectTask}
-                onToggleTask={handleToggleTask}
-                onAddTask={handleAddTask}
-                onStartFocus={handleStartFocusFromDashboard}
-                isActive={isActive}
-                onReorderTasks={handleReorderTasks}
-                onDeleteTask={handleDeleteTask}
-                onOpenCustomTimer={(taskId) => {
-                  handleStartFocusFromDashboard(taskId, 45);
-                }}
-                isSessionActive={isActive || isModeLocked}
-                sessionContext={{
-                  mode: mode === TimerMode.POMODORO ? 'POMODORO' : 'CUSTOM',
-                  progressFormatted: `${Math.floor((accumulatedSeconds + (isActive && mode === TimerMode.POMODORO && pomodoroState === PomodoroState.WORK ? (sessionStartTimeLeft - timeLeft) : 0)) / 60)} / ${Math.floor(objectiveTargetSeconds / 60)} M`
-                }}
-                onToggleHabitWidget={handleToggleHabitWidget}
-              />
-            </div>
-
-            <div className="w-full border-t border-white/10 my-3 shrink-0" />
-
-            <div className="mt-auto">
-              <TemporalConsistencyHeatmap stats={userStats} />
-            </div>
-          </motion.div>
-
-          {/* CENTER COLUMN: Core Timer Area */}
-          <motion.div
-            layout
-            transition={{ duration: 0.5, ease: "easeInOut" }}
-            className={`flex flex-col items-center h-full overflow-hidden relative ${isMinimalView ? 'col-span-12 max-w-4xl mx-auto' : 'col-span-12 lg:col-span-6'}`}
-          >
+        <div 
+          ref={homeContainerRef}
+          className="flex-grow w-full h-full relative overflow-hidden" 
+          style={{ display: activeTab === 'home' ? 'block' : 'none' }}
+        >
+          {/* 🌟 CENTER HERO TIMER (Matches Reference Image 2) */}
+          <div className="w-full max-w-4xl mx-auto h-full flex flex-col items-center justify-between relative py-3 md:py-6 z-10">
             <button
               onClick={(e) => { e.stopPropagation(); setIsMinimalView(!isMinimalView); }}
               className="absolute top-2 right-2 p-2.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-full transition-all z-50 cursor-pointer"
@@ -2095,6 +2683,7 @@ const App: React.FC = () => {
                       onClick={() => {
                         if (isActive) return;
                         if (m === TimerMode.TIMER) {
+                          clearObjectiveState();
                           setMode(m);
                           setPomodoroState(PomodoroState.WORK); // Reset any residual break state
                           setIsTimerModalOpen(true);
@@ -2104,7 +2693,7 @@ const App: React.FC = () => {
                           handleReset(m);
                         }
                       }}
-                      className={`text-xs font-bold tracking-[0.2em] uppercase transition-all px-6 py-3 border rounded-sm ${mode === m ? 'text-neon border-neon/50 bg-neon/10 shadow-[0_0_15px_rgba(45,212,191,0.2)]' : 'border-transparent text-gray-500 hover:text-white hover:bg-white/5'}`}
+                      className={`font-heading text-[17px] leading-none uppercase transition-all px-6 py-3 border rounded-sm ${mode === m ? 'text-[#FF8A5B] border-[#FF5B1F]/50 bg-[#FF5B1F]/15 shadow-[0_0_15px_rgba(255,91,31,0.28)]' : 'border-transparent text-gray-500 hover:text-white hover:bg-white/5'}`}
                     >
                       {m === TimerMode.TIMER ? 'CUSTOM' : m}
                     </button>
@@ -2120,6 +2709,7 @@ const App: React.FC = () => {
                   timeDisplay={`${Math.floor(timeLeft / 60).toString().padStart(2, '0')}:${(timeLeft % 60).toString().padStart(2, '0')}`}
                   statusText={isActive ? (pomodoroState === PomodoroState.WORK ? 'WORK' : 'BREAK') : undefined}
                   size={timerSize}
+                  fontStyle={timerFont}
                 />
               </div>
 
@@ -2132,13 +2722,21 @@ const App: React.FC = () => {
                       <div className="grid grid-cols-2 gap-4">
                         <button
                           onClick={handleInitiateOrSuspend}
-                          className="py-6 text-sm font-bold tracking-[0.3em] uppercase transition-all border bg-transparent text-white border-white/20 hover:border-white hover:bg-white/5 shadow-[0_0_20px_rgba(255,255,255,0.05)]"
+                          className={`py-6 text-sm font-bold tracking-[0.3em] uppercase transition-all border ${
+                            isBlackText
+                              ? 'bg-transparent text-black border-black/20 hover:border-black hover:bg-black/5 shadow-[0_0_20px_rgba(0,0,0,0.05)]'
+                              : 'bg-transparent text-white border-white/20 hover:border-white hover:bg-white/5 shadow-[0_0_20px_rgba(255,255,255,0.05)]'
+                          }`}
                         >
                           INITIATE BREAK
                         </button>
                         <button
                           onClick={handleSkipBreak}
-                          className="py-6 text-sm font-bold tracking-[0.3em] uppercase transition-all border bg-white/5 text-gray-400 border-white/10 hover:bg-white/10 hover:text-white"
+                          className={`py-6 text-sm font-bold tracking-[0.3em] uppercase transition-all border ${
+                            isBlackText
+                              ? 'bg-black/5 text-gray-700 border-black/10 hover:bg-black/10 hover:text-black'
+                              : 'bg-white/5 text-gray-400 border-white/10 hover:bg-white/10 hover:text-white'
+                          }`}
                         >
                           SKIP BREAK
                         </button>
@@ -2146,9 +2744,15 @@ const App: React.FC = () => {
                     ) : (
                       <button
                         onClick={handleInitiateOrSuspend}
-                        className="w-full py-6 text-sm font-black tracking-[0.4em] uppercase transition-all border border-neon bg-neon/10 text-neon hover:bg-neon/20 hover:shadow-[0_0_30px_rgba(45,212,191,0.4)] shadow-[0_0_15px_rgba(45,212,191,0.2)] rounded-sm relative overflow-hidden group"
+                        className={`w-full py-5 font-heading text-[24px] leading-none tracking-[0.22em] uppercase transition-all border rounded-sm relative overflow-hidden group ${
+                          isBlackText
+                            ? 'border-black/30 bg-black/5 text-black hover:bg-black/10 hover:border-black/60 hover:shadow-[0_0_30px_rgba(0,0,0,0.15)] shadow-[0_0_15px_rgba(0,0,0,0.08)]'
+                            : 'border-[#FF5B1F]/60 bg-[#FF5B1F]/15 text-[#FF8A5B] hover:bg-[#FF5B1F]/25 hover:border-[#FF5B1F] hover:shadow-[0_0_30px_rgba(255,91,31,0.38)] shadow-[0_0_18px_rgba(255,91,31,0.2)]'
+                        }`}
                       >
-                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-neon/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-1000 ease-in-out" />
+                        <div className={`absolute inset-0 bg-gradient-to-r from-transparent ${
+                          isBlackText ? 'via-black/10' : 'via-[#FF5B1F]/20'
+                        } to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-1000 ease-in-out`} />
                         <span className="relative z-10">{mode === TimerMode.TIMER && timeLeft === 0 ? "SET TIME" : "INITIATE"}</span>
                       </button>
                     )
@@ -2157,7 +2761,11 @@ const App: React.FC = () => {
                       {pomodoroState === PomodoroState.BREAK ? (
                         <button
                           onClick={handleSkipBreak}
-                          className="col-span-2 py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border bg-white text-black border-white hover:bg-gray-200 shadow-[0_0_15px_rgba(255,255,255,0.2)]"
+                          className={`col-span-2 py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border ${
+                            isBlackText
+                              ? 'bg-black text-white border-black hover:bg-gray-800 shadow-[0_0_15px_rgba(0,0,0,0.2)]'
+                              : 'bg-white text-black border-white hover:bg-gray-200 shadow-[0_0_15px_rgba(255,255,255,0.2)]'
+                          }`}
                         >
                           SKIP BREAK
                         </button>
@@ -2165,13 +2773,21 @@ const App: React.FC = () => {
                         <>
                           <button
                             onClick={() => setIsPauseChoiceOpen(true)}
-                            className="py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border border-white/20 text-gray-400 hover:text-white hover:bg-white/5 hover:border-white/40"
+                            className={`py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border ${
+                              isBlackText
+                                ? 'border-black/20 text-gray-700 hover:text-black hover:bg-black/5 hover:border-black/40'
+                                : 'border-white/20 text-gray-400 hover:text-white hover:bg-white/5 hover:border-white/40'
+                            }`}
                           >
                             PAUSE
                           </button>
                           <button
                             onClick={handleInitiateOrSuspend}
-                            className="py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border bg-white text-black border-white hover:bg-gray-200 shadow-[0_0_15px_rgba(255,255,255,0.2)]"
+                            className={`py-4 text-xs font-bold tracking-[0.3em] uppercase transition-all border ${
+                              isBlackText
+                                ? 'bg-black text-white border-black hover:bg-gray-800 shadow-[0_0_15px_rgba(0,0,0,0.2)]'
+                                : 'bg-white text-black border-white hover:bg-gray-200 shadow-[0_0_15px_rgba(255,255,255,0.2)]'
+                            }`}
                           >
                             {mode === TimerMode.STOPWATCH ? "FINISH SESSION" : "STOP FOCUSING"}
                           </button>
@@ -2184,19 +2800,88 @@ const App: React.FC = () => {
 
 
             </motion.div>
-          </motion.div>
+          </div>
 
-          {/* RIGHT COLUMN: Bio-metrics & JARVIS */}
-          {/* Always mounted and alive so VisionGuard & WatchDog keep tracking continuously */}
-          <motion.div
-            layout
-            transition={{ duration: 0.5, ease: "easeInOut" }}
-            className={isMinimalView 
-              ? "absolute -left-[9999px] top-0 opacity-0 pointer-events-none w-[320px] h-[240px] overflow-hidden" 
-              : "col-span-12 lg:col-span-3 flex flex-col justify-between gap-3 h-full pb-2 overflow-y-auto custom-scrollbar pr-0.5"
-            }
-          >
-            <div className="flex flex-col gap-2 shrink-0">
+          {/* 🌟 ENCAPSULATED DRAGGABLE BUTTONS WITH FROSTED GLASS POPUPS */}
+          <div className={`absolute inset-0 pointer-events-none z-30 transition-opacity duration-300 ${isMinimalView ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+            {/* 1. OBJECTIVES CONSOLE BUTTON */}
+            <DraggableWidgetButton
+              id="objectives"
+              title="Objectives"
+              icon={Target}
+              badge={`${getPendingObjectives(userStats.tasks).length}`}
+              isOpen={!!openWidgets['objectives']}
+              onToggle={() => toggleWidgetOpen('objectives')}
+              onClose={() => closeWidget('objectives')}
+              defaultPosition={{ left: 16, top: 16 }}
+              popupWidth="w-[360px]"
+              hideScrollbar={true}
+              isBlackText={isBlackText}
+              isGlass={isWidgetGlass}
+              glassLevel={glassLevel}
+              dragConstraintsRef={homeContainerRef}
+            >
+              <DashboardObjectives
+                tasks={userStats.tasks}
+                activeTaskId={activeTaskId}
+                onSelectTask={handleSelectTask}
+                onToggleTask={handleToggleTask}
+                onAddTask={handleAddTask}
+                onStartFocus={handleStartFocusFromDashboard}
+                isActive={isActive}
+                onReorderTasks={handleReorderTasks}
+                onDeleteTask={handleDeleteTask}
+                onOpenCustomTimer={(taskId) => {
+                  handleStartFocusFromDashboard(taskId, 45);
+                }}
+                isSessionActive={isActive || isModeLocked}
+                sessionContext={{
+                  mode: mode === TimerMode.POMODORO ? 'POMODORO' : 'CUSTOM',
+                  progressFormatted: `${Math.floor((accumulatedSeconds + (isActive && mode === TimerMode.POMODORO && pomodoroState === PomodoroState.WORK ? (sessionStartTimeLeft - timeLeft) : 0)) / 60)} / ${Math.floor(objectiveTargetSeconds / 60)} M`
+                }}
+                onToggleHabitWidget={handleToggleHabitWidget}
+                isBlackText={isBlackText}
+                glassLevel={glassLevel}
+              />
+            </DraggableWidgetButton>
+
+            {/* 2. CONSISTENCY HEATMAP BUTTON */}
+            <DraggableWidgetButton
+              id="consistency"
+              title="Consistency"
+              icon={CalendarDays}
+              badge={`${userStats.streak || 0}d`}
+              isOpen={!!openWidgets['consistency']}
+              onToggle={() => toggleWidgetOpen('consistency')}
+              onClose={() => closeWidget('consistency')}
+              defaultPosition={{ left: 16, top: 380 }}
+              popupWidth="w-[360px]"
+              popupHeight="h-[340px]"
+              isBlackText={isBlackText}
+              isGlass={isWidgetGlass}
+              glassLevel={glassLevel}
+              dragConstraintsRef={homeContainerRef}
+            >
+              <TemporalConsistencyHeatmap stats={userStats} isBlackText={isBlackText} glassLevel={glassLevel} />
+            </DraggableWidgetButton>
+
+            {/* 3. DISCIPLINE TIER BUTTON */}
+            <DraggableWidgetButton
+              id="discipline"
+              title="Discipline"
+              icon={ShieldCheck}
+              badge={userStats.rank || 'Stable'}
+              isOpen={!!openWidgets['discipline']}
+              onToggle={() => toggleWidgetOpen('discipline')}
+              onClose={() => closeWidget('discipline')}
+              defaultPosition={{ right: 16, top: 16 }}
+              align="right"
+              popupWidth="w-[360px]"
+              isBlackText={isBlackText}
+              isGlass={isWidgetGlass}
+              glassLevel={glassLevel}
+              dragConstraintsRef={homeContainerRef}
+            >
               <DisciplineLevel
                 trustScore={userStats.trustScore}
                 streak={userStats.streak || 0}
@@ -2207,225 +2892,409 @@ const App: React.FC = () => {
                 rank={userStats.rank}
                 isRanked={userStats.isRanked ?? false}
                 dailyGoalSeconds={userStats.dailyGoalSeconds}
+                isBlackText={isBlackText}
+                glassLevel={glassLevel}
               />
-            </div>
+            </DraggableWidgetButton>
 
-            <div className="w-full border-t border-white/10 shrink-0" />
-
-            <div className="flex flex-col w-full animate-fadeIn shrink-0">
-              <div className="flex items-center justify-between mb-4">
-                <span className="text-sm tracking-[0.2em] text-gray-400 font-bold uppercase block">Retinal Surveillance</span>
-                <div className="flex items-center gap-3">
-                  <span className={`text-[10px] font-bold tracking-widest ${isVisionEnabled ? 'text-neon shadow-glow-sm' : 'text-gray-600'}`}>
-                    {isVisionEnabled ? 'XP x1.5' : 'XP x1.0'}
+            {/* 4. RETINAL SURVEILLANCE BUTTON (Kept mounted for continuous camera tracking) */}
+            <DraggableWidgetButton
+              id="surveillance"
+              title="Surveillance"
+              icon={Eye}
+              badge={isVisionEnabled ? 'XP x1.5' : 'Standby'}
+              isOpen={!!openWidgets['surveillance']}
+              onToggle={() => toggleWidgetOpen('surveillance')}
+              onClose={() => closeWidget('surveillance')}
+              defaultPosition={{ right: 16, top: 300 }}
+              align="right"
+              popupWidth="w-[360px]"
+              isBlackText={isBlackText}
+              isGlass={isWidgetGlass}
+              glassLevel={glassLevel}
+              keepMounted={true}
+              dragConstraintsRef={homeContainerRef}
+            >
+              <div className="flex flex-col w-full font-content select-none">
+                <div className="flex items-center justify-between mb-3">
+                  <span className={`font-heading text-[17px] leading-none uppercase ${isBlackText ? 'text-slate-900' : 'text-zinc-100'}`}>
+                    Presence Feed
                   </span>
-                  <button
-                    onClick={() => setIsVisionEnabled(!isVisionEnabled)}
-                    className={`w-12 h-6 rounded-full border transition-all relative ${isVisionEnabled ? 'bg-neon/20 border-neon' : 'bg-transparent border-gray-700'}`}
-                  >
-                    <div className={`absolute top-0.5 w-5 h-5 rounded-full transition-all ${isVisionEnabled ? 'bg-neon left-[26px] shadow-[0_0_10px_#ccff00]' : 'bg-gray-700 left-0.5'}`} />
-                  </button>
+                  <div className="flex items-center gap-2.5">
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${
+                      isVisionEnabled 
+                        ? (isBlackText ? 'bg-orange-500/10 border-orange-500/30 text-orange-700 font-semibold' : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/35 text-[#FF8A5B] font-semibold')
+                        : (isBlackText ? 'bg-black/[0.05] border-black/10 text-zinc-600' : 'bg-white/[0.05] border-white/10 text-zinc-500')
+                    }`}>
+                      {isVisionEnabled ? 'XP x1.5' : 'XP x1.0'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsVisionEnabled(!isVisionEnabled)}
+                      className={`w-9 h-5 rounded-full border transition-all relative cursor-pointer ${
+                        isVisionEnabled 
+                          ? (isBlackText ? 'bg-orange-600 border-orange-600' : 'bg-[#FF5B1F] border-[#FF5B1F] shadow-[0_0_12px_rgba(255,91,31,0.45)]')
+                          : (isBlackText ? 'bg-black/[0.06] border-black/15' : 'bg-white/[0.06] border-white/15')
+                      }`}
+                    >
+                      <div className={`absolute top-0.5 w-3.5 h-3.5 rounded-full transition-all ${
+                        isVisionEnabled 
+                          ? 'bg-white left-[18px]' 
+                          : 'bg-zinc-500 left-0.5'
+                      }`} />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  style={getGlassStyles(glassLevel, isBlackText).cardStyle}
+                  className="border p-3 h-44 flex flex-col relative overflow-hidden rounded-2xl shadow-sm transition-all"
+                >
+                  <div className={`flex-1 rounded-xl relative overflow-hidden border ${
+                    glassLevel === 1 
+                      ? 'bg-transparent border-transparent' 
+                      : (isBlackText ? 'bg-black/[0.04] border-black/10' : 'bg-white/[0.04] border-white/10')
+                  }`}>
+                    <React.Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="animate-spin text-[#FF5B1F] w-5 h-5" /></div>}>
+                      <VisionGuard isActive={isActive} onPresenceChange={setIsUserPresent} isEnabled={isVisionEnabled} />
+                    </React.Suspense>
+                  </div>
                 </div>
               </div>
+            </DraggableWidgetButton>
 
-              <div className="border border-white/5 bg-surface/50 p-4 h-48 flex flex-col relative overflow-hidden group">
-                <div className="absolute top-0 right-0 p-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <Eye size={14} className="text-neon animate-pulse" />
-                </div>
-
-                <div className="flex-1 border border-white/10 relative overflow-hidden bg-black/50">
-                  <React.Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="animate-spin text-neon w-6 h-6" /></div>}>
-                    <VisionGuard isActive={isActive} onPresenceChange={setIsUserPresent} isEnabled={isVisionEnabled} />
-                  </React.Suspense>
-                </div>
+            {/* 5. TODAY'S FOCUS GOAL BUTTON */}
+            <DraggableWidgetButton
+              id="focusGoal"
+              title="Focus Goal"
+              icon={Clock}
+              badge={`${Math.floor((userStats.sessions.filter(s => s.date === getTodayDateString() && s.verdict !== 'INVALID').reduce((acc, s) => acc + s.duration, 0) + (isActive ? sessionSecondsElapsed : 0)) / 3600)}h / ${Math.floor(userStats.dailyGoalSeconds / 3600)}h`}
+              isOpen={!!openWidgets['focusGoal']}
+              onToggle={() => toggleWidgetOpen('focusGoal')}
+              onClose={() => closeWidget('focusGoal')}
+              defaultPosition={{ right: 16, top: 584 }}
+              align="right"
+              popupWidth="w-[360px]"
+              isBlackText={isBlackText}
+              isGlass={isWidgetGlass}
+              glassLevel={glassLevel}
+              dragConstraintsRef={homeContainerRef}
+            >
+              <div className="relative group/goal">
+                <FocusGoal
+                  targetSeconds={userStats.dailyGoalSeconds}
+                  completedSeconds={
+                    userStats.sessions
+                      .filter(s => s.date === getTodayDateString() && s.verdict !== 'INVALID')
+                      .reduce((acc, s) => acc + s.duration, 0) +
+                    (isActive ? sessionSecondsElapsed : 0)
+                  }
+                  isBlackText={isBlackText}
+                  glassLevel={glassLevel}
+                />
+                <button
+                  onClick={() => (window as any).electronAPI?.toggleWidget()}
+                  className={`absolute top-0 right-0 p-1.5 opacity-0 group-hover/goal:opacity-100 transition-all rounded-lg ${
+                    isBlackText ? 'text-slate-400 hover:text-slate-800 hover:bg-black/5' : 'text-gray-500 hover:text-neon hover:bg-white/5'
+                  }`}
+                  title="Toggle Desktop Widget"
+                >
+                  <Maximize2 size={13} />
+                </button>
               </div>
-            </div>
+            </DraggableWidgetButton>
+          </div>
+        </div>
 
-            <div className="w-full border-t border-white/10 shrink-0" />
-
-            <div className="relative group/goal shrink-0">
-              <FocusGoal
-                targetSeconds={userStats.dailyGoalSeconds}
-                completedSeconds={
-                  userStats.sessions
-                    .filter(s => s.date === getTodayDateString() && s.verdict !== 'INVALID')
-                    .reduce((acc, s) => acc + s.duration, 0) +
-                  (isActive ? sessionSecondsElapsed : 0)
-                }
+        {activeTab === 'tasks' && (
+          <div className="block w-full h-full">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Tasks...</div>}>
+              <TaskView
+                tasks={userStats.tasks}
+                onAddTask={handleAddTask}
+                onToggleTask={handleToggleTask}
+                onDeleteTask={handleDeleteTask}
+                activeTaskId={activeTaskId}
+                onSelectTask={handleSelectTask}
               />
-              <button
-                onClick={() => (window as any).electronAPI?.toggleWidget()}
-                className="absolute top-0 right-0 p-2 text-gray-500 hover:text-neon opacity-0 group-hover/goal:opacity-100 transition-all"
-                title="Toggle Desktop Widget"
-              >
-                <Maximize2 size={14} />
-              </button>
-            </div>
+            </React.Suspense>
+          </div>
+        )}
 
-            <div className="w-full border-t border-white/10 shrink-0" />
+        {activeTab === 'habits' && (
+          <div className="block w-full h-full">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Habits...</div>}>
+              <HabitTracker
+                stats={userStats}
+                onUpdateHabits={handleUpdateHabits}
+                onToggleHabitWidget={handleToggleHabitWidget}
+                isBlackText={isBlackText}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-            <div className="shrink-0">
-              <span className="text-sm tracking-[0.2em] text-gray-400 font-bold uppercase mb-2 block">Guardian Protocol</span>
-              <WatchDog isActive={isActive} violations={tabViolations} threat={activeThreat} />
-            </div>
-          </motion.div>
-        </div>
+        {activeTab === 'journal' && (
+          <div className="block w-full h-full">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Journal...</div>}>
+              <JournalView
+                entries={userStats.journalEntries}
+                onSave={handleSaveJournalEntry}
+                onDelete={handleDeleteJournalEntry}
+                onCancel={() => setActiveTab('home')}
+                isBlackText={isBlackText}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'tasks' ? 'block w-full h-full' : 'hidden'}>
-          <TaskView
-            tasks={userStats.tasks}
-            onAddTask={handleAddTask}
-            onToggleTask={handleToggleTask}
-            onDeleteTask={handleDeleteTask}
-            activeTaskId={activeTaskId}
-            onSelectTask={handleSelectTask}
-          />
-        </div>
+        {activeTab === 'stats' && (
+          <div className="block w-full h-full">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Stats...</div>}>
+              <StatsView stats={userStats} todayFocusSeconds={0} />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'habits' ? 'block w-full h-full' : 'hidden'}>
-          <HabitTracker
-            stats={userStats}
-            onUpdateHabits={handleUpdateHabits}
-            onToggleHabitWidget={handleToggleHabitWidget}
-            isBlackText={isBlackText}
-          />
-        </div>
+        {activeTab === 'settings' && (
+          <div className="block w-full h-full overflow-y-auto">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Settings...</div>}>
+              <SettingsView
+                isVisionEnabled={isVisionEnabled}
+                setIsVisionEnabled={setIsVisionEnabled}
+                isGoalWidgetOpen={isGoalWidgetOpen}
+                onToggleGoalWidget={handleToggleGoalWidget}
+                isObjectiveWidgetOpen={isObjectiveWidgetOpen}
+                onToggleObjectiveWidget={handleToggleObjectiveWidget}
+                isHabitWidgetOpen={isHabitWidgetOpen}
+                onToggleHabitWidget={handleToggleHabitWidget}
+                stats={userStats}
+                onUpdateStats={(newStats) => { setUserStats(newStats); saveStats(newStats); }}
+                blockedApps={blockedApps}
+                onUpdateBlockedApps={updateBlockedApps}
+                textSize={textSize}
+                onTextSizeChange={setTextSize}
+                customBackground={customBackground}
+                onUpdateCustomBackground={(img) => {
+                  if (img) {
+                    localStorage.setItem('zenith_custom_background', img);
+                  } else {
+                    localStorage.removeItem('zenith_custom_background');
+                  }
+                  setCustomBackground(img);
+                }}
+                bgOpacity={bgOpacity}
+                onUpdateBgOpacity={(opacity) => {
+                  localStorage.setItem('zenith_bg_opacity', opacity.toString());
+                  setBgOpacity(opacity);
+                }}
+                bgScope={bgScope}
+                onUpdateBgScope={(scope) => {
+                  localStorage.setItem('zenith_bg_scope', scope);
+                  setBgScope(scope);
+                }}
+                isSidebarGlass={isSidebarGlass}
+                onToggleSidebarGlass={handleToggleSidebarGlass}
+                isWidgetGlass={isWidgetGlass}
+                onToggleWidgetGlass={handleToggleWidgetGlass}
+                glassLevel={glassLevel}
+                onGlassLevelChange={handleGlassLevelChange}
+                textColorMode={textColorMode}
+                onSetTextColorMode={handleSetTextColorMode}
+                timerSize={timerSize}
+                onTimerSizeChange={handleTimerSizeChange}
+                timerFont={timerFont}
+                onTimerFontChange={handleTimerFontChange}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'journal' ? 'block w-full h-full' : 'hidden'}>
-          <JournalView
-            entries={userStats.journalEntries}
-            onSave={handleSaveJournalEntry}
-            onDelete={handleDeleteJournalEntry}
-            onCancel={() => setActiveTab('home')}
-          />
-        </div>
+        {activeTab === 'grid' && (
+          <div className="block w-full h-full overflow-y-auto">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Tactical Grid...</div>}>
+              <TacticalGrid
+                tasks={userStats.tasks}
+                onUpdateTask={handleUpdateTask}
+                onDeleteTask={handleDeleteTask}
+                onAddTask={handleAddTask}
+                onStartFocus={handleStartFocusFromDashboard}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'stats' ? 'block w-full h-full' : 'hidden'}>
-          <StatsView stats={userStats} todayFocusSeconds={0} />
-        </div>
+        {activeTab === 'zeincy' && (
+          <div className="block w-full h-full">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Zeincy AI...</div>}>
+              <ZeincyAssistant
+                stats={userStats}
+                onStartSession={(duration, title) => {
+                  if (title && title.toLowerCase() !== 'focus session') {
+                    // Check if task already exists in userStats.tasks
+                    const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === title.toLowerCase() && !t.completed);
+                    if (existingTask) {
+                      setActiveTaskId(existingTask.id);
+                    } else {
+                      const newTask: Task = {
+                        id: Date.now().toString(),
+                        title,
+                        completed: false,
+                        isRepeating: false,
+                        priority: 'medium',
+                        totalTimeSpent: 0,
+                        color: '#3b82f6',
+                        status: 'todo',
+                        subtasks: [],
+                        tags: ['Zeincy'],
+                        category: 'objective'
+                      };
+                      handleAddTask(newTask);
+                      setActiveTaskId(newTask.id);
+                    }
+                  } else {
+                    setActiveTaskId(null);
+                  }
+                  if (duration) {
+                    const secs = duration * 60;
+                    setCustomDuration(secs);
+                    setTimeLeft(secs);
+                    setSessionStartTimeLeft(secs);
+                    setMode(TimerMode.TIMER);
+                  }
+                  setIsActive(true);
+                  setActiveTab('home');
+                }}
+                onSaveStats={(newStats) => {
+                  setUserStats(newStats);
+                  saveStats(newStats);
+                }}
+                onDeleteTask={handleDeleteTask}
+                onToggleTask={handleToggleTask}
+                onAddTask={handleAddTask}
+                scheduledItems={userStats.scheduledItems || []}
+                onUpdateSchedule={(updated) => {
+                  const next = { ...userStats, scheduledItems: updated };
+                  setUserStats(next);
+                  saveStats(next);
+                }}
+                onNavigateToScheduler={() => setActiveTab('scheduler')}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'settings' ? 'block w-full h-full overflow-y-auto' : 'hidden'}>
-          <SettingsView
-            isVisionEnabled={isVisionEnabled}
-            setIsVisionEnabled={setIsVisionEnabled}
-            isGoalWidgetOpen={isGoalWidgetOpen}
-            onToggleGoalWidget={handleToggleGoalWidget}
-            isObjectiveWidgetOpen={isObjectiveWidgetOpen}
-            onToggleObjectiveWidget={handleToggleObjectiveWidget}
-            isHabitWidgetOpen={isHabitWidgetOpen}
-            onToggleHabitWidget={handleToggleHabitWidget}
-            stats={userStats}
-            onUpdateStats={(newStats) => { setUserStats(newStats); saveStats(newStats); }}
-            blockedApps={blockedApps}
-            onUpdateBlockedApps={updateBlockedApps}
-            textSize={textSize}
-            onTextSizeChange={setTextSize}
-            customBackground={customBackground}
-            onUpdateCustomBackground={(img) => {
-              if (img) {
-                localStorage.setItem('zenith_custom_background', img);
-              } else {
-                localStorage.removeItem('zenith_custom_background');
-              }
-              setCustomBackground(img);
-            }}
-            bgOpacity={bgOpacity}
-            onUpdateBgOpacity={(opacity) => {
-              localStorage.setItem('zenith_bg_opacity', opacity.toString());
-              setBgOpacity(opacity);
-            }}
-            bgScope={bgScope}
-            onUpdateBgScope={(scope) => {
-              localStorage.setItem('zenith_bg_scope', scope);
-              setBgScope(scope);
-            }}
-            isSidebarGlass={isSidebarGlass}
-            onToggleSidebarGlass={handleToggleSidebarGlass}
-            textColorMode={textColorMode}
-            onSetTextColorMode={handleSetTextColorMode}
-            timerSize={timerSize}
-            onTimerSizeChange={handleTimerSizeChange}
-          />
-        </div>
-
-        <div className={activeTab === 'grid' ? 'block w-full h-full overflow-y-auto' : 'hidden'}>
-          <TacticalGrid
-            tasks={userStats.tasks}
-            onUpdateTask={handleUpdateTask}
-            onDeleteTask={handleDeleteTask}
-            onAddTask={handleAddTask}
-            onStartFocus={handleStartFocusFromDashboard}
-          />
-        </div>
-
-        <div className={activeTab === 'zeincy' ? 'block w-full h-full' : 'hidden'}>
-          <ZeincyAssistant
-            stats={userStats}
-            onStartSession={(duration, title) => {
-              if (title) {
-                // Check if task already exists in userStats.tasks
-                const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === title.toLowerCase() && !t.completed);
-                if (existingTask) {
-                  setActiveTaskId(existingTask.id);
-                } else {
-                  const newTask: Task = {
-                    id: Date.now().toString(),
-                    title,
-                    completed: false,
-                    isRepeating: false,
-                    priority: 'medium',
-                    totalTimeSpent: 0,
-                    color: '#3b82f6',
-                    status: 'todo',
-                    subtasks: [],
-                    tags: ['Zeincy'],
-                    category: 'objective'
-                  };
-                  handleAddTask(newTask);
-                  setActiveTaskId(newTask.id);
+        {activeTab === 'popup-lab' && (
+          <div className="block w-full h-full overflow-hidden">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Pop-up Lab...</div>}>
+              <PopupLabView
+                isBlackText={isBlackText}
+                onToggleTheme={() => handleSetTextColorMode(isBlackText ? 'white' : 'black')}
+                tasks={userStats.tasks}
+                onTriggerVerdict={(verdict) =>
+                  setShowVerdictCard({
+                    verdict,
+                    xp: verdict === 'VERIFIED' ? 13 : verdict === 'PARTIAL' ? 6 : 0,
+                    trust: verdict === 'VERIFIED' ? 2 : verdict === 'PARTIAL' ? 0 : -5,
+                    violations: verdict === 'VERIFIED' ? 0 : 2,
+                  })
                 }
-              }
-              if (duration) {
-                setCustomDuration(duration * 60);
-                setMode(TimerMode.TIMER);
-              }
-              setIsActive(true);
-              setActiveTab('home');
-            }}
-            onSaveStats={(newStats) => {
-              setUserStats(newStats);
-              saveStats(newStats);
-            }}
-            onDeleteTask={handleDeleteTask}
-            onToggleTask={handleToggleTask}
-            onAddTask={handleAddTask}
-            scheduledItems={userStats.scheduledItems || []}
-            onUpdateSchedule={(updated) => {
-              const next = { ...userStats, scheduledItems: updated };
-              setUserStats(next);
-              saveStats(next);
-            }}
-            onNavigateToScheduler={() => setActiveTab('scheduler')}
-          />
-        </div>
+                onTriggerPauseChoice={() => setIsPauseChoiceOpen(true)}
+                onTriggerCommitmentViolation={() => setShowCommitmentViolation(true)}
+              />
+            </React.Suspense>
+          </div>
+        )}
 
-        <div className={activeTab === 'scheduler' ? 'flex flex-col w-full h-full overflow-hidden' : 'hidden'}>
-          <Scheduler
-            scheduledItems={userStats.scheduledItems || []}
-            onUpdateSchedule={(updated) => {
-              const next = { ...userStats, scheduledItems: updated };
-              setUserStats(next);
-              saveStats(next);
-            }}
-            onStartFocus={(duration, title) => {
-              if (title) {
-                const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === title.toLowerCase() && !t.completed);
+        {activeTab === 'planner' && (
+          <div className="flex flex-col w-full h-full overflow-hidden">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Planner...</div>}>
+              <NotAnotherPlanner
+                stats={userStats}
+                onToggleTask={handleToggleTask}
+                onAddTask={handleAddTask}
+                onStartFocus={() => setActiveTab('home')}
+                onStreakChange={(delta) => {
+                  setUserStats(prev => {
+                    const next = { ...prev, streak: Math.max(0, (prev.streak || 0) + delta) };
+                    saveStats(next);
+                    return next;
+                  });
+                }}
+                isBlackText={isBlackText}
+              />
+            </React.Suspense>
+          </div>
+        )}
+
+        {activeTab === 'scheduler' && (
+          <div className="flex flex-col w-full h-full overflow-hidden">
+            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Scheduler...</div>}>
+              <Scheduler
+                scheduledItems={userStats.scheduledItems || []}
+                onUpdateSchedule={(updated) => {
+                  const next = { ...userStats, scheduledItems: updated };
+                  setUserStats(next);
+                  saveStats(next);
+                }}
+                onStartFocus={(duration, title) => {
+                  if (title) {
+                    const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === title.toLowerCase() && !t.completed);
+                    if (existingTask) {
+                      setActiveTaskId(existingTask.id);
+                    } else {
+                      const newTask: Task = {
+                        id: Date.now().toString(),
+                        title,
+                        completed: false,
+                        isRepeating: false,
+                        priority: 'high',
+                        totalTimeSpent: 0,
+                        color: '#ccff00',
+                        status: 'in-progress',
+                        subtasks: [],
+                        tags: ['Scheduled'],
+                        category: 'objective'
+                      };
+                      handleAddTask(newTask);
+                      setActiveTaskId(newTask.id);
+                    }
+                  }
+                  if (duration) {
+                    const secs = duration * 60;
+                    setCustomDuration(secs);
+                    setTimeLeft(secs);
+                    setSessionStartTimeLeft(secs);
+                    setMode(TimerMode.TIMER);
+                  }
+                  setIsActive(true);
+                  setActiveTab('home');
+                }}
+              />
+            </React.Suspense>
+          </div>
+        )}
+      </main >
+
+      {/* OVERLAYS */}
+      <React.Suspense fallback={null}>
+        {activeScheduleAlert && (
+          <ScheduleAlertModal
+            item={activeScheduleAlert}
+            onStartNow={(item) => {
+              setActiveScheduleAlert(null);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              // Mark completed or strike now
+              if (item.title) {
+                const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === item.title.toLowerCase() && !t.completed);
                 if (existingTask) {
                   setActiveTaskId(existingTask.id);
                 } else {
                   const newTask: Task = {
                     id: Date.now().toString(),
-                    title,
+                    title: item.title,
                     completed: false,
                     isRepeating: false,
                     priority: 'high',
@@ -2440,175 +3309,297 @@ const App: React.FC = () => {
                   setActiveTaskId(newTask.id);
                 }
               }
-              if (duration) {
-                setCustomDuration(duration * 60);
+              if (item.durationMinutes) {
+                const secs = item.durationMinutes * 60;
+                setCustomDuration(secs);
+                setTimeLeft(secs);
+                setSessionStartTimeLeft(secs);
                 setMode(TimerMode.TIMER);
               }
               setIsActive(true);
               setActiveTab('home');
             }}
+            onDismiss={() => {
+              setActiveScheduleAlert(null);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+            }}
           />
-        </div>
-      </main >
+        )}
 
-      {/* OVERLAYS */}
-      <ScheduleAlertModal
-        item={activeScheduleAlert}
-        onStartNow={(item) => {
-          setActiveScheduleAlert(null);
-          // Mark completed or strike now
-          if (item.title) {
-            const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === item.title.toLowerCase() && !t.completed);
-            if (existingTask) {
-              setActiveTaskId(existingTask.id);
-            } else {
-              const newTask: Task = {
-                id: Date.now().toString(),
-                title: item.title,
-                completed: false,
-                isRepeating: false,
-                priority: 'high',
-                totalTimeSpent: 0,
-                color: '#ccff00',
-                status: 'in-progress',
-                subtasks: [],
-                tags: ['Scheduled'],
-                category: 'objective'
-              };
-              handleAddTask(newTask);
-              setActiveTaskId(newTask.id);
-            }
-          }
-          if (item.durationMinutes) {
-            setCustomDuration(item.durationMinutes * 60);
-            setMode(TimerMode.TIMER);
-          }
-          setIsActive(true);
-          setActiveTab('home');
-        }}
-        onDismiss={() => {
-          setActiveScheduleAlert(null);
-        }}
-      />
+        {!hasExternalPopup && isIdleAlertOpen && (
+          <IdleSessionModal
+            isOpen={isIdleAlertOpen}
+            idleMinutes={5}
+            pendingTasks={userStats.tasks || []}
+            scheduledItems={userStats.scheduledItems || []}
+            isBlackText={isBlackText}
+            onStartSession={(durationMinutes, taskId, taskTitle) => {
+              setIsIdleAlertOpen(false);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              if (taskId) {
+                setActiveTaskId(taskId);
+              } else if (taskTitle) {
+                const existingTask = userStats.tasks.find(t => t.title.toLowerCase() === taskTitle.toLowerCase() && !t.completed);
+                if (existingTask) {
+                  setActiveTaskId(existingTask.id);
+                }
+              }
+              if (durationMinutes === 25) {
+                setMode(TimerMode.POMODORO);
+                setPomodoroState(PomodoroState.WORK);
+                setTimeLeft(DEFAULT_WORK_TIME);
+              } else {
+                setCustomDuration(durationMinutes * 60);
+                setTimeLeft(durationMinutes * 60);
+                setMode(TimerMode.TIMER);
+              }
+              setIsActive(true);
+              setActiveTab('home');
+            }}
+            onDismiss={() => {
+              setIsIdleAlertOpen(false);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              // Snooze for 5 minutes
+              localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+            }}
+            onOpenCustomTimer={() => {
+              setIsIdleAlertOpen(false);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              setIsTimerModalOpen(true);
+            }}
+          />
+        )}
 
-      < CustomTimerModal
-        isOpen={isTimerModalOpen}
-        onClose={() => setIsTimerModalOpen(false)}
-        onSetTime={handleCustomTimeSubmit}
-        initialSeconds={customDuration}
-      />
+        {isTimerModalOpen && (
+          <CustomTimerModal
+            isOpen={isTimerModalOpen}
+            onClose={() => setIsTimerModalOpen(false)}
+            onSetTime={handleCustomTimeSubmit}
+            initialSeconds={customDuration}
+          />
+        )}
+      </React.Suspense>
 
       {isPauseChoiceOpen && (
-        <div className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
-          <div className="bg-[#0a0a0a] border border-[#1a1a1a] p-8 max-w-sm w-full text-center shadow-2xl relative">
-            <button
-              onClick={() => setIsPauseChoiceOpen(false)}
-              className="absolute top-4 right-4 text-gray-600 hover:text-white"
-            >
-              <ShieldX size={16} />
-            </button>
-            <h3 className="text-xl font-black text-white mb-2 uppercase tracking-tighter">Protocol Interruption</h3>
-            <p className="text-[10px] text-gray-500 mb-8 uppercase tracking-widest">Select interruption category</p>
+        <PopupShell
+          size="sm"
+          accent="neutral"
+          onClose={() => setIsPauseChoiceOpen(false)}
+          showCloseButton
+        >
+          <div className="text-center pt-2">
+            <h3 className="text-lg font-black popup-title mb-1 uppercase tracking-tight">
+              Pause Session
+            </h3>
+            <p className="text-[11px] popup-muted mb-6 font-mono">
+              Choose how to pause your focus block.
+            </p>
 
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2.5">
               <button
                 onClick={handleTakeBreak}
                 disabled={dailyBreakCount >= 3}
-                className={`w-full py-4 text-[11px] font-black tracking-[0.2em] uppercase transition-all border ${dailyBreakCount >= 3 ? 'border-gray-800 text-gray-700 cursor-not-allowed' : 'border-white text-white hover:bg-white hover:text-black'}`}
+                className={`w-full py-3.5 rounded-2xl text-[11px] font-black tracking-[0.16em] uppercase transition-all ${
+                  dailyBreakCount >= 3
+                    ? 'popup-surface opacity-40 cursor-not-allowed'
+                    : POPUP_PRIMARY_BTN_CLASSES.neon
+                }`}
               >
-                Take Official Break ({3 - dailyBreakCount} Left)
+                Official Break ({3 - dailyBreakCount} Left)
               </button>
-              <div className="w-full">
-                <button
-                  onClick={handleJustPause}
-                  className="w-full py-4 text-[11px] font-black tracking-[0.2em] uppercase transition-all border border-[#1a1a1a] text-gray-400 hover:border-white/20 hover:text-white bg-white/5"
-                >
-                  Standard Pause
-                </button>
-              </div>
+              <button
+                onClick={handleJustPause}
+                className="w-full py-3.5 rounded-2xl text-[11px] font-bold tracking-[0.16em] uppercase popup-surface popup-surface-hover transition-all"
+              >
+                Standard Pause
+              </button>
             </div>
           </div>
-        </div>
+        </PopupShell>
       )}
 
-      {
-        showVerdictCard && (
-          <div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-xl flex items-center justify-center p-6 animate-fadeIn">
-            <div className="bg-[#0a0a0a] border border-[#1a1a1a] p-10 max-w-md w-full text-center relative overflow-hidden shadow-[0_0_50px_rgba(0,0,0,0.5)]">
-              <div className={`absolute top-0 left-0 w-full h-[2px] ${showVerdictCard.verdict === 'VERIFIED' ? 'bg-neon' : 'bg-red-500'}`} />
-              <div className={`w-24 h-24 rounded-full mx-auto flex items-center justify-center mb-8 border transition-all ${showVerdictCard.verdict === 'VERIFIED' ? 'border-neon text-neon shadow-[0_0_30px_rgba(163,230,53,0.3)]' : 'border-red-500 text-red-500 shadow-[0_0_30px_rgba(239,68,68,0.3)]'}`}>
-                {showVerdictCard.verdict === 'VERIFIED' ? <ShieldCheck size={48} /> : <Skull size={48} />}
+      {showVerdictCard && (
+        <PopupShell
+          size="md"
+          accent={showVerdictCard.verdict === 'VERIFIED' ? 'neon' : showVerdictCard.verdict === 'PARTIAL' ? 'warning' : 'danger'}
+          onClose={() => setShowVerdictCard(null)}
+        >
+          <div className="text-center">
+            <div
+              className={`w-16 h-16 rounded-2xl mx-auto flex items-center justify-center mb-5 border ${
+                showVerdictCard.verdict === 'VERIFIED'
+                  ? POPUP_BADGE_CLASSES.neon
+                  : showVerdictCard.verdict === 'PARTIAL'
+                    ? POPUP_BADGE_CLASSES.warning
+                    : POPUP_BADGE_CLASSES.danger
+              }`}
+            >
+              {showVerdictCard.verdict === 'VERIFIED' ? <ShieldCheck size={32} /> : <Skull size={32} />}
+            </div>
+
+            <h2
+              className={`text-3xl font-black mb-1 uppercase italic tracking-tight ${
+                showVerdictCard.verdict === 'VERIFIED'
+                  ? 'popup-title'
+                  : showVerdictCard.verdict === 'PARTIAL'
+                    ? 'text-amber-500'
+                    : 'text-rose-500'
+              }`}
+            >
+              {showVerdictCard.verdict}
+            </h2>
+            <p className="text-[11px] popup-muted font-mono mb-6">
+              {showVerdictCard.verdict === 'VERIFIED'
+                ? 'Focus integrity confirmed.'
+                : 'Session ended below full integrity.'}
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 mb-6">
+              <div className="popup-surface rounded-2xl p-3.5 flex flex-col">
+                <span className="text-[9px] popup-muted font-bold uppercase tracking-widest mb-1">
+                  Cognitive Gain
+                </span>
+                <span className="text-xl font-black text-neon">+{showVerdictCard.xp} XP</span>
               </div>
-              <h2 className={`text-4xl font-black mb-2 uppercase italic tracking-tighter ${showVerdictCard.verdict === 'VERIFIED' ? 'text-white' : 'text-red-500'}`}>
-                {showVerdictCard.verdict}
-              </h2>
-              <div className="grid grid-cols-2 gap-4 mb-10 mt-6">
-                <div className="bg-black/40 border border-[#1a1a1a] p-4 flex flex-col">
-                  <span className="text-[8px] text-gray-500 font-bold uppercase tracking-widest mb-1">Cognitive_Gain</span>
-                  <span className="text-xl font-black text-neon">+{showVerdictCard.xp} XP</span>
-                </div>
-                <div className="bg-black/40 border border-[#1a1a1a] p-4 flex flex-col">
-                  <span className="text-[8px] text-gray-500 font-bold uppercase tracking-widest mb-1">Trust_Shift</span>
-                  <span className={`text-xl font-black ${showVerdictCard.trust >= 0 ? 'text-neon' : 'text-red-500'}`}>{showVerdictCard.trust > 0 ? '+' : ''}{showVerdictCard.trust}%</span>
-                </div>
+              <div className="popup-surface rounded-2xl p-3.5 flex flex-col">
+                <span className="text-[9px] popup-muted font-bold uppercase tracking-widest mb-1">
+                  Trust Shift
+                </span>
+                <span className={`text-xl font-black ${showVerdictCard.trust >= 0 ? 'text-neon' : 'text-rose-500'}`}>
+                  {showVerdictCard.trust > 0 ? '+' : ''}{showVerdictCard.trust}%
+                </span>
               </div>
-              {showVerdictCard.verdict === 'VERIFIED' ? (
-                <div className="flex flex-col gap-3">
-                  <button
-                    onClick={() => setShowVerdictCard(null)}
-                    className="w-full bg-[#CCFF00] text-black py-4 text-[11px] font-black tracking-[0.5em] uppercase hover:bg-white transition-all transform hover:scale-[1.02] shadow-[0_0_20px_rgba(204,255,0,0.3)]"
-                  >
-                    {mode === TimerMode.POMODORO ? 'Acknowledge & Take Break' : 'Acknowledge_Protocol'}
-                  </button>
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      onClick={handleEndSession}
-                      className="w-full border border-white/20 py-4 text-[11px] font-black tracking-[0.2em] uppercase hover:bg-white hover:text-black transition-all"
-                    >
-                      End Session
-                    </button>
-                    <button
-                      onClick={() => handleExtendFocus(mode === TimerMode.POMODORO ? 25 : Math.max(5, Math.floor(sessionStartTimeLeft / 60)))}
-                      className="w-full border border-white/20 py-4 text-[11px] font-black tracking-[0.2em] uppercase hover:bg-white hover:text-black transition-all"
-                    >
-                      Focus More
-                    </button>
-                  </div>
-                </div>
-              ) : (
+            </div>
+
+            {showVerdictCard.verdict === 'VERIFIED' ? (
+              <div className="flex flex-col gap-2.5">
                 <button
                   onClick={() => setShowVerdictCard(null)}
-                  className="w-full border border-white/20 py-4 text-[11px] font-black tracking-[0.5em] uppercase hover:bg-white hover:text-black transition-all"
+                  className={`w-full py-3.5 rounded-2xl text-[11px] font-black tracking-[0.2em] uppercase transition-all ${POPUP_PRIMARY_BTN_CLASSES.neon}`}
                 >
-                  Acknowledge_Protocol
+                  {mode === TimerMode.POMODORO ? 'Acknowledge & Break' : 'Acknowledge'}
                 </button>
-              )}
-            </div>
-          </div>
-        )
-      }
-
-      {
-        showCommitmentViolation && (
-          <div className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-md flex items-center justify-center p-6 animate-fadeIn">
-            <div className="bg-[#0a0a0a] border border-red-500/40 p-10 max-w-sm w-full text-center shadow-2xl">
-              <ShieldAlert size={48} className="text-red-500 mx-auto mb-6 animate-pulse" />
-              <h2 className="text-xl font-black text-white mb-4 uppercase tracking-tighter">COMMITMENT_CHALLENGE</h2>
-              <p className="text-xs text-gray-500 mb-8 uppercase tracking-widest leading-relaxed">Sir, suspending this session will impact your trust baseline. Deviations lead to decay.</p>
-              <div className="flex flex-col gap-3">
-                <button onClick={() => setShowCommitmentViolation(false)} className="w-full bg-white text-black py-4 text-[11px] font-black tracking-[0.5em] uppercase hover:bg-neon transition-all">
-                  Maintain_Focus
-                </button>
-                <button onClick={() => { setIsActive(false); setShowCommitmentViolation(false); setTimeLeft(DEFAULT_WORK_TIME); setMode(TimerMode.POMODORO); speakAsJarvis("Sequence aborted."); }} className="w-full border border-[#1a1a1a] py-4 text-[11px] font-black tracking-[0.5em] uppercase text-gray-600 hover:text-red-500 hover:border-red-500 transition-all">
-                  Abort_Protocol
-                </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    onClick={handleEndSession}
+                    className="w-full py-3 rounded-2xl popup-surface popup-surface-hover text-[11px] font-bold tracking-[0.14em] uppercase transition-all"
+                  >
+                    End Session
+                  </button>
+                  <button
+                    onClick={() => handleExtendFocus(mode === TimerMode.POMODORO ? 25 : Math.max(5, Math.floor(sessionStartTimeLeft / 60)))}
+                    className="w-full py-3 rounded-2xl popup-surface popup-surface-hover text-[11px] font-bold tracking-[0.14em] uppercase transition-all"
+                  >
+                    Focus More
+                  </button>
+                </div>
               </div>
+            ) : (
+              <button
+                onClick={() => setShowVerdictCard(null)}
+                className="w-full py-3.5 rounded-2xl popup-surface popup-surface-hover text-[11px] font-black tracking-[0.2em] uppercase transition-all"
+              >
+                Acknowledge
+              </button>
+            )}
+          </div>
+        </PopupShell>
+      )}
+
+      {showCommitmentViolation && (
+        <PopupShell
+          size="sm"
+          accent="danger"
+          onClose={() => setShowCommitmentViolation(false)}
+        >
+          <div className="text-center">
+            <div className={`w-14 h-14 rounded-2xl mx-auto flex items-center justify-center mb-4 border ${POPUP_BADGE_CLASSES.danger}`}>
+              <ShieldAlert size={28} />
+            </div>
+            <h2 className="text-lg font-black popup-title mb-2 uppercase tracking-tight">
+              Abort Session?
+            </h2>
+            <p className="text-xs popup-muted mb-6 font-mono leading-relaxed">
+              Stopping early reduces your trust score.
+            </p>
+            <div className="flex flex-col gap-2.5">
+              <button
+                onClick={() => setShowCommitmentViolation(false)}
+                className={`w-full py-3.5 rounded-2xl text-[11px] font-black tracking-[0.18em] uppercase transition-all ${POPUP_PRIMARY_BTN_CLASSES.neon}`}
+              >
+                Keep Focusing
+              </button>
+              <button
+                onClick={() => {
+                  const abortedTask = activeTaskId
+                    ? userStats.tasks.find(t => t.id === activeTaskId && !t.completed)
+                    : undefined;
+                  if (abortedTask) {
+                    const nowDate = new Date(Date.now() + 15 * 60 * 1000);
+                    const pad = (n: number) => n.toString().padStart(2, '0');
+                    const datePart = `${nowDate.getFullYear()}-${pad(nowDate.getMonth() + 1)}-${pad(nowDate.getDate())}`;
+                    const timePart = `${pad(nowDate.getHours())}:${pad(nowDate.getMinutes())}`;
+                    const localIso = `${datePart}T${timePart}:00`;
+                    const formattedTime = nowDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    setUserStats(prev => {
+                      const list = prev.scheduledItems || [];
+                      const exists = list.some(
+                        item => !item.completed && item.title.trim().toLowerCase() === abortedTask.title.trim().toLowerCase()
+                      );
+                      const nextList = exists
+                        ? list
+                        : [
+                            ...list,
+                            {
+                              id: `sched-aborted-${abortedTask.id}-${Date.now()}`,
+                              title: abortedTask.title,
+                              targetDateTime: localIso,
+                              timeFormatted: formattedTime,
+                              dateFormatted: datePart,
+                              description: `Aborted objective: ${abortedTask.title}`,
+                              category: 'focus' as const,
+                              priority: abortedTask.priority,
+                              durationMinutes: abortedTask.defaultDuration || 60,
+                              completed: false,
+                              alerted: false,
+                              createdAt: Date.now()
+                            }
+                          ].sort((a, b) => new Date(a.targetDateTime).getTime() - new Date(b.targetDateTime).getTime());
+                      const next = { ...prev, scheduledItems: nextList };
+                      saveStats(next);
+                      return next;
+                    });
+                  }
+                  setIsActive(false);
+                  setPauseStartTime(null);
+                  setSessionSecondsElapsed(0);
+                  setPresenceSeconds(0);
+                  clearObjectiveState();
+                  setShowCommitmentViolation(false);
+                  setTimeLeft(DEFAULT_WORK_TIME);
+                  setSessionStartTimeLeft(DEFAULT_WORK_TIME);
+                  setMode(TimerMode.POMODORO);
+                  speakAsJarvis('Sequence aborted.');
+                }}
+                className="w-full py-3.5 rounded-2xl popup-surface popup-surface-hover text-[11px] font-bold tracking-[0.18em] uppercase text-rose-500 transition-all"
+              >
+                Abort Session
+              </button>
             </div>
           </div>
-        )
-      }
+        </PopupShell>
+      )}
 
     </div >
+    </MotionConfig>
   );
 };
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { AlertTriangle, Lock, Timer, XCircle, CheckCircle2 } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { Lock } from 'lucide-react';
+import { PopupShell, POPUP_BADGE_CLASSES } from './PopupShell';
 
 interface TypingChallengeProps {
     onSuccess: () => void;
@@ -79,37 +80,35 @@ export const TypingChallenge: React.FC<TypingChallengeProps> = ({ onSuccess, onF
     };
 
     return (
-        <div className="fixed inset-0 z-[10001] bg-black bg-opacity-95 backdrop-blur-3xl flex items-center justify-center p-8 font-mono">
+        <PopupShell size="lg" accent="danger" zIndexClass="z-[10001]" onClose={onFailure} showCloseButton className="max-w-2xl font-mono">
             <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
+                initial={{ scale: 0.96, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1, x: isShake ? [0, -10, 10, -10, 10, 0] : 0 }}
-                className="max-w-3xl w-full bg-[#0a0a0a] border border-red-500/20 rounded-2xl p-12 relative overflow-hidden shadow-[0_0_100px_rgba(220,38,38,0.2)]"
+                className="flex flex-col"
             >
                 {/* Header */}
-                <div className="flex items-center gap-4 mb-10 border-b border-white/5 pb-6">
-                    <Lock className="text-red-500" size={32} />
-                    <div>
-                        <h2 className="text-2xl font-black text-white uppercase tracking-wider">Intentional Access Check</h2>
-                        <p className="text-gray-500 text-xs uppercase tracking-[0.2em] mt-1">Proof of Focus Required</p>
+                <div className="flex items-center gap-3 mb-5 border-b border-white/10 pb-4 pr-8">
+                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center ${POPUP_BADGE_CLASSES.danger}`}>
+                        <Lock size={16} />
                     </div>
-                    <div className="ml-auto">
-                        <button onClick={onFailure} className="text-gray-600 hover:text-white transition-colors">
-                            <XCircle size={24} />
-                        </button>
+                    <div>
+                        <h2 className="text-base font-black popup-title uppercase tracking-wider">Intentional Check</h2>
+                        <p className="popup-muted text-[10px] uppercase tracking-widest">Type exactly to proceed</p>
                     </div>
                 </div>
 
                 {/* Target Text */}
-                <div className="mb-10 relative">
-                    <div className="text-lg md:text-xl text-gray-400 font-medium leading-relaxed select-none pointer-events-none tracking-wide text-justify">
+                <div className="mb-5 p-4 rounded-2xl popup-surface">
+                    <div className="text-sm font-medium leading-relaxed select-none pointer-events-none tracking-wide">
                         {targetText.split('').map((char, i) => {
                             const info = userInput[i];
-                            let colorClass = 'text-gray-500';
-                            if (info) {
-                                colorClass = info === char ? 'text-neon' : 'text-red-500';
-                            }
                             return (
-                                <span key={i} className={`transition-colors duration-100 ${info === char ? 'text-[#a3e635] drop-shadow-[0_0_8px_rgba(163,230,53,0.5)]' : 'text-gray-600'}`}>
+                                <span
+                                    key={i}
+                                    className={`transition-colors duration-100 ${
+                                        info === char ? 'text-neon font-bold' : 'popup-muted'
+                                    }`}
+                                >
                                     {char}
                                 </span>
                             );
@@ -123,24 +122,23 @@ export const TypingChallenge: React.FC<TypingChallengeProps> = ({ onSuccess, onF
                         value={userInput}
                         onChange={handleChange}
                         onPaste={handlePaste}
-                        className="w-full bg-black/50 border border-white/10 rounded-xl p-6 text-lg md:text-xl text-white font-medium focus:outline-none focus:border-red-500/50 transition-all resize-none h-40 tracking-wide placeholder-gray-800"
-                        placeholder="Type the paragraph above exactly to proceed..."
+                        className="w-full popup-surface rounded-2xl p-4 text-sm popup-title font-medium focus:outline-none focus:border-rose-500/50 transition-all resize-none h-28 tracking-wide"
+                        placeholder="Type the text above..."
                         autoFocus
                         spellCheck={false}
                         autoComplete="off"
                     />
 
-                    <div className="absolute bottom-4 right-4 text-xs font-bold text-gray-600 uppercase tracking-widest">
-                        {userInput.length} / {targetText.length} CHARS
+                    <div className="absolute bottom-3 right-3 text-[10px] font-bold popup-muted uppercase tracking-widest">
+                        {userInput.length} / {targetText.length}
                     </div>
                 </div>
 
-                <div className="mt-8 flex justify-between items-center text-xs text-gray-500 font-bold uppercase tracking-widest">
-                    <span> Attempts: {errorCount}</span>
-                    <span> Security Level: STRICT</span>
+                <div className="mt-4 flex justify-between items-center text-[10px] popup-muted font-bold uppercase tracking-widest">
+                    <span>Errors: {errorCount}</span>
+                    <span>Strict Mode</span>
                 </div>
-
             </motion.div>
-        </div>
+        </PopupShell>
     );
 };

@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Task } from '../types';
-import { Target, Plus, Check, Play, SlidersHorizontal, X, GripVertical, Trash2, Minus, Maximize2, Zap, Clock, Bell, Calendar } from 'lucide-react';
-import { motion, Reorder } from 'framer-motion';
+import { Plus, Check, Play, X, GripVertical, Maximize2, Zap, Clock } from 'lucide-react';
+import { Reorder } from 'framer-motion';
+import { getGlassStyles } from '../utils/glass';
+import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
+import { NewObjectiveModal } from './NewObjectiveModal';
 
 interface DashboardObjectivesProps {
   tasks: Task[];
@@ -16,480 +19,189 @@ interface DashboardObjectivesProps {
   onOpenCustomTimer: (taskId: string) => void; 
   isSessionActive?: boolean;
   onToggleHabitWidget?: () => void;
+  isBlackText?: boolean;
+  glassLevel?: number;
   sessionContext?: {
     mode: string;
     progressFormatted: string; // e.g. "30 / 45 m"
   };
 }
 
+const getPriorityBadgeClass = (priority: Task['priority'], isBlackText?: boolean): string => {
+  if (priority === 'high') return 'bg-rose-500/10 border-rose-500/20 text-rose-400';
+  if (priority === 'medium') return 'bg-[#FF5B1F]/15 border-[#FF5B1F]/30 text-[#FF8A5B]';
+  return !isBlackText
+    ? 'bg-transparent border-white/10 text-zinc-400'
+    : 'bg-black/[0.05] border-black/10 text-zinc-600';
+};
+
 const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
-  tasks, activeTaskId, onSelectTask, onToggleTask, onAddTask, onStartFocus, isActive, onReorderTasks, onDeleteTask, onOpenCustomTimer, isSessionActive, onToggleHabitWidget, sessionContext
+  tasks, activeTaskId, onToggleTask, onAddTask, onStartFocus, isActive, onReorderTasks, onDeleteTask, isSessionActive, onToggleHabitWidget, isBlackText, glassLevel = 1, sessionContext
 }) => {
+  const { cardStyle, activeCardStyle } = getGlassStyles(glassLevel, isBlackText);
   const [isAdding, setIsAdding] = useState(false);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [newPriority, setNewPriority] = useState<'low' | 'medium' | 'high'>('medium');
-  const [newIsRepeating, setNewIsRepeating] = useState(false);
-  const [newDuration, setNewDuration] = useState(45); // Default duration
-  const [showCustomDuration, setShowCustomDuration] = useState(false);
-  const [customInputOpen, setCustomInputOpen] = useState<Record<string, boolean>>({});
 
-  // Schedule Setter state
-  const [isScheduled, setIsScheduled] = useState(false);
-  const [scheduledTime, setScheduledTime] = useState(() => {
-    const d = new Date(Date.now() + 15 * 60 * 1000);
-    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-  });
-  const [scheduledDate, setScheduledDate] = useState(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = (now.getMonth() + 1).toString().padStart(2, '0');
-    const d = now.getDate().toString().padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  });
+  // Preserve manual drag ordering while keeping active vs finished streams cleanly separated.
+  const activeTasks = getPendingObjectives(tasks);
+  const finishedTasks = getFinishedObjectives(tasks);
+  const activeObjective = activeTaskId ? activeTasks.find(t => t.id === activeTaskId) : undefined;
+  const isFocusingObjective = Boolean(isSessionActive && activeObjective);
 
-  // Filter active tasks but DO NOT sort them automatically. Order is now manual.
-  const activeTasks = tasks.filter(t => !t.completed && t.title !== 'Primary Directive' && t.category !== 'mission');
-  // Filter for session if needed, though usually we want to see all in console
-  const displayTasks = isSessionActive ? activeTasks.filter(t => t.id === activeTaskId) : activeTasks;
+  const renderObjectiveCard = (task: Task, showScheduledTime: boolean) => {
+    const mins = task.defaultDuration || 45;
+    const isTaskActive = activeTaskId === task.id;
+    const pillClass = !isBlackText
+      ? 'bg-transparent border-white/10 text-zinc-300'
+      : 'bg-black/[0.05] border-black/10 text-zinc-700';
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTaskTitle.trim()) return;
+    return (
+      <div
+        style={isTaskActive ? activeCardStyle : cardStyle}
+        className="relative border p-3.5 transition-all duration-150 select-none rounded-2xl group"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <div className="text-zinc-500 hover:text-[#FF8A5B] transition-colors cursor-grab active:cursor-grabbing">
+              <GripVertical size={15} />
+            </div>
 
-    let formattedTime = '';
-    if (isScheduled && scheduledTime) {
-      const [hStr, mStr] = scheduledTime.split(':');
-      let h = parseInt(hStr, 10);
-      const m = parseInt(mStr, 10);
-      const meridiem = h >= 12 ? 'PM' : 'AM';
-      const h12 = h % 12 || 12;
-      formattedTime = `${h12.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')} ${meridiem}`;
-    }
+            <div className="flex flex-col min-w-0 flex-1">
+              <span
+                className={`text-xs font-semibold truncate ${
+                  isTaskActive
+                    ? 'text-white'
+                    : (!isBlackText ? 'text-zinc-200' : 'text-zinc-800')
+                }`}
+              >
+                {task.title}
+              </span>
+              <div className="flex items-center gap-1.5 mt-1 overflow-hidden flex-wrap">
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full border font-medium uppercase ${getPriorityBadgeClass(task.priority, isBlackText)}`}
+                >
+                  {task.priority || 'Normal'}
+                </span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full border font-mono ${pillClass}`}>
+                  {mins}m
+                </span>
+                {showScheduledTime && task.scheduledTime && (
+                  <span
+                    className={`text-[10px] font-mono tracking-wider uppercase whitespace-nowrap flex items-center gap-1 px-2 py-0.5 rounded-full border ${pillClass}`}
+                  >
+                    <Clock size={10} />
+                    <span>{task.scheduledTime}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
 
-    onAddTask({
-      title: newTaskTitle,
-      isRepeating: newIsRepeating,
-      priority: newPriority,
-      color: '#a3e635',
-      defaultDuration: newDuration,
-      category: 'objective',
-      scheduledTime: isScheduled ? scheduledTime : undefined,
-      scheduledDate: isScheduled ? scheduledDate : undefined,
-      scheduledAlertEnabled: isScheduled,
-      ...(isScheduled ? { scheduledTimeFormatted: formattedTime } : {})
-    } as any);
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => onStartFocus(task.id, mins)}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 bg-[#FF5B1F] text-white hover:bg-[#FF7138] shadow-[0_0_12px_rgba(255,91,31,0.35)] ${
+                isActive && !isTaskActive ? 'opacity-30 cursor-not-allowed' : ''
+              }`}
+            >
+              <Play size={11} fill="currentColor" />
+              <span>{isActive && isTaskActive ? 'Return' : 'Focus'}</span>
+            </button>
 
-    setNewTaskTitle('');
-    setNewPriority('medium');
-    setNewIsRepeating(false);
-    setNewDuration(45);
-    setIsScheduled(false);
-    setIsAdding(false);
-  };
-
-  const toggleCustomInput = (id: string) => {
-    setCustomInputOpen(prev => ({ ...prev, [id]: !prev[id] }));
+            <button
+              onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
+              className="p-1.5 rounded-xl transition-all text-zinc-500 hover:text-rose-400 hover:bg-white/[0.05]"
+              title="Delete Objective"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
-    <div className="flex flex-col overflow-hidden h-full">
-      {/* HEADER */}
-      <div className="flex justify-between items-center mb-8 px-2">
-        <div className="flex items-center gap-3">
-          <div className="w-5 h-5 rounded-full border border-[#a3e635] flex items-center justify-center">
-            <div className="w-2 h-2 rounded-full bg-[#a3e635] animate-pulse"></div>
-          </div>
-          <span className="text-xs font-black tracking-[0.4em] italic text-gray-300 uppercase">
-            {isSessionActive && sessionContext ? (
-              <div className="flex flex-col gap-1">
-                <span className="text-neon">FOCUSING ON: {tasks.find(t => t.id === activeTaskId)?.title}</span>
-                <span className="text-[10px] text-gray-500 not-italic tracking-normal">
-                  {sessionContext.mode} • PROG: {sessionContext.progressFormatted}
-                </span>
-              </div>
-            ) : "Objective Console"}
-          </span>
+    <div className="flex flex-col overflow-hidden h-full font-content">
+      {/* HEADER SECTION (NO REPEATED NAME) */}
+      <div className={`flex justify-between items-center mb-3 px-1 pb-2.5 border-b ${!isBlackText ? 'border-white/10' : 'border-black/10'}`}>
+        <div className="flex items-center gap-2">
+          {isFocusingObjective && sessionContext ? (
+            <div className="flex flex-col gap-0.5">
+              <span className={`text-xs font-semibold ${!isBlackText ? 'text-white' : 'text-slate-900'}`}>
+                Focusing: {activeObjective?.title}
+              </span>
+              <span className={`text-[10px] font-normal ${!isBlackText ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                {sessionContext.mode} • {sessionContext.progressFormatted}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className={`w-1.5 h-1.5 rounded-full ${!isBlackText ? 'bg-[#FF5B1F] shadow-[0_0_6px_rgba(255,91,31,0.75)]' : 'bg-orange-600'}`} />
+              <span className={`font-heading text-[17px] leading-none uppercase ${!isBlackText ? 'text-zinc-100' : 'text-slate-900'}`}>
+                {activeTasks.length} Active {activeTasks.length === 1 ? 'Stream' : 'Streams'}
+              </span>
+            </div>
+          )}
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2">
           <button 
             onClick={() => onToggleHabitWidget?.()} 
-            className="text-gray-500 hover:text-neon transition-colors"
+            className={`p-1.5 rounded-xl transition-colors ${!isBlackText ? 'text-zinc-400 hover:text-white hover:bg-white/[0.06]' : 'text-zinc-500 hover:text-black hover:bg-black/[0.06]'}`}
             title="Pop out Habit Widget"
           >
-            <Zap size={16} />
+            <Zap size={14} />
           </button>
           <button 
             onClick={() => (window as any).electronAPI?.toggleObjectiveWidget?.()} 
-            className="text-gray-500 hover:text-white transition-colors"
+            className={`p-1.5 rounded-xl transition-colors ${!isBlackText ? 'text-zinc-400 hover:text-white hover:bg-white/[0.06]' : 'text-zinc-500 hover:text-black hover:bg-black/[0.06]'}`}
             title="Pop out Objective Widget"
           >
-            <Maximize2 size={16} />
+            <Maximize2 size={14} />
           </button>
-          {!isSessionActive && (
-            <button onClick={() => setIsAdding(!isAdding)} className="text-gray-500 hover:text-white transition-colors">
-              <Plus size={16} />
+          {!isFocusingObjective && (
+            <button 
+              onClick={() => setIsAdding(!isAdding)} 
+              className={`p-1.5 px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all ${
+                isAdding 
+                  ? (!isBlackText ? 'bg-[#FF5B1F]/20 text-[#FF8A5B] border border-[#FF5B1F]/40' : 'bg-orange-500/15 text-orange-700 border border-orange-500/30')
+                  : (!isBlackText ? 'bg-transparent hover:bg-[#FF5B1F]/15 text-zinc-300 hover:text-[#FF8A5B] border border-white/10' : 'bg-black/[0.05] hover:bg-orange-500/10 text-zinc-700 hover:text-orange-700 border border-black/10')
+              }`}
+              title="Add New Objective"
+            >
+              <Plus size={13} />
+              <span>New</span>
             </button>
           )}
         </div>
       </div>
 
       <div className="flex-1 overflow-hidden flex flex-col px-1">
-        {isAdding && !isSessionActive && (
-          <form onSubmit={handleSubmit} className="mb-6 shrink-0 border border-white/20 p-6 bg-black/50 animate-slideDown">
-            <input
-              type="text"
-              placeholder="NEW OBJECTIVE"
-              value={newTaskTitle}
-              onChange={(e) => setNewTaskTitle(e.target.value)}
-              className="w-full bg-transparent text-xl font-black text-white placeholder-gray-800 outline-none mb-6 tracking-[0.1em] uppercase border-b border-white/20 pb-4"
-              autoFocus
-            />
-
-            <div className="flex flex-col gap-4 mb-6">
-              {/* PRIORITY SELECTOR */}
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mr-2">PRIORITY</span>
-                {(['low', 'medium', 'high'] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setNewPriority(p)}
-                    className={`
-                      px-4 py-2 text-[10px] font-black uppercase tracking-widest border transition-all rounded-sm
-                      ${newPriority === p
-                        ? 'border-[#a3e635] text-[#a3e635] bg-[#a3e635]/10 shadow-[0_0_10px_rgba(163,230,53,0.1)]'
-                        : 'border-white/10 text-gray-600 hover:border-white/30 hover:text-white'}
-                    `}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-
-              {/* DURATION SELECTOR */}
-              <div className="flex flex-col gap-2">
-                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mr-2">DURATION</span>
-
-                {!showCustomDuration ? (
-                  <div className="flex items-center gap-2">
-                    {[30, 45, 60, 90].map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setNewDuration(m)}
-                        className={`
-                          px-4 py-2 text-[10px] font-black uppercase tracking-widest border transition-all rounded-sm
-                          ${newDuration === m
-                            ? 'border-white text-white bg-white/10'
-                            : 'border-white/10 text-gray-600 hover:border-white/30 hover:text-white'}
-                        `}
-                      >
-                        {m}M
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCustomDuration(true);
-                      }}
-                      className="px-3 py-1 text-[10px] font-bold uppercase tracking-widest border border-white/10 text-gray-500 hover:text-white hover:border-white/30 transition-all"
-                    >
-                      CUSTOM
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 animate-in fade-in slide-in-from-left-4 duration-300">
-                    <button
-                      type="button"
-                      onClick={() => setNewDuration(Math.max(5, newDuration - 5))}
-                      className="w-8 h-8 flex items-center justify-center border border-white/10 text-gray-400 hover:text-white hover:bg-white/10 hover:border-white/30 transition-all"
-                    >
-                      <Minus size={14} />
-                    </button>
-
-                    <input
-                      type="number"
-                      value={newDuration}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value);
-                        if (!isNaN(val) && val > 0) setNewDuration(val);
-                      }}
-                      className="w-16 h-8 bg-transparent border border-[#a3e635] text-[#a3e635] text-center font-bold text-xs outline-none"
-                    />
-
-                    <button
-                      type="button"
-                      onClick={() => setNewDuration(newDuration + 5)}
-                      className="w-8 h-8 flex items-center justify-center border border-white/10 text-gray-400 hover:text-white hover:bg-white/10 hover:border-white/30 transition-all"
-                    >
-                      <Plus size={14} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomDuration(false)}
-                      className="ml-2 px-2 py-1 text-[9px] font-bold uppercase text-gray-600 hover:text-red-400"
-                    >
-                      CLOSE
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* FREQUENCY SELECTOR */}
-              <div className="flex items-center gap-4">
-                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mr-2">TYPE</span>
-                <button
-                  type="button"
-                  onClick={() => setNewIsRepeating(false)}
-                  className={`
-                      px-3 py-1 text-[10px] font-bold uppercase tracking-widest border transition-all
-                      ${!newIsRepeating
-                      ? 'border-white text-white bg-white/10'
-                      : 'border-white/10 text-gray-600 hover:border-white/30 hover:text-gray-400'}
-                    `}
-                >
-                  ONCE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewIsRepeating(true)}
-                  className={`
-                      px-3 py-1 text-[10px] font-bold uppercase tracking-widest border transition-all
-                      ${newIsRepeating
-                      ? 'border-blue-400 text-blue-400 bg-blue-400/10'
-                      : 'border-white/10 text-gray-600 hover:border-white/30 hover:text-gray-400'}
-                    `}
-                >
-                  DAILY
-                </button>
-              </div>
-
-              {/* AI SCHEDULE SETTER & REMINDER */}
-              <div className="border border-white/10 rounded-xl p-3 bg-white/[0.02] flex flex-col gap-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Clock size={12} className="text-zinc-400" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-300">SCHEDULE TIME & AI REMINDER</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsScheduled(!isScheduled)}
-                    className={`px-2.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border transition-all ${
-                      isScheduled 
-                        ? 'bg-white text-black font-bold border-white' 
-                        : 'bg-transparent text-zinc-500 border-white/10 hover:text-white'
-                    }`}
-                  >
-                    {isScheduled ? 'ARMED' : 'OFF'}
-                  </button>
-                </div>
-
-                {isScheduled && (
-                  <div className={`grid ${newIsRepeating ? 'grid-cols-1' : 'grid-cols-2'} gap-2.5 pt-1 animate-fadeIn`}>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[9px] font-mono text-zinc-400 uppercase flex items-center justify-between">
-                        <span>Target Time</span>
-                        {newIsRepeating && <span className="text-blue-400 text-[8px] font-bold">REPEATS DAILY</span>}
-                      </span>
-                      <input
-                        type="time"
-                        value={scheduledTime}
-                        onChange={(e) => setScheduledTime(e.target.value)}
-                        className="bg-black/50 border border-white/15 focus:border-white/40 text-white rounded-lg px-2.5 py-1.5 text-xs outline-none font-mono"
-                        required={isScheduled}
-                      />
-                    </div>
-                    {!newIsRepeating && (
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[9px] font-mono text-zinc-400 uppercase">Target Date</span>
-                        <input
-                          type="date"
-                          value={scheduledDate}
-                          onChange={(e) => setScheduledDate(e.target.value)}
-                          className="bg-black/50 border border-white/15 focus:border-white/40 text-white rounded-lg px-2.5 py-1.5 text-xs outline-none font-mono text-zinc-100"
-                          required={isScheduled && !newIsRepeating}
-                        />
-                      </div>
-                    )}
-                    <div className={`${newIsRepeating ? 'col-span-1' : 'col-span-2'} flex items-center gap-1.5 text-[10px] text-zinc-400 font-mono pt-0.5`}>
-                      <Bell size={11} className="text-zinc-400 shrink-0" />
-                      <span>
-                        {newIsRepeating 
-                          ? 'AI will alert you at this exact time every day.' 
-                          : 'AI voice & visual alert will strike at exact second.'}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="flex justify-end gap-4">
-              <button
-                type="button"
-                onClick={() => setIsAdding(false)}
-                className="text-xs font-bold text-gray-500 uppercase tracking-widest hover:text-white"
-              >
-                CANCEL
-              </button>
-              <button type="submit" className="text-xs font-bold tracking-widest text-[#a3e635] uppercase hover:text-white transition-all">
-                CONFIRM
-              </button>
-            </div>
-          </form>
-        )}
-
         {/* ACTIVE STREAMS SECTION */}
-        <div className="flex-1 flex flex-col min-h-0 mb-2">
-          <div className="flex items-center justify-between mb-4 shrink-0">
-            <span className="text-xs font-black tracking-widest text-gray-500 uppercase">
-              {activeTasks.length} Active Streams
-            </span>
-            <div className="h-[1px] flex-1 bg-white/10 ml-4"></div>
-          </div>
-          <div className="max-h-[520px] overflow-y-auto pr-2 no-scrollbar scroll-smooth space-y-6 pb-4 transform-gpu">
-            {/* Reorder Group needs to control the list */}
-            {isSessionActive ? (
-              // When session is active, NO dragging allowed, just show the active one
-              <div className="space-y-4">
-                {displayTasks.map(task => {
-                  const mins = task.defaultDuration || 45;
-                  const isTaskActive = activeTaskId === task.id;
-
-                  return (
-                    <div key={task.id} className="relative">
-                      <div
-                        className={`relative border px-6 py-8 transition-colors duration-150 select-none rounded-2xl ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
-                      >
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="flex items-center gap-6 flex-1">
-                            <div className="text-gray-600 cursor-not-allowed">
-                              <GripVertical size={20} />
-                            </div>
-
-                            <div className="flex flex-col min-w-0 flex-1">
-                              <span className={`text-xl font-bold uppercase tracking-[0.1em] truncate ${isTaskActive ? 'text-white' : 'text-gray-300'}`}>
-                                {task.title}
-                              </span>
-                              <div className="flex flex-col gap-1.5 mt-2 overflow-hidden items-start">
-                                <span className={`text-[11px] font-bold uppercase tracking-[0.15em] whitespace-nowrap ${task.priority === 'high' ? 'text-red-500' :
-                                  task.priority === 'medium' ? 'text-[#a3e635]' : 'text-gray-400'
-                                  }`}>
-                                  {task.priority} PRIORITY
-                                </span>
-                                <span className="text-[11px] font-bold tracking-[0.15em] text-gray-400 uppercase whitespace-nowrap">
-                                  TARGET: {task.defaultDuration || 45}M
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0">
-                            <div className="no-drag">
-                               <button
-                                 onClick={() => onStartFocus(task.id, mins)}
-                                 className={`
-                                    h-12 px-7 bg-neon/10 border border-neon text-neon rounded-lg
-                                    flex items-center justify-center transition-all font-bold tracking-[0.15em] text-[11px] uppercase
-                                    ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-neon hover:text-black hover:scale-[1.01] active:scale-95 shadow-[0_0_15px_rgba(45,212,191,0.2)] hover:shadow-[0_0_20px_rgba(45,212,191,0.6)]'}
-                                 `}
-                               >
-                                  <Play size={14} fill="currentColor" className="mr-2.5" />
-                                  {isActive && isTaskActive ? 'RETURN' : 'FOCUS'}
-                               </button>
-                            </div>
-                            <button
-                              onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
-                              className="p-2.5 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
-                              title="Delete Objective"
-                            >
-                              <X size={18} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+        <div className="flex-1 flex flex-col min-h-0 mb-1">
+          <div className="max-h-[258px] overflow-y-auto no-scrollbar pb-1 transform-gpu">
+            {isFocusingObjective && activeObjective ? (
+              <div className="space-y-2.5">
+                <div key={activeObjective.id} className="relative">
+                  {renderObjectiveCard(activeObjective, false)}
+                </div>
               </div>
             ) : (
               <Reorder.Group
                 axis="y"
-                values={displayTasks}
+                values={activeTasks}
                 onReorder={onReorderTasks}
-                className="space-y-4"
+                className="space-y-2.5"
               >
-                {displayTasks.map(task => {
-                  const mins = task.defaultDuration || 45;
-                  const isTaskActive = activeTaskId === task.id;
-
-                  return (
-                    <Reorder.Item
-                      key={task.id}
-                      value={task}
-                      whileDrag={{ scale: 1.02, zIndex: 50 }}
-                      className="relative"
-                    >
-                      <div
-                        className={`relative border px-6 py-8 transition-colors duration-150 select-none bg-black/40 rounded-2xl group ${isTaskActive ? 'border-white/40 bg-white/[0.02]' : 'border-white/10 hover:border-white/20'}`}
-                      >
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="flex items-center gap-6 flex-1">
-                            <div className="text-gray-600 hover:text-white transition-colors cursor-grab active:cursor-grabbing">
-                              <GripVertical size={20} />
-                            </div>
-
-                            <div className="flex flex-col min-w-0 flex-1">
-                              <span className={`text-xl font-bold uppercase tracking-[0.1em] truncate ${isTaskActive ? 'text-white' : 'text-gray-300'}`}>
-                                {task.title}
-                              </span>
-                              <div className="flex flex-col gap-1.5 mt-2 overflow-hidden items-start">
-                                <span className={`text-[11px] font-bold uppercase tracking-[0.15em] whitespace-nowrap ${task.priority === 'high' ? 'text-red-500' :
-                                  task.priority === 'medium' ? 'text-[#a3e635]' : 'text-gray-400'
-                                  }`}>
-                                  {task.priority} PRIORITY
-                                </span>
-                                <span className="text-[11px] font-bold tracking-[0.15em] text-gray-400 uppercase whitespace-nowrap">
-                                  TARGET: {task.defaultDuration || 45}M
-                                </span>
-                                {task.scheduledTime && (
-                                  <span className="text-[10px] font-mono tracking-wider text-emerald-400 uppercase whitespace-nowrap flex items-center gap-1 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
-                                    <Clock size={10} />
-                                    <span>AI ALERT: {task.scheduledTime}</span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0">
-                            <div className="no-drag">
-                               <button
-                                 onClick={() => onStartFocus(task.id, mins)}
-                                 className={`
-                                    h-12 px-7 bg-neon/10 border border-neon text-neon rounded-lg
-                                    flex items-center justify-center transition-all font-bold tracking-[0.15em] text-[11px] uppercase
-                                    ${isActive && !isTaskActive ? 'opacity-20 cursor-not-allowed' : 'hover:bg-neon hover:text-black hover:scale-[1.01] active:scale-95 shadow-[0_0_15px_rgba(45,212,191,0.2)] hover:shadow-[0_0_20px_rgba(45,212,191,0.6)]'}
-                                 `}
-                               >
-                                  <Play size={14} fill="currentColor" className="mr-2.5" />
-                                  {isActive && isTaskActive ? 'RETURN' : 'FOCUS'}
-                               </button>
-                            </div>
-
-                            <button
-                              onClick={(e) => { e.stopPropagation(); onDeleteTask(task.id); }}
-                              className="p-2.5 text-gray-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
-                              title="Delete Objective"
-                            >
-                              <X size={18} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </Reorder.Item>
-                  );
-                })}
+                {activeTasks.map(task => (
+                  <Reorder.Item
+                    key={task.id}
+                    value={task}
+                    whileDrag={{ scale: 1.02, zIndex: 50 }}
+                    className="relative"
+                  >
+                    {renderObjectiveCard(task, true)}
+                  </Reorder.Item>
+                ))}
               </Reorder.Group>
             )}
 
@@ -500,16 +212,16 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
             )}
 
             {/* FINISHED STREAMS SECTION MOVED INSIDE SCROLL AREA */}
-            {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').length > 0 && (
+            {finishedTasks.length > 0 && (
               <div className="shrink-0 pt-4">
                 <div className="flex items-center justify-between mb-4 shrink-0">
                   <span className="text-[10px] font-black tracking-widest text-gray-600 uppercase">
-                    {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').length} Finished Streams
+                    {finishedTasks.length} Finished Streams
                   </span>
                   <div className="h-[1px] flex-1 bg-white/5 ml-4"></div>
                 </div>
                 <div className="space-y-4 opacity-60 hover:opacity-100 transition-opacity duration-300">
-                  {tasks.filter(t => t.completed && t.title !== 'Primary Directive' && t.category !== 'mission').map(task => (
+                  {finishedTasks.map(task => (
                     <div
                       key={task.id}
                       className="relative border border-white/5 bg-white/[0.01] p-6 flex justify-between items-center group rounded-2xl"
@@ -550,6 +262,13 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
           </div>
         </div>
       </div>
+
+      {/* POPUP MODAL FOR NEW OBJECTIVE */}
+      <NewObjectiveModal
+        isOpen={Boolean(isAdding && !isFocusingObjective)}
+        onClose={() => setIsAdding(false)}
+        onAddTask={onAddTask}
+      />
     </div>
   );
 };

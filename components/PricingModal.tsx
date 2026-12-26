@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { X, Check, Zap, Crown, Infinity, Loader2, AlertCircle, Shield } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { PRICING, PRO_FEATURES, Subscription, getPlanLabel, isPro } from '../utils/subscription';
@@ -275,8 +275,8 @@ export const PricingModal: React.FC<PricingModalProps> = ({
             <div className="grid grid-cols-2 gap-2">
               {PRO_FEATURES.map((feature, i) => (
                 <div key={i} className="flex items-center gap-2">
-                  <div className="w-4 h-4 rounded-full bg-emerald-500/20 flex items-center justify-center flex-shrink-0">
-                    <Check size={9} className="text-emerald-400" />
+                  <div className="w-4 h-4 rounded-full bg-[#a3e635]/20 flex items-center justify-center flex-shrink-0">
+                    <Check size={9} className="text-[#a3e635]" />
                   </div>
                   <span className="text-[11px] text-gray-300">{feature}</span>
                 </div>
@@ -294,9 +294,9 @@ export const PricingModal: React.FC<PricingModalProps> = ({
 
           {/* Success */}
           {loadingState === 'success' && (
-            <div className="flex items-center gap-2 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-              <Check size={14} className="text-emerald-400 flex-shrink-0" />
-              <p className="text-xs text-emerald-400">
+            <div className="flex items-center gap-2 p-3 bg-[#a3e635]/10 border border-[#a3e635]/20 rounded-xl">
+              <Check size={14} className="text-[#a3e635] flex-shrink-0" />
+              <p className="text-xs text-[#a3e635]">
                 Payment successful! Activating your Pro plan...
               </p>
             </div>

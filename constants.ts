@@ -74,16 +74,16 @@ export const isAdultContentDetected = (text: string, url: string = ''): boolean 
 };
 
 export const BLOCKED_APPS: BlockedApp[] = [
-  { id: '1', name: 'Instagram', icon: 'Instagram', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '2', name: 'Facebook', icon: 'Facebook', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '3', name: 'YouTube', icon: 'Youtube', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '4', name: 'Netflix', icon: 'Film', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '5', name: 'Disney+', icon: 'Tv', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '6', name: 'Amazon Prime', icon: 'Video', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '7', name: 'Twitter', icon: 'Twitter', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '8', name: 'TikTok', icon: 'Zap', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '9', name: 'Pinterest', icon: 'Image', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
-  { id: '10', name: 'Reddit', icon: 'MessageSquare', tier: 'SOFT', limit: 30, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '1', name: 'Instagram', icon: 'Instagram', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '2', name: 'Facebook', icon: 'Facebook', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '3', name: 'YouTube', icon: 'Youtube', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '4', name: 'Netflix', icon: 'Film', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '5', name: 'Disney+', icon: 'Tv', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '6', name: 'Amazon Prime', icon: 'Video', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '7', name: 'Twitter', icon: 'Twitter', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '8', name: 'TikTok', icon: 'Zap', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '9', name: 'Pinterest', icon: 'Image', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
+  { id: '10', name: 'Reddit', icon: 'MessageSquare', tier: 'SOFT', limit: 2, used: 0, weekStartDate: Date.now(), isLocked: false },
   { id: '11', name: 'Adult Content', icon: 'AlertTriangle', tier: 'HARD', limit: 0, used: 0, weekStartDate: Date.now(), isLocked: false },
   { id: '12', name: '18+ Sites', icon: 'Skull', tier: 'HARD', limit: 0, used: 0, weekStartDate: Date.now(), isLocked: false },
 ];

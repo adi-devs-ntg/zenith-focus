@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+﻿import React, { useState, useMemo } from 'react';
 import { 
     Calendar, Clock, Send, Sparkles, CheckCircle2, 
     Trash2, Play, Bell, AlertCircle, Plus, ChevronRight,
@@ -138,7 +138,7 @@ export const Scheduler: React.FC<SchedulerProps> = ({
     const categories = [
         { id: 'focus', label: 'Deep Focus', icon: Timer, color: 'text-indigo-400 border-indigo-500/30 bg-indigo-500/10' },
         { id: 'study', label: 'Study & Read', icon: BookOpen, color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/10' },
-        { id: 'work', label: 'Execution', icon: Briefcase, color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' },
+        { id: 'work', label: 'Execution', icon: Briefcase, color: 'text-[#a3e635] border-[#a3e635]/30 bg-[#a3e635]/10' },
         { id: 'habit', label: 'Habit Routine', icon: Dumbbell, color: 'text-purple-400 border-purple-500/30 bg-purple-500/10' },
         { id: 'break', label: 'Rest / Reset', icon: Coffee, color: 'text-amber-400 border-amber-500/30 bg-amber-500/10' },
         { id: 'urgent', label: 'Critical Target', icon: AlertOctagon, color: 'text-rose-400 border-rose-500/30 bg-rose-500/10' },
@@ -171,7 +171,7 @@ export const Scheduler: React.FC<SchedulerProps> = ({
                 <div className="bg-white/[0.03] hover:bg-white/[0.05] border border-white/10 backdrop-blur-xl rounded-2xl p-4 flex items-center justify-between transition-all">
                     <div>
                         <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 block font-semibold">Armed Alerts</span>
-                        <div className="text-xl font-bold text-white mt-0.5">{stats.upcomingToday} <span className="text-xs text-emerald-400/80 font-normal">Ready to strike</span></div>
+                        <div className="text-xl font-bold text-white mt-0.5">{stats.upcomingToday} <span className="text-xs text-[#a3e635]/80 font-normal">Ready to strike</span></div>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-center text-zinc-300">
                         <Bell size={16} />
@@ -302,7 +302,7 @@ export const Scheduler: React.FC<SchedulerProps> = ({
 
                         {creationFeedback && (
                             <div className="p-3 bg-white/[0.04] border border-white/10 rounded-xl text-xs text-zinc-200 flex items-center gap-2">
-                                <Check size={14} className="text-emerald-400 shrink-0" />
+                                <Check size={14} className="text-[#a3e635] shrink-0" />
                                 <span>{creationFeedback}</span>
                             </div>
                         )}

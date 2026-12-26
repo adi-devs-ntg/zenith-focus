@@ -1,104 +1,122 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  PencilLine, Calendar, Clock, Smile, Meh, Frown, Zap, 
-  Heart, Tag, Save, X, Plus, Sparkles, BookOpen, Trash2, Search, 
-  Sun, CheckCircle2, Feather, Flame, Edit3, Activity, TrendingUp
+﻿import React, { useState, useEffect, useMemo } from 'react';
+import { motion } from 'framer-motion';
+import {
+  PencilLine,
+  Smile,
+  Meh,
+  Frown,
+  Zap,
+  Heart,
+  Save,
+  X,
+  Sparkles,
+  BookOpen,
+  Trash2,
+  Search,
+  Sun,
+  CheckCircle2,
+  Feather,
+  Flame,
+  Edit3,
+  TrendingUp,
+  Lightbulb,
+  AlertTriangle,
+  Target,
+  Brain,
+  ListTodo,
+  Check,
 } from 'lucide-react';
 import { JournalEntry } from '../types';
+import { SectionHeader } from './SectionHeader';
+
+const PLANNER_STORAGE_KEY = 'zenith_not_another_planner_v2';
+
+interface JournalTodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+const loadPlannerTodos = (): JournalTodoItem[] => {
+  try {
+    const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.theList) ? parsed.theList : [];
+  } catch {
+    return [];
+  }
+};
+
+const savePlannerTodos = (items: JournalTodoItem[]) => {
+  try {
+    const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    localStorage.setItem(PLANNER_STORAGE_KEY, JSON.stringify({ ...parsed, theList: items }));
+  } catch {
+    // ignore storage errors
+  }
+};
 
 interface JournalViewProps {
   entries?: JournalEntry[];
   onSave: (entry: Omit<JournalEntry, 'id' | 'timestamp'> & { id?: string }) => void;
   onDelete?: (id: string) => void;
   onCancel: () => void;
+  isBlackText?: boolean;
 }
 
 interface MoodConfig {
   id: string;
   label: string;
   icon: React.ElementType;
-  gradient: string;
-  border: string;
-  text: string;
-  badgeBg: string;
   quote: string;
 }
 
-// Minimalist, elegant mood settings - non-harsh, clear aesthetic
+const CARD_DARK_CLASS =
+  'rounded-[22px] border border-white/[0.1] hover:border-[#FF5B1F]/28 bg-[#120F0D]/55 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_44px_rgba(0,0,0,0.38)]';
+
+const CARD_LIGHT_CLASS =
+  'rounded-[22px] border border-black/[0.08] hover:border-[#FF5B1F]/35 bg-white/75 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_10px_28px_rgba(15,12,10,0.06)]';
+
+const CONDENSED_FONT: React.CSSProperties = {
+  fontFamily: '"Barlow Condensed", "Outfit", sans-serif',
+};
+
 const MOODS: MoodConfig[] = [
-  { 
-    id: 'Electric',
-    label: 'Electric', 
-    icon: Zap, 
-    gradient: 'from-purple-500/10 to-transparent', 
-    border: 'border-purple-500/30 hover:border-purple-500/50', 
-    text: 'text-purple-300', 
-    badgeBg: 'bg-purple-500/10 text-purple-300 border-purple-500/20',
-    quote: 'High cognitive flow & creative drive.'
-  },
-  { 
-    id: 'Excellent',
-    label: 'Excellent', 
-    icon: Sparkles, 
-    gradient: 'from-emerald-500/10 to-transparent', 
-    border: 'border-emerald-500/30 hover:border-emerald-500/50', 
-    text: 'text-emerald-300', 
-    badgeBg: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20',
-    quote: 'Thriving, balanced, and productive.'
-  },
-  { 
-    id: 'Centered',
-    label: 'Centered', 
-    icon: Heart, 
-    gradient: 'from-cyan-500/10 to-transparent', 
-    border: 'border-cyan-500/30 hover:border-cyan-500/50', 
-    text: 'text-cyan-300', 
-    badgeBg: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20',
-    quote: 'Calm clarity and mindful focus.'
-  },
-  { 
-    id: 'Neutral',
-    label: 'Neutral', 
-    icon: Meh, 
-    gradient: 'from-amber-500/10 to-transparent', 
-    border: 'border-amber-500/30 hover:border-amber-500/50', 
-    text: 'text-amber-300', 
-    badgeBg: 'bg-amber-500/10 text-amber-300 border-amber-500/20',
-    quote: 'Balanced baseline frame.'
-  },
-  { 
-    id: 'Melancholy',
-    label: 'Melancholy', 
-    icon: Frown, 
-    gradient: 'from-blue-500/10 to-transparent', 
-    border: 'border-blue-500/30 hover:border-blue-500/50', 
-    text: 'text-blue-300', 
-    badgeBg: 'bg-blue-500/10 text-blue-300 border-blue-500/20',
-    quote: 'Reflective solitude or low energy.'
-  },
-  { 
-    id: 'Intense',
-    label: 'Intense', 
-    icon: Flame, 
-    gradient: 'from-rose-500/10 to-transparent', 
-    border: 'border-rose-500/30 hover:border-rose-500/50', 
-    text: 'text-rose-300', 
-    badgeBg: 'bg-rose-500/10 text-rose-300 border-rose-500/20',
-    quote: 'High pressure or sharp focus.'
-  },
+  { id: 'Electric', label: 'Electric', icon: Zap, quote: 'High cognitive flow and creative drive.' },
+  { id: 'Excellent', label: 'Excellent', icon: Sparkles, quote: 'Thriving, balanced, and productive.' },
+  { id: 'Centered', label: 'Centered', icon: Heart, quote: 'Calm clarity and mindful focus.' },
+  { id: 'Neutral', label: 'Neutral', icon: Meh, quote: 'Balanced baseline frame.' },
+  { id: 'Melancholy', label: 'Melancholy', icon: Frown, quote: 'Reflective solitude or low energy.' },
+  { id: 'Intense', label: 'Intense', icon: Flame, quote: 'High pressure or sharp focus.' },
 ];
 
-const PRESET_TAGS = ['#deepwork', '#breakthrough', '#mindset', '#gratitude', '#wins', '#learning', '#clarity', '#ideas'];
-
-const PROMPT_SUGGESTIONS = [
-  { label: '💡 Breakthrough', snippet: '\n\n### 💡 Key Breakthrough\n- ' },
-  { label: '🚧 Blockers', snippet: '\n\n### 🚧 Focus Blockers\n- ' },
-  { label: '🎯 Priorities', snippet: '\n\n### 🎯 Top Priorities for Tomorrow\n1. \n2. \n3. ' },
-  { label: '🌿 Mindset', snippet: '\n\n### 🌿 Mindset Note\n- ' },
+const PROMPT_SUGGESTIONS: { label: string; icon: React.ElementType; snippet: string }[] = [
+  { label: 'Breakthrough', icon: Lightbulb, snippet: '\n\n### Key Breakthrough\n- ' },
+  { label: 'Blockers', icon: AlertTriangle, snippet: '\n\n### Focus Blockers\n- ' },
+  { label: 'Priorities', icon: Target, snippet: '\n\n### Top Priorities for Tomorrow\n1. \n2. \n3. ' },
+  { label: 'Mindset', icon: Brain, snippet: '\n\n### Mindset Note\n- ' },
 ];
 
-export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, onDelete, onCancel }) => {
+export const JournalView: React.FC<JournalViewProps> = ({
+  entries = [],
+  onSave,
+  onDelete,
+  onCancel,
+  isBlackText = false,
+}) => {
+  const isLight = Boolean(isBlackText);
+  const cardClass = isLight ? CARD_LIGHT_CLASS : CARD_DARK_CLASS;
+  const headingClass = isLight ? 'text-zinc-900' : 'text-zinc-200';
+  const primaryTextClass = isLight ? 'text-zinc-900' : 'text-white';
+  const mutedClass = isLight ? 'text-zinc-500' : 'text-zinc-400';
+  const subtleClass = isLight ? 'text-zinc-500' : 'text-zinc-500';
+  const dividerClass = isLight ? 'border-black/[0.08]' : 'border-white/[0.06]';
+  const fieldClass = isLight
+    ? 'bg-white/75 border border-black/[0.08] focus:border-[#FF5B1F]/55 text-zinc-900 placeholder:text-zinc-400'
+    : 'bg-black/35 border border-white/[0.08] focus:border-[#FF5B1F]/45 text-zinc-100 placeholder:text-zinc-500';
+
   const [activeTab, setActiveTab] = useState<'write' | 'archive'>('write');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
 
@@ -106,11 +124,10 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
   const [selectedMood, setSelectedMood] = useState('Excellent');
   const [gratitude, setGratitude] = useState(['', '', '']);
   const [notes, setNotes] = useState('');
-  const [tags, setTags] = useState<string[]>(['#deepwork']);
-  const [customTagInput, setCustomTagInput] = useState('');
+  const [todos, setTodos] = useState<JournalTodoItem[]>(loadPlannerTodos);
+  const [todoInput, setTodoInput] = useState('');
   const [currentTime, setCurrentTime] = useState(new Date());
-  
-  // Archive filter states
+
   const [searchQuery, setSearchQuery] = useState('');
   const [moodFilter, setMoodFilter] = useState<string>('ALL');
 
@@ -119,12 +136,16 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
     return () => clearInterval(timer);
   }, []);
 
-  const handleStartNewReflection = () => {
+  const resetForm = () => {
     setEditingEntryId(null);
     setFeeling('');
+    setSelectedMood('Excellent');
     setGratitude(['', '', '']);
     setNotes('');
-    setTags(['#deepwork']);
+  };
+
+  const handleStartNewReflection = () => {
+    resetForm();
     setActiveTab('write');
   };
 
@@ -133,520 +154,604 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
     setNotes(entry.notes || '');
     setFeeling(entry.feeling || '');
     setSelectedMood(entry.mood || 'Excellent');
-    setGratitude(
-      entry.gratitude && entry.gratitude.length === 3 
-        ? entry.gratitude 
-        : [entry.gratitude?.[0] || '', entry.gratitude?.[1] || '', entry.gratitude?.[2] || '']
-    );
-    setTags(entry.tags && entry.tags.length > 0 ? entry.tags : ['#deepwork']);
+    setGratitude([entry.gratitude?.[0] || '', entry.gratitude?.[1] || '', entry.gratitude?.[2] || '']);
     setActiveTab('write');
   };
 
   const handleGratitudeChange = (index: number, value: string) => {
-    const newGratitude = [...gratitude];
-    newGratitude[index] = value;
-    setGratitude(newGratitude);
+    setGratitude((prev) => prev.map((g, i) => (i === index ? value : g)));
   };
 
-  const toggleTag = (tag: string) => {
-    if (tags.includes(tag)) {
-      setTags(tags.filter(t => t !== tag));
-    } else {
-      setTags([...tags, tag]);
-    }
+  const updateTodos = (next: JournalTodoItem[]) => {
+    setTodos(next);
+    savePlannerTodos(next);
   };
 
-  const handleAddCustomTag = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && customTagInput.trim()) {
-      e.preventDefault();
-      const formatted = customTagInput.trim().startsWith('#') ? customTagInput.trim() : `#${customTagInput.trim()}`;
-      if (!tags.includes(formatted)) {
-        setTags([...tags, formatted]);
-      }
-      setCustomTagInput('');
-    }
+  const handleAddTodo = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!todoInput.trim()) return;
+    updateTodos([...todos, { id: `l-${Date.now()}`, text: todoInput.trim(), done: false }]);
+    setTodoInput('');
   };
 
   const handleSave = () => {
-    if (!notes.trim() && gratitude.every(g => !g.trim()) && !feeling.trim()) {
+    if (!notes.trim() && gratitude.every((g) => !g.trim()) && !feeling.trim()) {
       alert('Please add some thoughts or gratitude points before saving.');
       return;
     }
 
+    const now = new Date();
+    const pad = (n: number) => n.toString().padStart(2, '0');
     onSave({
       id: editingEntryId || undefined,
-      date: new Date().toISOString().split('T')[0],
+      date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
       feeling,
       mood: selectedMood,
-      gratitude: gratitude.filter(g => g.trim() !== ''),
+      gratitude: gratitude.filter((g) => g.trim() !== ''),
       notes,
-      tags
+      tags: [],
     });
 
-    // Reset form & view archive
-    setEditingEntryId(null);
-    setFeeling('');
-    setGratitude(['', '', '']);
-    setNotes('');
-    setTags(['#deepwork']);
+    resetForm();
     setActiveTab('archive');
   };
 
-  const appendPromptSnippet = (snippet: string) => {
-    setNotes(prev => prev + snippet);
-  };
-
-  // Compute word and char stats
   const wordCount = useMemo(() => {
     const trimmed = notes.trim();
     return trimmed ? trimmed.split(/\s+/).length : 0;
   }, [notes]);
 
-  const readingTime = useMemo(() => {
-    return Math.max(1, Math.ceil(wordCount / 200));
-  }, [wordCount]);
+  const readingTime = Math.max(1, Math.ceil(wordCount / 200));
 
-  // Filtered Archive Entries
   const filteredEntries = useMemo(() => {
-    return entries.filter(entry => {
-      const matchesSearch = 
-        !searchQuery || 
-        entry.notes.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        entry.feeling.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        entry.gratitude.some(g => g.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        entry.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()));
-
+    const q = searchQuery.toLowerCase();
+    return entries.filter((entry) => {
+      const matchesSearch =
+        !q ||
+        entry.notes.toLowerCase().includes(q) ||
+        entry.feeling.toLowerCase().includes(q) ||
+        entry.gratitude.some((g) => g.toLowerCase().includes(q)) ||
+        entry.tags.some((t) => t.toLowerCase().includes(q));
       const matchesMood = moodFilter === 'ALL' || entry.mood.toLowerCase() === moodFilter.toLowerCase();
-
       return matchesSearch && matchesMood;
     });
   }, [entries, searchQuery, moodFilter]);
 
-  // Analytics
-  const totalGratitudesCount = useMemo(() => {
-    return entries.reduce((acc, curr) => acc + (curr.gratitude?.length || 0), 0);
-  }, [entries]);
+  const totalGratitudesCount = useMemo(
+    () => entries.reduce((acc, curr) => acc + (curr.gratitude?.length || 0), 0),
+    [entries]
+  );
 
-  const currentMoodObj = MOODS.find(m => m.label.toLowerCase() === selectedMood.toLowerCase()) || MOODS[0];
+  const currentMoodObj =
+    MOODS.find((m) => m.label.toLowerCase() === selectedMood.toLowerCase()) || MOODS[1];
+
+  const filledGratitudes = gratitude.filter((g) => g.trim() !== '').length;
+  const wordGoalPct = Math.min(100, Math.round((wordCount / 100) * 100));
 
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 10 }}
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      className="w-full h-full text-white px-4 md:px-6 pt-2 pb-6 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-6"
+      className={`preserve-case-scope w-full h-full px-3.5 sm:px-5 py-3 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-3.5 ${primaryTextClass}`}
     >
-      {/* 🌿 MINIMALIST TOP CONTROLS BAR */}
-      <div className="w-full shrink-0 flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-white/10">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-white/[0.04] border border-white/10 rounded-xl flex items-center justify-center text-emerald-400">
-            <PencilLine size={20} />
-          </div>
-          <h2 className="text-lg md:text-xl font-extrabold tracking-tight text-white">
-            Journal & Reflection
-          </h2>
-        </div>
-
-        {/* CONTROLS & NAVIGATION TABS */}
-        <div className="flex items-center gap-2">
-          <div className="flex bg-white/[0.03] p-1 rounded-xl border border-white/10">
-            <button
-              onClick={handleStartNewReflection}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                activeTab === 'write' && !editingEntryId
-                  ? 'bg-white text-black font-bold shadow-sm'
-                  : 'text-gray-400 hover:text-white'
+      {/* UNIFIED SECTION HEADER */}
+      <SectionHeader
+        title="Journal & Reflection"
+        badge={editingEntryId ? 'Editing' : 'Ready'}
+        isLight={isLight}
+        icon={<PencilLine size={18} />}
+        subtitle={
+          <>
+            <span>{currentTime.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span>
+            <span className="opacity-50">·</span>
+            <span className="tabular-nums">{currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          </>
+        }
+        actions={
+          <>
+            <div
+              className={`flex items-center gap-1 p-1 rounded-full border ${
+                isLight ? 'bg-black/[0.04] border-black/[0.08]' : 'bg-black/40 border-white/[0.08]'
               }`}
             >
-              <PencilLine size={13} />
-              <span>New Reflection</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleStartNewReflection}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  activeTab === 'write' && !editingEntryId
+                    ? isLight
+                      ? 'bg-[#FF5B1F] text-white shadow-[0_2px_10px_rgba(255,91,31,0.3)]'
+                      : 'bg-white text-black shadow-sm'
+                    : isLight
+                    ? 'text-zinc-600 hover:text-zinc-900'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <PencilLine size={13} />
+                <span>Write</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('archive')}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  activeTab === 'archive'
+                    ? isLight
+                      ? 'bg-[#FF5B1F] text-white shadow-[0_2px_10px_rgba(255,91,31,0.3)]'
+                      : 'bg-white text-black shadow-sm'
+                    : isLight
+                    ? 'text-zinc-600 hover:text-zinc-900'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <BookOpen size={13} />
+                <span>Archive</span>
+                {entries.length > 0 && (
+                  <span
+                    className={`px-1.5 rounded-full text-[10px] font-mono ${
+                      activeTab === 'archive'
+                        ? isLight
+                          ? 'bg-white/25 text-white font-bold'
+                          : 'bg-black/15 text-black font-bold'
+                        : isLight
+                        ? 'bg-black/[0.08] text-zinc-700'
+                        : 'bg-white/10 text-zinc-300'
+                    }`}
+                  >
+                    {entries.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
             <button
-              onClick={() => setActiveTab('archive')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all relative ${
-                activeTab === 'archive'
-                  ? 'bg-white text-black font-bold shadow-sm'
-                  : 'text-gray-400 hover:text-white'
+              type="button"
+              onClick={onCancel}
+              aria-label="Close Journal"
+              className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
+                isLight
+                  ? 'bg-white/80 hover:bg-white border-black/[0.10] text-zinc-600 hover:text-zinc-900'
+                  : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/10 text-zinc-400 hover:text-white'
               }`}
             >
-              <BookOpen size={13} />
-              <span>Archive</span>
-              {entries.length > 0 && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                  activeTab === 'archive' ? 'bg-black/20 text-black font-bold' : 'bg-white/10 text-gray-300'
-                }`}>
-                  {entries.length}
-                </span>
-              )}
+              <X size={15} />
             </button>
-          </div>
+          </>
+        }
+      />
 
-          <button
-            onClick={onCancel}
-            className="p-2 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-xl text-gray-400 hover:text-white transition-all"
-            title="Close Journal"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </div>
-
-      {/* TIME STAMP & STATUS STRIP */}
-      <div className="w-full bg-white/[0.02] border border-white/10 rounded-2xl p-3.5 mb-8 flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-gray-400 px-6">
-        <div className="flex items-center gap-3">
-          <Calendar size={14} className="text-gray-400" />
-          <span className="text-gray-300 font-medium">
-            {currentTime.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-          </span>
-        </div>
-        <div className="hidden sm:block w-px h-4 bg-white/10" />
-        <div className="flex items-center gap-3">
-          <Clock size={14} className="text-gray-400" />
-          <span className="text-gray-200 font-bold">
-            {currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </span>
-        </div>
-        <div className="hidden sm:block w-px h-4 bg-white/10" />
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span className="text-emerald-400 font-semibold tracking-wider text-[10px] uppercase">
-            {editingEntryId ? 'Editing Entry' : 'Ready'}
-          </span>
-        </div>
-      </div>
-
-      {/* TAB CONTENT: WRITE MODE */}
+      {/* WRITE TAB */}
       {activeTab === 'write' && (
         <motion.div
-          initial={{ opacity: 0, y: 10 }}
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          className="space-y-8"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0"
         >
-          {/* 🌟 1. FULL WIDTH AT THE TOP: DEEP REFLECTION & STREAM OF THOUGHT */}
-          <section className="w-full bg-white/[0.02] border border-white/10 rounded-3xl p-6 md:p-8 shadow-sm flex flex-col justify-between">
-            <div>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                <div>
-                  <div className="flex items-center gap-3">
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-gray-200 flex items-center gap-2">
-                      <Feather size={16} className="text-emerald-400" />
-                      {editingEntryId ? 'Edit Reflection' : 'Deep Reflection'}
-                    </h2>
-                    {editingEntryId && (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
-                        Editing Mode
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-gray-400 mt-1">Express breakthroughs, ideas, or lessons learned today.</p>
-                </div>
-
-                {/* PROMPT QUICK INJECTORS */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  {PROMPT_SUGGESTIONS.map((p, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => appendPromptSnippet(p.snippet)}
-                      className="px-2.5 py-1 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-xl text-[11px] font-medium text-gray-300 hover:text-white transition-all"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+          {/* Left 8 cols: Deep Reflection Editor */}
+          <section className={`lg:col-span-8 ${cardClass} p-5 sm:p-6 flex flex-col justify-between min-h-[460px]`}>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
+                  <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
+                    <Feather size={12} />
+                  </span>
+                  {editingEntryId ? 'Edit Reflection' : 'Deep Reflection'}
+                </h2>
+                <p className={`text-xs mt-1 ${mutedClass}`}>
+                  Express breakthroughs, ideas, or lessons learned today.
+                </p>
               </div>
 
-              {/* TEXT AREA */}
-              <div className="relative rounded-2xl bg-black/40 border border-white/10 p-5 focus-within:border-emerald-500/40 transition-all min-h-[400px] flex flex-col justify-between">
-                <textarea 
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  rows={14}
-                  className="w-full h-full min-h-[330px] bg-transparent outline-none resize-none text-base font-normal tracking-wide text-gray-100 leading-relaxed placeholder:text-gray-600 font-sans"
-                  placeholder="Write freely... What insights, milestones, or thoughts occurred today?"
-                />
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {PROMPT_SUGGESTIONS.map((p) => {
+                  const Icon = p.icon;
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => setNotes((prev) => prev + p.snippet)}
+                      className={`px-2.5 py-1.5 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                        isLight
+                          ? 'bg-white/75 hover:bg-[#FF5B1F]/10 border-black/[0.08] hover:border-[#FF5B1F]/35 text-zinc-700 hover:text-[#C2410C]'
+                          : 'bg-white/[0.04] hover:bg-[#FF5B1F]/15 border-white/[0.08] hover:border-[#FF5B1F]/35 text-zinc-300 hover:text-orange-100'
+                      }`}
+                    >
+                      <Icon size={12} className="text-[#FF5B1F]" />
+                      <span>{p.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-                {/* EDITOR BOTTOM METRICS */}
-                <div className="pt-4 mt-2 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-gray-500">
-                  <div className="flex items-center gap-4">
-                    <span>{wordCount} WORDS</span>
-                    <span>•</span>
-                    <span>{notes.length} CHARS</span>
-                    <span>•</span>
-                    <span>EST. {readingTime} MIN READ</span>
+            <div
+              className={`flex-1 rounded-2xl border p-4 flex flex-col justify-between transition-colors ${
+                isLight
+                  ? 'bg-white/65 border-black/[0.08] focus-within:border-[#FF5B1F]/50 shadow-[inset_0_1px_4px_rgba(0,0,0,0.03)]'
+                  : 'bg-black/30 border-white/[0.07] focus-within:border-[#FF5B1F]/45'
+              }`}
+            >
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={12}
+                className={`w-full flex-1 min-h-[280px] !bg-transparent !border-0 !shadow-none !backdrop-blur-none outline-none resize-none text-[15px] leading-relaxed font-sans ${
+                  isLight ? 'text-zinc-900 placeholder:text-zinc-400' : 'text-zinc-100 placeholder:text-zinc-500'
+                }`}
+                placeholder="Write freely... What insights, milestones, or thoughts occurred today?"
+              />
+              <div className={`pt-3 mt-3 border-t flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono ${dividerClass} ${subtleClass}`}>
+                <div className="flex items-center gap-3">
+                  <span>{wordCount} words</span>
+                  <span>·</span>
+                  <span>{notes.length} chars</span>
+                  <span>·</span>
+                  <span>{readingTime} min read</span>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <div className={`w-20 h-1.5 rounded-full overflow-hidden ${isLight ? 'bg-black/[0.07]' : 'bg-white/[0.08]'}`}>
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#FF9B6A] to-[#FF5B1F] transition-all duration-300"
+                        style={{ width: `${wordGoalPct}%` }}
+                      />
+                    </div>
+                    <span className="text-[10px] tabular-nums">{wordGoalPct}%</span>
                   </div>
                   {notes.trim().length > 0 && (
-                    <span className="text-emerald-400 font-semibold flex items-center gap-1">
-                      <CheckCircle2 size={12} /> Draft Active
+                    <span className="text-[#FF5B1F] font-semibold flex items-center gap-1">
+                      <CheckCircle2 size={12} /> Draft active
                     </span>
                   )}
                 </div>
               </div>
             </div>
+
+            <div className="flex items-center justify-between gap-3 pt-4">
+              <button
+                type="button"
+                onClick={onCancel}
+                className={`px-5 py-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                  isLight
+                    ? 'bg-white/80 hover:bg-white border-black/[0.10] text-zinc-700 hover:text-zinc-900'
+                    : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/10 text-zinc-300 hover:text-white'
+                }`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                className="flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs tracking-wide shadow-[0_0_20px_rgba(255,91,31,0.35)] active:scale-95 transition-all cursor-pointer"
+              >
+                <Save size={14} />
+                <span>{editingEntryId ? 'Update Reflection' : 'Save Reflection'}</span>
+              </button>
+            </div>
           </section>
 
-          {/* 🌟 2. BELOW REFLECTION: 2-COLUMN GRID (EMOTIONAL STATE ON LEFT, GRATITUDE & TAGS ON RIGHT) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            {/* LEFT 7 COLS: EMOTIONAL STATE & ENERGY + CORE STATE NOTE */}
-            <div className="lg:col-span-7 space-y-8 flex flex-col justify-between">
-              {/* MOOD SELECTOR SECTION */}
-              <section className="bg-white/[0.02] border border-white/10 rounded-3xl p-6 md:p-8 shadow-sm flex-1 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-6">
-                    <div>
-                      <h2 className="text-sm font-bold uppercase tracking-wider text-gray-200 flex items-center gap-2">
-                        <Smile size={16} className="text-emerald-400" />
-                        Emotional State & Energy
-                      </h2>
-                      <p className="text-xs text-gray-400 mt-1">Select the state that best matches your current mental frame.</p>
-                    </div>
-                    <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${currentMoodObj.badgeBg}`}>
-                      {selectedMood}
+          {/* Right 4 cols: Mood, Gratitude, Tags & Session Snapshot */}
+          <div className="lg:col-span-4 flex flex-col gap-4">
+            {/* Emotional State */}
+            <section className={`${cardClass} p-5 space-y-3.5`}>
+              <div className="flex items-center justify-between">
+                <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
+                  <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
+                    <Smile size={12} />
+                  </span>
+                  Emotional State
+                </h2>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    isLight
+                      ? 'bg-[#FF5B1F]/10 text-[#C2410C] border-[#FF5B1F]/30'
+                      : 'bg-[#FF5B1F]/15 text-[#FF8A5B] border-[#FF5B1F]/30'
+                  }`}
+                >
+                  {selectedMood}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {MOODS.map((m) => {
+                  const isSelected = selectedMood.toLowerCase() === m.label.toLowerCase();
+                  const Icon = m.icon;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedMood(m.label)}
+                      className={`p-3 rounded-2xl border transition-all flex flex-col items-center justify-center gap-1.5 cursor-pointer ${
+                        isSelected
+                          ? isLight
+                            ? 'bg-[#FF5B1F]/12 border-[#FF5B1F]/45 text-[#9A3412] shadow-[0_4px_14px_rgba(255,91,31,0.14)]'
+                            : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/45 text-white shadow-[0_0_16px_rgba(255,91,31,0.16)]'
+                          : isLight
+                          ? 'bg-white/60 border-black/[0.07] text-zinc-600 hover:border-[#FF5B1F]/35 hover:text-zinc-900'
+                          : 'bg-white/[0.025] border-white/[0.07] text-zinc-400 hover:border-white/20 hover:text-white'
+                      }`}
+                    >
+                      <Icon size={17} className={isSelected ? 'text-[#FF5B1F]' : ''} />
+                      <span className="text-[11px] font-medium">{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p
+                className={`text-[11px] rounded-xl px-3 py-2 flex items-center gap-2 border ${
+                  isLight
+                    ? 'bg-[#FF5B1F]/[0.06] border-[#FF5B1F]/20 text-zinc-700'
+                    : 'bg-black/30 border-white/[0.06] text-zinc-400'
+                }`}
+              >
+                <Sparkles size={12} className="text-[#FF5B1F] shrink-0" />
+                <span>{currentMoodObj.quote}</span>
+              </p>
+
+              <input
+                type="text"
+                value={feeling}
+                onChange={(e) => setFeeling(e.target.value)}
+                placeholder="Core state note (optional)..."
+                className={`w-full px-3.5 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+              />
+            </section>
+
+            {/* Gratitude Anchors */}
+            <section className={`${cardClass} p-5 space-y-3`}>
+              <div className="flex items-center justify-between">
+                <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
+                  <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
+                    <Sun size={12} />
+                  </span>
+                  Gratitude Anchors
+                </h2>
+                <span className={`text-[10px] font-mono tabular-nums ${subtleClass}`}>
+                  {filledGratitudes}/3 pillars
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex items-center gap-2.5">
+                    <span
+                      className={`w-6 h-6 rounded-lg font-mono font-bold text-[10px] flex items-center justify-center shrink-0 border ${
+                        gratitude[i].trim()
+                          ? 'bg-[#FF5B1F] border-[#FF5B1F] text-white'
+                          : isLight
+                          ? 'bg-[#FF5B1F]/10 border-[#FF5B1F]/25 text-[#C2410C]'
+                          : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/25 text-[#FF8A5B]'
+                      }`}
+                    >
+                      0{i + 1}
                     </span>
+                    <input
+                      type="text"
+                      value={gratitude[i]}
+                      onChange={(e) => handleGratitudeChange(i, e.target.value)}
+                      placeholder={
+                        i === 0
+                          ? 'A win or obstacle overcome...'
+                          : i === 1
+                          ? 'A person or helpful insight...'
+                          : 'A simple comfort or routine...'
+                      }
+                      className={`flex-1 px-3 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+                    />
                   </div>
+                ))}
+              </div>
+            </section>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 md:gap-4 mb-6">
-                    {MOODS.map((m) => {
-                      const isSelected = selectedMood.toLowerCase() === m.label.toLowerCase();
-                      const Icon = m.icon;
-                      return (
-                        <button
-                          key={m.id}
-                          onClick={() => setSelectedMood(m.label)}
-                          className={`relative group p-4 rounded-2xl border transition-all flex flex-col items-center justify-center gap-3 text-center ${
-                            isSelected
-                              ? `bg-white/[0.06] ${m.border} scale-[1.02]`
-                              : 'bg-white/[0.02] border-white/5 text-gray-400 hover:border-white/20 hover:bg-white/[0.04] hover:text-white'
-                          }`}
-                        >
-                          <div className={`p-2.5 rounded-xl transition-all ${
-                            isSelected ? 'bg-white/10 ' + m.text : 'bg-white/5 text-gray-400 group-hover:text-white'
-                          }`}>
-                            <Icon size={20} />
-                          </div>
-                          <span className={`text-xs font-semibold ${isSelected ? 'text-white' : ''}`}>
-                            {m.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+            {/* To-Do List (synced with Dashboard) */}
+            <section className={`${cardClass} p-5 space-y-3 flex-1 flex flex-col min-h-[180px]`}>
+              <div className="flex items-center justify-between">
+                <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
+                  <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
+                    <ListTodo size={12} />
+                  </span>
+                  To-Do List
+                </h2>
+                <span className={`text-[10px] font-mono tabular-nums ${subtleClass}`}>
+                  {todos.filter((t) => !t.done).length} open
+                </span>
+              </div>
 
-                  {/* Selected Mood Insight Quote */}
-                  <div className="p-3.5 rounded-2xl bg-black/30 border border-white/5 flex items-center gap-3 text-xs text-gray-400 font-mono">
-                    <Sparkles size={14} className="text-emerald-400 shrink-0" />
-                    <span>{currentMoodObj.quote}</span>
-                  </div>
-                </div>
-
-                {/* EMOTIONAL SUMMARY DETAIL INPUT */}
-                <div className="mt-6 pt-6 border-t border-white/10">
-                  <label className="text-xs font-medium text-gray-300 uppercase tracking-wider block mb-2">
-                    Core State Note (Optional)
-                  </label>
-                  <input 
-                    type="text"
-                    value={feeling}
-                    onChange={(e) => setFeeling(e.target.value)}
-                    className="w-full bg-black/40 border border-white/10 px-4 py-2.5 rounded-xl outline-none focus:border-emerald-500/40 transition-all text-sm text-gray-200 placeholder:text-gray-600 font-sans"
-                    placeholder="e.g., Feeling focused after finishing the core module..."
-                  />
-                </div>
-              </section>
-            </div>
-
-            {/* RIGHT 5 COLS: GRATITUDE ANCHORS & TAGS */}
-            <div className="lg:col-span-5 space-y-8 flex flex-col justify-between">
-              {/* GRATITUDE ANCHORS */}
-              <section className="bg-white/[0.02] border border-white/10 rounded-3xl p-6 md:p-8 shadow-sm flex-1 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between mb-6">
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-gray-200 flex items-center gap-2">
-                      <Sun size={16} className="text-amber-400" />
-                      Gratitude Anchors
-                    </h2>
-                    <span className="text-[10px] font-mono text-gray-400 bg-white/5 px-2 py-0.5 rounded-full border border-white/10">
-                      3 PILLARS
-                    </span>
-                  </div>
-                  <p className="text-xs text-gray-400 mb-6">Anchor 3 specific things you are grateful for right now.</p>
-
-                  <div className="space-y-4">
-                    {[0, 1, 2].map((i) => (
-                      <div key={i} className="group relative">
-                        <div className="flex items-center gap-3">
-                          <span className="w-7 h-7 rounded-xl bg-white/5 border border-white/10 text-amber-300 font-mono font-semibold text-xs flex items-center justify-center shrink-0">
-                            0{i + 1}
-                          </span>
-                          <input 
-                            type="text"
-                            value={gratitude[i]}
-                            onChange={(e) => handleGratitudeChange(i, e.target.value)}
-                            className="flex-1 bg-black/40 border border-white/10 focus:border-amber-500/40 px-4 py-2.5 rounded-xl outline-none transition-all text-sm font-medium text-gray-200 placeholder:text-gray-600 font-sans"
-                            placeholder={
-                              i === 0 ? "1. A win or obstacle overcome..." :
-                              i === 1 ? "2. A person or helpful insight..." :
-                              "3. A simple comfort or routine..."
-                            }
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* TAGS & CATEGORIZATION */}
-                <div className="mt-8 pt-6 border-t border-white/10">
-                  <label className="text-xs font-medium text-gray-300 uppercase tracking-wider block mb-3 flex items-center gap-2">
-                    <Tag size={13} className="text-gray-400" />
-                    Categorization Tags
-                  </label>
-
-                  {/* ACTIVE TAGS */}
-                  <div className="flex flex-wrap gap-2 mb-3">
-                    {tags.map(t => (
-                      <span key={t} className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-white/[0.05] border border-white/10 text-gray-300 rounded-lg text-xs font-mono">
-                        {t}
-                        <button onClick={() => toggleTag(t)} className="hover:text-white ml-1">
-                          <X size={12} />
-                        </button>
+              <div className="flex-1 overflow-y-auto no-scrollbar space-y-1 max-h-[160px] pr-0.5">
+                {todos.length > 0 ? (
+                  todos.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`flex items-center justify-between gap-2.5 py-2 px-1.5 -mx-1.5 rounded-xl border-b border-dashed last:border-b-0 group transition-colors ${dividerClass} ${
+                        isLight ? 'hover:bg-black/[0.03]' : 'hover:bg-white/[0.035]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateTodos(todos.map((t) => (t.id === item.id ? { ...t, done: !t.done } : t)))
+                        }
+                        aria-label={`Toggle ${item.text}`}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
+                          item.done
+                            ? 'bg-[#FF5B1F] border-[#FF5B1F] text-white'
+                            : isLight
+                            ? 'bg-white/70 border-black/20 hover:border-[#FF5B1F]/70'
+                            : 'bg-transparent border-white/20 hover:border-[#FF5B1F]/70'
+                        }`}
+                      >
+                        {item.done && <Check size={11} strokeWidth={3} />}
+                      </button>
+                      <span
+                        className={`text-xs flex-1 truncate ${
+                          item.done ? `${subtleClass} line-through` : isLight ? 'text-zinc-800' : 'text-zinc-100'
+                        }`}
+                      >
+                        {item.text}
                       </span>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => updateTodos(todos.filter((t) => t.id !== item.id))}
+                        aria-label={`Delete ${item.text}`}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-zinc-500 hover:text-rose-500 transition-all cursor-pointer shrink-0"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className={`text-[11px] py-4 text-center ${subtleClass}`}>
+                    No tasks yet. Add one below.
                   </div>
+                )}
+              </div>
 
-                  {/* PRESET TAG CHIPS */}
-                  <div className="flex flex-wrap gap-1.5 mb-4">
-                    {PRESET_TAGS.map(pt => {
-                      const isSelected = tags.includes(pt);
-                      return (
-                        <button
-                          key={pt}
-                          onClick={() => toggleTag(pt)}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-mono transition-all ${
-                            isSelected 
-                              ? 'bg-white/10 text-white border border-white/20' 
-                              : 'bg-white/[0.02] text-gray-400 border border-white/5 hover:bg-white/5 hover:text-white'
-                          }`}
-                        >
-                          {pt}
-                        </button>
-                      );
-                    })}
+              <form onSubmit={handleAddTodo} className="shrink-0">
+                <input
+                  type="text"
+                  value={todoInput}
+                  onChange={(e) => setTodoInput(e.target.value)}
+                  placeholder="Add a task and press Enter..."
+                  className={`w-full px-3 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+                />
+              </form>
+            </section>
+
+            {/* Reflection Summary Snapshot */}
+            <section className={`${cardClass} p-4 shrink-0`}>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div
+                  className={`rounded-xl py-2.5 px-2 border ${
+                    isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
+                  }`}
+                >
+                  <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                    {entries.length}
                   </div>
-
-                  {/* CUSTOM TAG INPUT */}
-                  <input
-                    type="text"
-                    value={customTagInput}
-                    onChange={(e) => setCustomTagInput(e.target.value)}
-                    onKeyDown={handleAddCustomTag}
-                    placeholder="Type tag and press Enter..."
-                    className="w-full bg-black/40 border border-white/10 px-3 py-2 rounded-xl text-xs outline-none focus:border-white/30 text-gray-200 placeholder:text-gray-600 font-mono"
-                  />
+                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Entries</div>
                 </div>
-              </section>
-            </div>
-          </div>
-
-          {/* BOTTOM SAVE & ACTION BAR */}
-          <div className="flex items-center justify-between gap-4 pt-4 pb-12">
-            <button 
-              onClick={onCancel}
-              className="px-6 py-3 bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 rounded-xl text-xs font-semibold text-gray-400 hover:text-white transition-all"
-            >
-              Cancel
-            </button>
-
-            <button 
-              onClick={handleSave}
-              className="flex items-center justify-center gap-2 px-8 py-3.5 bg-white text-black font-bold text-xs uppercase tracking-wider rounded-2xl hover:bg-gray-200 active:scale-95 transition-all shadow-md"
-            >
-              <Save size={16} /> 
-              <span>{editingEntryId ? 'Update Reflection' : 'Save Reflection'}</span>
-            </button>
+                <div
+                  className={`rounded-xl py-2.5 px-2 border ${
+                    isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
+                  }`}
+                >
+                  <div style={CONDENSED_FONT} className="text-2xl font-black leading-none tabular-nums text-[#FF5B1F]">
+                    {totalGratitudesCount}
+                  </div>
+                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Gratitude</div>
+                </div>
+                <div
+                  className={`rounded-xl py-2.5 px-2 border ${
+                    isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
+                  }`}
+                >
+                  <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                    {wordCount}
+                  </div>
+                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Words</div>
+                </div>
+              </div>
+            </section>
           </div>
         </motion.div>
       )}
 
-      {/* TAB CONTENT: ARCHIVE MODE */}
+      {/* ARCHIVE TAB */}
       {activeTab === 'archive' && (
         <motion.div
-          initial={{ opacity: 0, y: 10 }}
+          initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          className="space-y-8 font-sans"
+          className="space-y-4"
         >
-          {/* ARCHIVE STATS SUMMARY BANNER */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 text-emerald-400 flex items-center justify-center">
-                <BookOpen size={20} />
+            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+              <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
+                <BookOpen size={18} />
               </div>
               <div>
-                <span className="text-xl font-bold font-mono text-white">{entries.length}</span>
-                <span className="text-xs text-gray-400 block font-medium">Reflections Saved</span>
+                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                  {entries.length}
+                </div>
+                <span className={`text-xs ${mutedClass}`}>Reflections saved</span>
               </div>
             </div>
 
-            <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 text-amber-400 flex items-center justify-center">
-                <Sun size={20} />
+            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+              <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
+                <Sun size={18} />
               </div>
               <div>
-                <span className="text-xl font-bold font-mono text-white">{totalGratitudesCount}</span>
-                <span className="text-xs text-gray-400 block font-medium">Gratitude Anchors</span>
+                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                  {totalGratitudesCount}
+                </div>
+                <span className={`text-xs ${mutedClass}`}>Gratitude anchors</span>
               </div>
             </div>
 
-            <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/10 text-blue-400 flex items-center justify-center">
-                <TrendingUp size={20} />
+            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+              <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
+                <TrendingUp size={18} />
               </div>
               <div>
-                <span className="text-xl font-bold font-mono text-white">Active</span>
-                <span className="text-xs text-gray-400 block font-medium">Reflection Cycle</span>
+                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none ${primaryTextClass}`}>
+                  Active
+                </div>
+                <span className={`text-xs ${mutedClass}`}>Reflection cycle</span>
               </div>
             </div>
           </div>
 
-          {/* SEARCH & FILTER CONTROLS */}
-          <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
-            {/* SEARCH INPUT */}
+          <div className={`${cardClass} p-4 flex flex-col sm:flex-row items-center justify-between gap-3`}>
             <div className="relative w-full sm:w-80">
-              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input 
+              <Search size={14} className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${mutedClass}`} />
+              <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search reflections..."
-                className="w-full bg-black/40 border border-white/10 pl-10 pr-4 py-2 rounded-xl text-xs text-gray-200 outline-none focus:border-white/30 transition-all font-mono"
+                className={`w-full pl-9 pr-8 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
               />
               {searchQuery && (
-                <button onClick={() => setSearchQuery('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className={`absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer ${mutedClass}`}
+                >
                   <X size={13} />
                 </button>
               )}
             </div>
 
-            {/* MOOD FILTER CHIPS */}
-            <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
               <button
+                type="button"
                 onClick={() => setMoodFilter('ALL')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all shrink-0 ${
+                className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition-all cursor-pointer border ${
                   moodFilter === 'ALL'
-                    ? 'bg-white text-black font-bold'
-                    : 'bg-white/[0.03] text-gray-400 border border-white/5 hover:text-white'
+                    ? isLight
+                      ? 'bg-[#FF5B1F] text-white border-[#FF5B1F] font-semibold'
+                      : 'bg-white text-black border-white font-semibold'
+                    : isLight
+                    ? 'bg-white/70 text-zinc-600 border-black/[0.08] hover:text-zinc-900'
+                    : 'bg-white/[0.04] text-zinc-400 hover:text-white border-white/[0.07]'
                 }`}
               >
-                All Moods
+                All moods
               </button>
-              {MOODS.map(m => (
+              {MOODS.map((m) => (
                 <button
                   key={m.id}
+                  type="button"
                   onClick={() => setMoodFilter(m.label)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all shrink-0 ${
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition-all cursor-pointer border ${
                     moodFilter.toLowerCase() === m.label.toLowerCase()
-                      ? `${m.badgeBg} border font-bold`
-                      : 'bg-white/[0.03] text-gray-400 border border-white/5 hover:text-white'
+                      ? isLight
+                        ? 'bg-[#FF5B1F]/15 text-[#C2410C] border-[#FF5B1F]/40'
+                        : 'bg-[#FF5B1F]/20 text-orange-100 border-[#FF5B1F]/45'
+                      : isLight
+                      ? 'bg-white/70 text-zinc-600 border-black/[0.08] hover:text-zinc-900'
+                      : 'bg-white/[0.04] text-zinc-400 border-white/[0.07] hover:text-white'
                   }`}
                 >
                   {m.label}
@@ -655,19 +760,19 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
             </div>
           </div>
 
-          {/* 🌟 ENTRIES LIST */}
           {filteredEntries.length > 0 ? (
             <div className="space-y-3">
               {filteredEntries.map((entry) => {
-                const moodObj = MOODS.find(m => m.label.toLowerCase() === (entry.mood || '').toLowerCase()) || MOODS[3];
+                const moodObj =
+                  MOODS.find((m) => m.label.toLowerCase() === (entry.mood || '').toLowerCase()) || MOODS[3];
                 const MoodIcon = moodObj.icon;
                 const formattedDate = new Date(entry.timestamp || entry.date).toLocaleDateString(undefined, {
                   weekday: 'long',
                   year: 'numeric',
                   month: 'short',
-                  day: 'numeric'
+                  day: 'numeric',
                 });
-                const formattedTime = entry.timestamp 
+                const formattedTime = entry.timestamp
                   ? new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                   : '';
 
@@ -675,39 +780,48 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
                   <motion.div
                     key={entry.id}
                     layout
-                    initial={{ opacity: 0, y: 5 }}
+                    initial={{ opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
                     onClick={() => handleEditEntry(entry)}
-                    className="bg-white/[0.02] border border-white/10 hover:border-white/20 hover:bg-white/[0.04] rounded-2xl p-4 shadow-sm transition-all group cursor-pointer relative overflow-hidden"
+                    className={`${cardClass} p-4 cursor-pointer group`}
                   >
                     <div className="flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-4 min-w-0 flex-1">
-                        <span className={`p-2.5 rounded-xl border shrink-0 ${moodObj.badgeBg}`}>
-                          <MoodIcon size={18} />
+                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                        <span className="p-2.5 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] shrink-0">
+                          <MoodIcon size={17} />
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <span className="text-sm font-bold text-white group-hover:text-emerald-300 transition-colors">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`text-sm font-semibold group-hover:text-[#FF5B1F] transition-colors ${primaryTextClass}`}>
                               {formattedDate}
                             </span>
                             {formattedTime && (
-                              <span className="text-[11px] font-mono text-gray-400 bg-white/5 px-2 py-0.5 rounded-full border border-white/5">
+                              <span
+                                className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                                  isLight
+                                    ? 'text-zinc-600 bg-black/[0.04] border-black/[0.08]'
+                                    : 'text-zinc-400 bg-white/[0.04] border-white/[0.06]'
+                                }`}
+                              >
                                 {formattedTime}
                               </span>
                             )}
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${moodObj.badgeBg}`}>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                isLight
+                                  ? 'bg-[#FF5B1F]/10 text-[#C2410C] border-[#FF5B1F]/25'
+                                  : 'bg-[#FF5B1F]/15 text-[#FF8A5B] border-[#FF5B1F]/25'
+                              }`}
+                            >
                               {entry.mood || 'Neutral'}
                             </span>
                           </div>
-
-                          {/* PREVIEW LINE */}
-                          <p className="text-xs text-gray-400 truncate mt-1 max-w-[600px] md:max-w-[900px]">
-                            {entry.notes || entry.feeling || (entry.gratitude && entry.gratitude.join(', ')) || 'Click to edit...'}
+                          <p className={`text-xs truncate mt-1 ${mutedClass}`}>
+                            {entry.notes || entry.feeling || entry.gratitude?.join(', ') || 'Click to edit...'}
                           </p>
                         </div>
                       </div>
 
-                      {/* EDIT & DELETE ACTIONS */}
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
@@ -715,12 +829,15 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
                             e.stopPropagation();
                             handleEditEntry(entry);
                           }}
-                          className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5"
+                          className={`px-3 py-1.5 border rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                            isLight
+                              ? 'bg-white/80 hover:bg-white border-black/[0.10] text-zinc-700'
+                              : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-zinc-200'
+                          }`}
                         >
-                          <Edit3 size={13} />
+                          <Edit3 size={12} />
                           <span className="hidden sm:inline">Edit</span>
                         </button>
-
                         {onDelete && (
                           <button
                             type="button"
@@ -728,8 +845,8 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
                               e.stopPropagation();
                               onDelete(entry.id);
                             }}
-                            className="p-1.5 text-gray-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all"
-                            title="Delete entry"
+                            aria-label="Delete entry"
+                            className="p-1.5 text-zinc-500 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer"
                           >
                             <Trash2 size={15} />
                           </button>
@@ -741,22 +858,24 @@ export const JournalView: React.FC<JournalViewProps> = ({ entries = [], onSave, 
               })}
             </div>
           ) : (
-            /* EMPTY ARCHIVE STATE */
-            <div className="bg-white/[0.02] border border-white/10 rounded-3xl p-12 text-center flex flex-col items-center justify-center min-h-[300px]">
-              <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/10 text-gray-400 flex items-center justify-center mb-4">
-                <BookOpen size={26} />
+            <div className={`${cardClass} p-12 text-center flex flex-col items-center justify-center min-h-[280px]`}>
+              <div className="w-12 h-12 rounded-2xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center mb-4">
+                <BookOpen size={22} />
               </div>
-              <h3 className="text-lg font-bold text-white mb-2">No Reflections Found</h3>
-              <p className="text-xs text-gray-400 max-w-md mb-6">
+              <h3 style={CONDENSED_FONT} className={`text-2xl font-bold mb-1 ${primaryTextClass}`}>
+                No reflections yet
+              </h3>
+              <p className={`text-xs max-w-md mb-5 ${mutedClass}`}>
                 {searchQuery || moodFilter !== 'ALL'
-                  ? 'No reflections match your search query.'
-                  : 'Your archive is empty. Create your first reflection to start your journal.'}
+                  ? 'No reflections match your current filter.'
+                  : 'Create your first reflection to start your archive.'}
               </p>
               <button
+                type="button"
                 onClick={handleStartNewReflection}
-                className="flex items-center gap-2 px-5 py-2.5 bg-white text-black font-bold text-xs rounded-xl hover:bg-gray-200 transition-all shadow-md uppercase tracking-wider"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs shadow-[0_0_18px_rgba(255,91,31,0.35)] cursor-pointer"
               >
-                <PencilLine size={15} />
+                <PencilLine size={14} />
                 <span>Create Reflection</span>
               </button>
             </div>

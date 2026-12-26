@@ -1,7 +1,8 @@
 import React from 'react';
-import { Shield, ShieldCheck, Medal, Award, Star, Zap } from 'lucide-react';
+import { ShieldCheck, Flame, Award, Clock } from 'lucide-react';
 import { Rank } from '../types';
-import { XP_THRESHOLDS, RANK_ORDER } from '../utils/xp';
+import { XP_THRESHOLDS, RANK_ORDER, MAX_XP } from '../utils/xp';
+import { getGlassStyles } from '../utils/glass';
 
 interface DisciplineLevelProps {
   trustScore: number;
@@ -11,104 +12,145 @@ interface DisciplineLevelProps {
   rankLevel: string;
   xp: number;
   rank: Rank;
-  dailyGoalSeconds: number; // Used for "Today's Goal" but refactored to show Total Hours
-  // totalSeconds is already declared above at line 9
+  dailyGoalSeconds: number;
   isRanked: boolean;
+  isBlackText?: boolean;
+  glassLevel?: number;
 }
 
-export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({ streak, totalSeconds, xp, rank, dailyGoalSeconds, isRanked }) => {
+export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({
+  streak,
+  totalSeconds,
+  xp,
+  rank,
+  isBlackText = false,
+  glassLevel = 1,
+}) => {
+  const { cardStyle } = getGlassStyles(glassLevel, isBlackText);
+
   const getRankColor = (r: Rank) => {
     switch (r) {
-      case Rank.STABLE: return 'text-blue-500';
-      case Rank.DRIFTER: return 'text-cyan-400';
-      case Rank.SEEKER: return 'text-emerald-400';
-      case Rank.BUILDER: return 'text-yellow-400';
-      case Rank.MONK: return 'text-orange-500';
-      case Rank.SHADOW: return 'text-red-600';
-      case Rank.VANGUARD: return 'text-neon shadow-glow';
-      default: return 'text-gray-500';
+      case Rank.STABLE: return isBlackText ? 'text-orange-600 font-bold' : 'text-[#FF8A5B]';
+      case Rank.DRIFTER: return isBlackText ? 'text-amber-600 font-bold' : 'text-orange-300';
+      case Rank.SEEKER: return isBlackText ? 'text-orange-700 font-bold' : 'text-[#FF6E38]';
+      case Rank.BUILDER: return isBlackText ? 'text-amber-600 font-bold' : 'text-amber-400';
+      case Rank.MONK: return isBlackText ? 'text-orange-600 font-bold' : 'text-orange-400';
+      case Rank.SHADOW: return isBlackText ? 'text-rose-600 font-bold' : 'text-rose-400';
+      case Rank.VANGUARD: return isBlackText ? 'text-teal-700 font-bold' : 'text-teal-300';
+      default: return isBlackText ? 'text-slate-600 font-bold' : 'text-zinc-400';
     }
   };
 
   const rankColor = getRankColor(rank || Rank.STABLE);
   const displayRank = rank || 'Stable';
-  const displayHeader = 'Experience';
 
-  // Relative Progress Logic
   const currentRankIndex = RANK_ORDER.indexOf(rank || Rank.STABLE);
   const nextRank = RANK_ORDER[currentRankIndex + 1];
-  const isMaxRank = !nextRank; // Vanguard has no next rank
+  const isMaxRank = !nextRank;
 
   const floorXP = XP_THRESHOLDS[rank || Rank.STABLE];
-  const ceilingXP = isMaxRank ? 1100 : XP_THRESHOLDS[nextRank];
+  const ceilingXP = isMaxRank ? MAX_XP : XP_THRESHOLDS[nextRank];
   const range = ceilingXP - floorXP;
 
-  // XP Calculation
-  const relativeXP = Math.max(0, xp - floorXP); // XP earned *within* this rank
+  const relativeXP = Math.max(0, xp - floorXP);
   const progressPercent = isMaxRank ? 100 : Math.min(100, Math.max(0, (relativeXP / range) * 100));
 
-  // Display text strings
-  const progressLabel = isMaxRank ? "MAX RANK ACHIEVED" : `Progress to ${nextRank}`;
-  const xpDisplay = isMaxRank ? `${xp} / 1100 XP` : `${relativeXP} / ${range} XP`;
+  const progressLabel = isMaxRank ? "MAX RANK" : `Next: ${nextRank}`;
+  const xpDisplay = isMaxRank ? `${xp} XP` : `${relativeXP} / ${range} XP`;
 
-  // Unified Time Formatter (Matches DailyGoalPanel)
   const formatGoalTime = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
-    const m = (seconds % 3600) / 60;
-    const mDisplay = m % 1 === 0 ? m.toString() : m.toFixed(1);
-    return `${h}h ${mDisplay}m`;
+    const m = Math.floor((seconds % 3600) / 60);
+    return `${h}h ${m}m`;
   };
 
   return (
-    <div className="flex flex-col gap-4 w-full">
-      <div className="flex items-center gap-2 text-sm font-bold tracking-[0.2em] text-gray-400 uppercase pl-1">
-        <ShieldCheck size={12} />
-        <span>Discipline Tier</span>
-      </div>
-      <div className="flex items-end justify-between">
-        <div className="flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-2">{displayHeader}</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-5xl font-black tracking-tighter leading-none text-white">{xpDisplay.split(' /')[0]}</span>
-            <span className="text-xs text-gray-500 font-bold uppercase tracking-widest">/ {xpDisplay.split('/ ')[1]}</span>
+    <div className="flex flex-col gap-3 w-full font-content select-none animate-fadeIn">
+      {/* HEADER CARD - XP & STREAK (DYNAMIC 1-10 GLASS & OPACITY) */}
+      <div
+        style={cardStyle}
+        className="p-4 rounded-2xl border transition-all"
+      >
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className={`w-6 h-6 rounded-full flex items-center justify-center ${
+              isBlackText ? 'bg-orange-500/10 text-orange-600' : 'bg-[#FF5B1F]/15 text-[#FF5B1F]'
+            }`}>
+              <ShieldCheck size={13} />
+            </span>
+            <span className={`font-heading text-[17px] leading-none uppercase ${isBlackText ? 'text-slate-900' : 'text-zinc-100'}`}>
+              Level Progress
+            </span>
+          </div>
+
+          <div className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border ${
+            isBlackText
+              ? 'bg-orange-500/10 border-orange-500/25 text-orange-700 font-bold'
+              : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/35 text-[#FF8A5B]'
+          }`}>
+            <Flame size={12} className={isBlackText ? 'text-orange-600' : 'text-[#FF5B1F]'} fill="rgba(255,91,31,0.35)" />
+            <span className="text-[11px] font-mono font-semibold">
+              {streak} {streak === 1 ? 'day' : 'days'}
+            </span>
           </div>
         </div>
 
-        <div className="flex flex-col items-end pr-1">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-2">Streak Day</span>
-          <span className="text-4xl font-black text-white leading-tight tracking-tight">{streak}</span>
-        </div>
-      </div>
-
-      <div className="space-y-4">
-        <div>
-          <div className="flex justify-between text-xs font-bold uppercase tracking-widest text-gray-400 mb-2">
-            <span>{progressLabel}</span>
-            <span>{isMaxRank ? 'MAX' : `${Math.floor(progressPercent)}%`}</span>
+        {/* Progress bar */}
+        <div className="space-y-1.5">
+          <div className="flex justify-between items-baseline text-[11px]">
+            <span className={`font-medium ${isBlackText ? 'text-slate-700 font-semibold' : 'text-zinc-400'}`}>
+              {progressLabel}
+            </span>
+            <span className={`font-mono font-medium ${isBlackText ? 'text-slate-950 font-bold' : 'text-zinc-200'}`}>
+              {xpDisplay}
+            </span>
           </div>
-          <div className="h-[2px] bg-white/10 w-full relative">
+
+          <div className={`h-2 w-full rounded-full overflow-hidden ${isBlackText ? 'bg-black/[0.06]' : 'bg-white/[0.08]'}`}>
             <div
-              className={`h-full transition-all duration-1000 ease-out shadow-[0_0_20px_currentColor] ${rankColor} ${rankColor.replace('text', 'bg').replace('shadow-glow', '')}`}
+              className={`h-full rounded-full transition-all duration-700 ease-out ${
+                isBlackText
+                  ? 'bg-orange-600'
+                  : 'bg-gradient-to-r from-[#FF9B6A] to-[#FF5B1F] shadow-[0_0_10px_rgba(255,91,31,0.45)]'
+              }`}
               style={{ width: `${progressPercent}%` }}
             />
           </div>
         </div>
+      </div>
 
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex flex-col">
-            <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-1">
-              Rank Level
-            </span>
-            <span className={`text-xl font-mono font-bold tracking-tight uppercase ${rankColor}`}>
-              {displayRank}
-            </span>
-          </div>
-          <div className="flex flex-col items-end">
-            <span className="text-xs text-gray-400 font-bold uppercase tracking-[0.2em] mb-1">Total Focus</span>
-            <span className="text-xl text-white font-mono font-bold tracking-tight">
-              {formatGoalTime(totalSeconds)}
+      {/* 2 STAT CARDS */}
+      <div className="grid grid-cols-2 gap-2.5">
+        {/* RANK LEVEL */}
+        <div
+          style={cardStyle}
+          className="p-3 rounded-2xl border flex flex-col justify-between transition-all"
+        >
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <Award size={12} className={isBlackText ? 'text-orange-600/80' : 'text-[#FF7A45]/80'} />
+            <span className={`font-heading text-[14px] leading-none uppercase ${isBlackText ? 'text-slate-700' : 'text-zinc-300'}`}>
+              Rank Tier
             </span>
           </div>
+          <span className={`text-base font-semibold tracking-tight uppercase ${rankColor}`}>
+            {displayRank}
+          </span>
+        </div>
+
+        {/* TOTAL FOCUS */}
+        <div
+          style={cardStyle}
+          className="p-3 rounded-2xl border flex flex-col justify-between transition-all"
+        >
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <Clock size={12} className={isBlackText ? 'text-orange-600/80' : 'text-[#FF7A45]/80'} />
+            <span className={`font-heading text-[14px] leading-none uppercase ${isBlackText ? 'text-slate-700' : 'text-zinc-300'}`}>
+              Total Focus
+            </span>
+          </div>
+          <span className={`text-base font-mono font-semibold tracking-tight ${isBlackText ? 'text-slate-950 font-bold' : 'text-zinc-100'}`}>
+            {formatGoalTime(totalSeconds)}
+          </span>
         </div>
       </div>
     </div>

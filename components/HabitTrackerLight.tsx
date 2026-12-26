@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+﻿import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Plus, Trash2, X, Calendar, ChevronLeft, ChevronRight, 
@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Habit, UserStats } from '../types';
 import { getTodayDateString } from '../utils/storage';
+import { SectionHeader } from './SectionHeader';
 
 export interface HabitTrackerProps {
   stats: UserStats;
@@ -126,7 +127,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
   const areaPath = `${linePath} L 100,100 L 0,100 Z`;
 
   const weeks = [
-    { name: 'WEEK 1', color: '#059669', badgeBg: 'bg-emerald-500/15 text-emerald-800 border-emerald-400/30', start: 0, end: 7 },
+    { name: 'WEEK 1', color: '#059669', badgeBg: 'bg-[#a3e635]/15 text-[#3f6212] border-[#a3e635]/30', start: 0, end: 7 },
     { name: 'WEEK 2', color: '#2563eb', badgeBg: 'bg-blue-500/15 text-blue-800 border-blue-400/30', start: 7, end: 14 },
     { name: 'WEEK 3', color: '#7c3aed', badgeBg: 'bg-purple-500/15 text-purple-800 border-purple-400/30', start: 14, end: 21 },
     { name: 'WEEK 4', color: '#d97706', badgeBg: 'bg-amber-500/15 text-amber-800 border-amber-400/30', start: 21, end: 28 },
@@ -177,78 +178,64 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
   };
 
   return (
-    <div className="w-full h-full overflow-y-auto no-scrollbar scroll-smooth px-4 md:px-6 pt-2 pb-36 space-y-6 text-slate-900 font-sans bg-transparent">
+    <div className="w-full h-full overflow-y-auto no-scrollbar scroll-smooth px-3.5 sm:px-5 pt-3 pb-24 space-y-5 text-slate-900 font-sans bg-transparent">
       
-      {/* ☀️ LIGHT FROSTED GLASS TOP CONTROLS BAR */}
-      <header className="w-full shrink-0 flex flex-wrap items-center justify-between gap-4 p-3.5 px-6 bg-white/40 border border-white/60 rounded-3xl backdrop-blur-2xl shadow-xl shadow-black/[0.04]">
-        <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-2xl bg-white/60 border border-white/80 text-emerald-700 flex items-center justify-center shadow-xs">
-            <Activity size={18} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base md:text-lg font-bold tracking-tight text-slate-900">
-                Habit Matrix
-              </h2>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-white/60 border border-white/80 text-slate-600 font-normal">
-                Light Glass
-              </span>
+      {/* UNIFIED SECTION HEADER */}
+      <SectionHeader
+        title="Habit Matrix"
+        badge="Tracker"
+        subtitle="Active habit consistency tracker"
+        icon={<Activity size={18} />}
+        isLight
+        actions={
+          <div className="flex flex-wrap items-center gap-2 font-sans">
+            <div className="flex items-center gap-1 bg-white/70 border border-black/[0.08] p-1 rounded-2xl backdrop-blur-md shadow-xs">
+              <button
+                onClick={handlePrevMonth}
+                className="p-1.5 hover:bg-white rounded-xl text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
+                title="Previous Month"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              
+              <button 
+                onClick={handleResetToCurrentMonth}
+                className="px-3 py-1 text-xs font-semibold text-slate-800 hover:text-[#FF5B1F] transition-colors flex items-center gap-1.5 font-mono cursor-pointer"
+              >
+                <Calendar size={13} className="text-[#FF5B1F]" />
+                <span>{months[selectedMonth]} {selectedYear}</span>
+              </button>
+
+              <button
+                onClick={handleNextMonth}
+                className="p-1.5 hover:bg-white rounded-xl text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
+                title="Next Month"
+              >
+                <ChevronRight size={14} />
+              </button>
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-0.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Active habit consistency tracker</span>
-            </div>
+
+            <button
+              onClick={() => setIsAdding(!isAdding)}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold bg-[#FF5B1F] hover:bg-[#FF7138] active:scale-95 text-white transition-all shadow-[0_4px_14px_rgba(255,91,31,0.3)] cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>Add Habit</span>
+            </button>
+
+            {onToggleHabitWidget && (
+              <button
+                onClick={onToggleHabitWidget}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white/70 hover:bg-white border border-black/[0.08] rounded-2xl text-xs font-medium text-slate-700 hover:text-slate-900 shadow-xs transition-all cursor-pointer backdrop-blur-md"
+                title="Pop out desktop widget"
+              >
+                <Maximize2 size={13} className="text-slate-500" />
+                <span className="hidden sm:inline">Pop Out</span>
+              </button>
+            )}
           </div>
-        </div>
-
-        {/* MONTH CONTROLS & ACTIONS */}
-        <div className="flex flex-wrap items-center gap-2 font-sans">
-          <div className="flex items-center gap-1 bg-white/50 border border-white/70 p-1 rounded-2xl backdrop-blur-md shadow-xs">
-            <button
-              onClick={handlePrevMonth}
-              className="p-1.5 hover:bg-white/80 rounded-xl text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
-              title="Previous Month"
-            >
-              <ChevronLeft size={14} />
-            </button>
-            
-            <button 
-              onClick={handleResetToCurrentMonth}
-              className="px-3 py-1 text-xs font-semibold text-slate-800 hover:text-emerald-700 transition-colors flex items-center gap-1.5 font-mono cursor-pointer"
-            >
-              <Calendar size={13} className="text-slate-500" />
-              <span>{months[selectedMonth]} {selectedYear}</span>
-            </button>
-
-            <button
-              onClick={handleNextMonth}
-              className="p-1.5 hover:bg-white/80 rounded-xl text-slate-700 hover:text-slate-900 transition-all cursor-pointer"
-              title="Next Month"
-            >
-              <ChevronRight size={14} />
-            </button>
-          </div>
-
-          <button
-            onClick={() => setIsAdding(!isAdding)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition-all shadow-md cursor-pointer"
-          >
-            <Plus size={14} />
-            <span>Add Habit</span>
-          </button>
-
-          {onToggleHabitWidget && (
-            <button
-              onClick={onToggleHabitWidget}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white/50 hover:bg-white/80 border border-white/70 rounded-2xl text-xs font-medium text-slate-700 hover:text-slate-900 shadow-xs transition-all cursor-pointer backdrop-blur-md"
-              title="Pop out desktop widget"
-            >
-              <Maximize2 size={13} className="text-slate-500" />
-              <span className="hidden sm:inline">Pop Out</span>
-            </button>
-          )}
-        </div>
-      </header>
+        }
+      />
 
       {/* ADD HABIT FORM DRAWER - LIGHT FROSTED GLASS */}
       <AnimatePresence>
@@ -266,7 +253,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
               <div className="flex-1 space-y-4 w-full">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-                    <Plus size={15} className="text-emerald-700" /> Add New Habit
+                    <Plus size={15} className="text-[#4d7c0f]" /> Add New Habit
                   </h3>
                   <button type="button" onClick={() => setIsAdding(false)} className="text-slate-500 hover:text-slate-800 cursor-pointer">
                     <X size={16} />
@@ -281,7 +268,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
                       value={newHabitName}
                       onChange={(e) => setNewHabitName(e.target.value)}
                       placeholder="e.g., Read 30 mins, Exercise, Meditate..."
-                      className="w-full bg-white/60 border border-slate-300/80 backdrop-blur-md px-4 py-2.5 rounded-2xl text-sm outline-none focus:border-emerald-600 focus:bg-white text-slate-900 placeholder:text-slate-400 font-medium transition-all"
+                      className="w-full bg-white/60 border border-slate-300/80 backdrop-blur-md px-4 py-2.5 rounded-2xl text-sm outline-none focus:border-[#65a30d] focus:bg-white text-slate-900 placeholder:text-slate-400 font-medium transition-all"
                       autoFocus
                     />
                   </div>
@@ -294,7 +281,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
                       onChange={(e) => setNewHabitGoal(Number(e.target.value))}
                       min={1}
                       max={31}
-                      className="w-full bg-white/60 border border-slate-300/80 backdrop-blur-md px-4 py-2.5 rounded-2xl text-sm outline-none focus:border-emerald-600 focus:bg-white text-slate-900 font-mono transition-all"
+                      className="w-full bg-white/60 border border-slate-300/80 backdrop-blur-md px-4 py-2.5 rounded-2xl text-sm outline-none focus:border-[#65a30d] focus:bg-white text-slate-900 font-mono transition-all"
                     />
                   </div>
                 </div>
@@ -339,7 +326,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
           </div>
           <div className="flex items-center gap-4 text-xs font-mono text-slate-600">
             <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-600 inline-block shadow-sm" />
+              <span className="w-2 h-2 rounded-full bg-[#a3e635] inline-block shadow-sm" />
               <span className="text-slate-800 font-semibold">Today</span>
             </span>
           </div>
@@ -350,7 +337,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
           <table className="w-full text-left border-collapse min-w-[1350px]">
             <thead>
               <tr className="border-b border-black/[0.06] bg-white/30">
-                <th className="p-4 px-6 text-xs font-bold uppercase tracking-wider text-slate-800 border-r border-black/[0.06] sticky left-0 bg-white/75 backdrop-blur-2xl z-30 w-[280px] min-w-[280px] max-w-[280px] shadow-[4px_0_16px_rgba(0,0,0,0.05)]">
+                <th className="p-4 px-6 text-xs font-black uppercase tracking-wider text-slate-950 border-r border-black/[0.08] sticky left-0 bg-white/50 backdrop-blur-3xl z-30 w-[280px] min-w-[280px] max-w-[280px] shadow-[6px_0_18px_rgba(0,0,0,0.04),inset_0_1px_1px_white]">
                   Habits
                 </th>
                 {[...Array(daysInMonth)].map((_, i) => {
@@ -361,7 +348,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
                     <th 
                       key={i} 
                       className={`p-2 text-center text-[10px] border-r border-black/[0.04] min-w-[34px] w-[34px] ${
-                        isToday ? 'bg-emerald-500/15 text-emerald-800 font-bold border-b-2 border-b-emerald-600' : 'text-slate-500'
+                        isToday ? 'bg-[#a3e635]/15 text-[#3f6212] font-bold border-b-2 border-b-[#65a30d]' : 'text-slate-500'
                       }`}
                     >
                       {String(dayNum).padStart(2, '0')}
@@ -381,8 +368,8 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
 
                   return (
                     <tr key={habit.id} className="group border-b border-black/[0.04] hover:bg-white/30 transition-colors">
-                      {/* STICKY HABIT TITLE COL - FROSTED GLASS */}
-                      <td className="p-4 px-6 border-r border-black/[0.06] sticky left-0 bg-white/75 group-hover:bg-white/85 backdrop-blur-2xl z-30 w-[280px] min-w-[280px] max-w-[280px] transition-colors shadow-[4px_0_16px_rgba(0,0,0,0.05)]">
+                      {/* STICKY HABIT TITLE COL - LUXURY FROSTED GLASS */}
+                      <td className="p-4 px-6 border-r border-black/[0.08] sticky left-0 bg-white/45 group-hover:bg-white/65 backdrop-blur-3xl z-30 w-[280px] min-w-[280px] max-w-[280px] transition-colors shadow-[6px_0_18px_rgba(0,0,0,0.04),inset_0_1px_1px_white]">
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-3 flex-1 min-w-0">
                             {/* COLOR DOT & PICKER */}
@@ -411,8 +398,8 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
 
                             <div className="min-w-0 flex-1 font-sans">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold text-slate-900 truncate">{habit.name}</span>
-                                <span className="text-[10px] font-mono text-slate-600 shrink-0 px-2 py-0.5 rounded-md bg-white/60 border border-white/80">
+                                <span className="text-xs font-bold text-slate-950 truncate">{habit.name}</span>
+                                <span className="text-[10px] font-mono font-bold text-slate-900 shrink-0 px-2 py-0.5 rounded-md bg-white/60 border border-white/80 shadow-xs">
                                   {monthCompletedDays}/{habit.goal || 25}d
                                 </span>
                               </div>
@@ -452,7 +439,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
                             key={i}
                             onClick={() => toggleDay(habit.id, day)}
                             className={`p-1 border-r border-black/[0.04] text-center cursor-pointer relative group/cell hover:bg-white/40 transition-colors ${
-                              isToday ? 'bg-emerald-500/[0.08]' : ''
+                              isToday ? 'bg-[#a3e635]/[0.08]' : ''
                             }`}
                           >
                             {isCompleted ? (
@@ -466,7 +453,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
                             ) : (
                               <div className="flex flex-col items-center justify-center min-h-[36px] bg-transparent">
                                 <div className={`w-1.5 h-1.5 mx-auto rounded-full group-hover/cell:scale-125 transition-transform duration-150 ${
-                                  isToday ? 'bg-emerald-600 shadow-sm' : 'bg-black/15 group-hover/cell:bg-black/30'
+                                  isToday ? 'bg-[#a3e635] shadow-sm' : 'bg-black/15 group-hover/cell:bg-black/30'
                                 }`} />
                               </div>
                             )}
@@ -498,7 +485,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
               <span className="text-xs text-slate-600">/ {currentMonthHabits.length} Done</span>
             </div>
           </div>
-          <div className="w-10 h-10 rounded-2xl bg-white/60 border border-white/80 text-emerald-700 flex items-center justify-center font-mono font-bold text-xs shadow-xs">
+          <div className="w-10 h-10 rounded-2xl bg-white/60 border border-white/80 text-[#4d7c0f] flex items-center justify-center font-mono font-bold text-xs shadow-xs">
             {todayCompletionPercentage}%
           </div>
         </div>
@@ -508,10 +495,10 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
             <span className="text-xs font-medium text-slate-600 block mb-1">Monthly Consistency</span>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold font-mono text-slate-900">{monthAvgConsistency}%</span>
-              <span className="text-xs text-emerald-700 font-medium">Avg Completion</span>
+              <span className="text-xs text-[#4d7c0f] font-medium">Avg Completion</span>
             </div>
           </div>
-          <div className="w-10 h-10 rounded-2xl bg-white/60 border border-white/80 text-emerald-700 flex items-center justify-center shadow-xs">
+          <div className="w-10 h-10 rounded-2xl bg-white/60 border border-white/80 text-[#4d7c0f] flex items-center justify-center shadow-xs">
             <TrendingUp size={18} />
           </div>
         </div>
@@ -551,7 +538,7 @@ export const HabitTrackerLight: React.FC<HabitTrackerProps> = ({ stats, onUpdate
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
-                <TrendingUp size={16} className="text-emerald-700" />
+                <TrendingUp size={16} className="text-[#4d7c0f]" />
                 Monthly Habit Momentum Trend
               </h3>
               <p className="text-xs text-slate-600 mt-1">Daily completion percentage curve.</p>

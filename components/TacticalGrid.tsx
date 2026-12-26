@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+﻿import React, { useState, useMemo } from 'react';
 import { Task } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -35,8 +35,8 @@ const COLUMNS = [
     title: 'DONE', 
     subtitle: 'Completed Milestones',
     borderColor: 'border-white/10 hover:border-white/20',
-    headerBg: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20',
-    dotColor: 'bg-emerald-400'
+    headerBg: 'bg-[#a3e635]/10 text-[#a3e635] border-[#a3e635]/20',
+    dotColor: 'bg-[#a3e635]'
   }
 ];
 

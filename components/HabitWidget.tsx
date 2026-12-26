@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+﻿import React, { useState, useEffect, useMemo } from 'react';
 import { getStats, saveStats, getTodayDateString } from '../utils/storage';
 import { UserStats, Habit } from '../types';
 import { Check, X, Moon, Code, Activity, Music, BookOpen, Droplets, Sun, Zap, Sparkles } from 'lucide-react';
 
 const HABIT_THEMES = [
     { bg: '#d946ef', glow: 'rgba(217, 70, 239, 0.4)', name: 'magenta' }, // Meditation / Purple-Pink
-    { bg: '#10b981', glow: 'rgba(16, 185, 129, 0.4)', name: 'emerald' }, // Side Hustle / Green
+    { bg: '#a3e635', glow: 'rgba(163, 230, 53, 0.4)', name: 'emerald' }, // Side Hustle / Green
     { bg: '#eab308', glow: 'rgba(234, 179, 8, 0.4)', name: 'amber' },     // Running / Yellow-Amber
     { bg: '#3b82f6', glow: 'rgba(59, 130, 246, 0.4)', name: 'blue' },     // Play Drums / Electric Blue
     { bg: '#ec4899', glow: 'rgba(236, 72, 153, 0.4)', name: 'pink' },     // Pink

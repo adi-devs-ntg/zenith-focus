@@ -1,3 +1,5 @@
+import hardQuotesRaw from '../hard_quotes.txt?raw';
+
 export interface ArcQuote {
   id: string;
   category: string;
@@ -5,6 +7,85 @@ export interface ArcQuote {
   quote: string;
   source_type: 'arc_original';
 }
+
+export const parseCustomHardQuotes = (): ArcQuote[] => {
+  if (!hardQuotesRaw) return [];
+  const lines = hardQuotesRaw
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l.length > 3 && !l.startsWith('#'));
+
+  const parsedQuotes: ArcQuote[] = [];
+  let currentCategory = 'FOCUS & DISTRACTION';
+  let counter = 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Assign appropriate categories to top unsectioned lines
+    if (i >= 6 && i < 11 && currentCategory === 'FOCUS & DISTRACTION') {
+      currentCategory = 'HEARTBREAK, BETRAYAL & FAMILY';
+    } else if (i >= 11 && i < 28 && currentCategory === 'HEARTBREAK, BETRAYAL & FAMILY') {
+      currentCategory = 'DISCIPLINE & EXECUTION';
+    }
+
+    // Check if line is a section header (e.g., "1. DISCIPLINE & EXECUTION" or "2. TIME, REGRET & MORTALITY")
+    const isCategoryHeader = (
+      (!/[a-z]/.test(line) && /^[0-9]+[\.\)]\s+[A-Z0-9\s&—–\-,]+$/.test(line)) ||
+      line.startsWith('###') ||
+      line.startsWith('##')
+    );
+
+    if (isCategoryHeader) {
+      currentCategory = line.replace(/^[#0-9\.\)\s]+/, '').trim();
+      continue;
+    }
+
+    // Strip leading numbering from the quote (e.g., "16. One day..." -> "One day...")
+    const cleanQuote = line.replace(/^[0-9]+[\.\)]\s*/, '').replace(/^"|"$/g, '').trim();
+    if (cleanQuote.length < 8) continue;
+
+    const lowerQ = cleanQuote.toLowerCase();
+    const catLower = currentCategory.toLowerCase();
+    const tags: string[] = [
+      ...currentCategory.toLowerCase().split(/[^a-zA-Z0-9']+/).filter(w => w.length > 2),
+      ...cleanQuote.toLowerCase().split(/[^a-zA-Z0-9']+/).filter(w => w.length > 3)
+    ];
+
+    // Contextual semantic tags
+    if (/disrespect|underestimat|insult|mock|humiliat|belittl|laugh|boundary|boundaries|self-respect|dignity|opinion/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('disrespect', 'self-respect', 'underestimated', 'boundaries', 'insult', 'dignity', 'mocked', 'humiliation');
+    }
+    if (/discipline|procrastinat|lazy|delay|tomorrow|excuse|potential|execute|execution|empire|habit|focus|action|appointment|standard/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('discipline', 'procrastination', 'delay', 'lazy', 'action', 'execution', 'excuses', 'habits');
+    }
+    if (/algorithm|phone|watch|scroll|screen|distract|feed|reel|reels|dopamine|instagram|swipe|video|noise/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('scroll', 'scrolling', 'reel', 'reels', 'phone', 'distraction', 'algorithm', 'dopamine');
+    }
+    if (/mother|mom|family|father|dad|retire|raise|leftovers|sacrificed|gratitude/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('mom', 'mother', 'family', 'parents', 'love');
+    }
+    if (/she|her|crying|walk away|girl|girlfriend|love|breakup|sorrow|wound|heartbreak|miss|betray|disrespect|loyalty|leave/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('her', 'she', 'miss', 'girlfriend', 'love', 'breakup', 'relationships', 'betrayal', 'disrespect');
+    }
+    if (/gym|workout|train|physique|body|pain|recovery/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('gym', 'workout', 'training', 'fitness', 'health', 'body');
+    }
+    if (/weak|broken|get back up|comeback|rebuild|fall apart/i.test(lowerQ + ' ' + catLower)) {
+      tags.push('weak', 'comeback', 'rebuild', 'resilience', 'get back up');
+    }
+
+    parsedQuotes.push({
+      id: `HQ${counter++}`,
+      category: currentCategory,
+      tags: Array.from(new Set(tags)),
+      quote: cleanQuote,
+      source_type: 'arc_original' as const
+    });
+  }
+
+  return parsedQuotes;
+};
 
 export const ARC_QUOTE_LIBRARY: ArcQuote[] = [
   // A. DISCIPLINE, ACTION & PROCRASTINATION
@@ -187,85 +268,144 @@ export const ARC_QUOTE_LIBRARY: ArcQuote[] = [
 
 /**
  * Semantic / Keyword retrieval helper for ARC Quote Library.
+ * Draws strictly from the user's hard_quotes.txt repository.
  * Scores quotes based on meaning, emotional states, and contextual tags.
  * Deprioritizes recently used quotes to prevent repetition.
  */
 export const retrieveRelevantArcQuotes = (
   userMessage: string, 
   recentQuoteIds: string[] = [], 
-  limit: number = 2
+  limit: number = 3
 ): ArcQuote[] => {
   if (!userMessage || !userMessage.trim()) return [];
 
   const lower = userMessage.toLowerCase();
   const words = lower.split(/[^a-zA-Z0-9']+/).filter(w => w.length > 2);
 
-  // Emotional signal & intent mapping
-  const intentBoosts: Record<string, string[]> = {
-    tired: ['G', 'exhaustion', 'tired', 'sleep', 'depleted', 'maintenance'],
-    exhausted: ['G', 'exhaustion', 'tired', 'depleted', 'rest'],
-    burnout: ['G', 'exhaustion', 'burnout', 'limits', 'maintenance'],
-    lazy: ['G02', 'A', 'B', 'delay', 'procrastination', 'habits'],
-    procrastinat: ['A', 'delay', 'procrastination', 'action', 'start small', 'momentum'],
-    avoid: ['A04', 'B08', 'L03', 'avoidance', 'fear', 'uncomfortable'],
-    fail: ['C', 'failure', 'attempt', 'learning', 'resilience'],
-    failure: ['C', 'failure', 'attempt', 'identity', 'resilience'],
-    regret: ['C02', 'C09', 'regret', 'memory', 'yesterday'],
-    lonely: ['E', 'loneliness', 'solitude', 'being alone', 'relationships'],
-    alone: ['E12', 'E05', 'loneliness', 'self-betrayal', 'solitude'],
-    breakup: ['E', 'relationships', 'boundaries', 'closure', 'missing someone'],
-    fear: ['H', 'fear', 'courage', 'uncertainty', 'action'],
-    scared: ['H', 'fear', 'courage', 'anxiety', 'action'],
-    anxious: ['H', 'D', 'uncertainty', 'control', 'quiet mind'],
-    discipline: ['A', 'discipline', 'habits', 'consistency', 'action'],
-    focus: ['J', 'focus', 'attention', 'distraction', 'phone'],
-    distract: ['J', 'distraction', 'notifications', 'phone', 'attention'],
-    wasted: ['C03', 'A10', 'yesterday', 'action', 'honesty'],
-    brutal: ['B', 'A11', 'hard truths', 'self-awareness', 'excuses'],
-    family: ['K', 'family', 'guilt', 'love', 'presence'],
-    mom: ['K', 'family', 'love', 'presence'],
-    dad: ['K', 'family', 'love', 'presence']
-  };
+  // Parse quotes strictly from the text file repository
+  const customQuotes = parseCustomHardQuotes();
+  const quotePool = customQuotes.length > 0 ? customQuotes : ARC_QUOTE_LIBRARY;
 
-  const scored = ARC_QUOTE_LIBRARY.map(item => {
+  // Contextual intent detection
+  const isDisrespect = /disrespect|disrespected|disrespectful|insult|insulted|mock|mocked|belittl|underestimat|laugh|dignity|humiliat|look down|treated bad|shamed|boundaries|self-respect/i.test(lower);
+  const isProcrastination = /procrastinat|lazy|laziness|delay|tomorrow|putting off|slacking|hesitat|avoiding work|can't start|excuse|excuses/i.test(lower);
+  const isDiscipline = /discipline|habit|habits|consistency|routine|standard|execution|execute|conquer/i.test(lower) && !isDisrespect;
+  const isScroll = /scroll|scrolling|reel|reels|phone|instagram|tiktok|youtube|screen|feed|algorithm|dopamine|watch/i.test(lower);
+  const isHeartbreak = /breakup|ex|girlfriend|boyfriend|girl|crying|dumped|heartbreak|miss her|miss him|betray|betrayed|cheated|unrequited/i.test(lower);
+  const isWeakness = /weak|tired|exhausted|burnout|giving up|give up|can't do this|hopeless|loser|failed|failure|broken|quitting/i.test(lower);
+  const isFamily = /mother|mom|father|dad|parents|family|retire|raise/i.test(lower);
+
+  const scored = quotePool.map(item => {
     let score = 0;
+    const catUpper = item.category.toUpperCase();
+    const quoteLower = item.quote.toLowerCase();
 
-    // Check intent boosts
-    for (const [trigger, boostTokens] of Object.entries(intentBoosts)) {
-      if (lower.includes(trigger)) {
-        if (boostTokens.includes(item.id) || boostTokens.includes(item.id.charAt(0))) {
-          score += 15;
-        }
-        for (const tag of item.tags) {
-          if (boostTokens.includes(tag.toLowerCase())) {
-            score += 6;
-          }
-        }
+    // 1. High-precision category & intent routing
+    if (isDisrespect) {
+      if (catUpper.includes('DISRESPECT — THE RETURN OF SELF-RESPECT')) score += 95;
+      else if (catUpper.includes('DISRESPECT AND DISCIPLINE') || catUpper.includes('CONNECTION BETWEEN DISRESPECT')) score += 85;
+      else if (catUpper.includes('DISRESPECT')) score += 70;
+      else if (catUpper.includes('BETRAYAL')) score += 40;
+
+      if (item.tags.includes('disrespect') || item.tags.includes('self-respect') || item.tags.includes('boundaries')) {
+        score += 45;
       }
     }
 
-    // Direct word matches in quote and tags
+    if (isProcrastination) {
+      if (catUpper === 'DISCIPLINE & EXECUTION' || catUpper.includes('DISCIPLINE, EXECUTION')) score += 95;
+      else if (catUpper.includes('FOCUS & DISTRACTION')) score += 60;
+      else if (catUpper.includes('VILLAIN ARC')) score += 50;
+
+      if (item.tags.includes('procrastination') || item.tags.includes('lazy') || item.tags.includes('delay') || item.tags.includes('excuses')) {
+        score += 45;
+      }
+    }
+
+    if (isDiscipline && !isProcrastination) {
+      if (catUpper === 'DISCIPLINE & EXECUTION' || catUpper.includes('DISCIPLINE, EXECUTION')) score += 90;
+      else if (catUpper.includes('VILLAIN ARC — SELF-MASTERY')) score += 75;
+      else if (catUpper.includes('DISCIPLINE')) score += 60;
+
+      if (item.tags.includes('discipline') || item.tags.includes('action') || item.tags.includes('execution')) {
+        score += 35;
+      }
+    }
+
+    if (isScroll) {
+      if (catUpper.includes('FOCUS & DISTRACTION')) score += 95;
+      if (item.tags.includes('scroll') || item.tags.includes('phone') || item.tags.includes('algorithm') || item.tags.includes('reels')) {
+        score += 45;
+      }
+    }
+
+    if (isHeartbreak) {
+      if (catUpper.includes('BETRAYAL IN LOVE') || catUpper.includes('FROM HEARTBREAK TO REBIRTH')) score += 95;
+      else if (catUpper.includes('LONELINESS, HEARTBREAK')) score += 80;
+      else if (catUpper.includes('HEARTBREAK')) score += 70;
+
+      if (item.tags.includes('heartbreak') || item.tags.includes('breakup') || item.tags.includes('betrayal')) {
+        score += 40;
+      }
+    }
+
+    if (isWeakness) {
+      if (catUpper.includes('WHEN YOU FEEL WEAK — GET BACK UP')) score += 95;
+      else if (catUpper.includes('DARK COMEBACK') || catUpper.includes('FAILURE & REINVENTION')) score += 80;
+      else if (catUpper.includes('STOICISM')) score += 65;
+
+      if (item.tags.includes('weak') || item.tags.includes('comeback') || item.tags.includes('resilience')) {
+        score += 35;
+      }
+    }
+
+    if (isFamily) {
+      if (catUpper.includes('FAMILY, RESPONSIBILITY')) score += 90;
+      if (item.tags.includes('mom') || item.tags.includes('family')) score += 40;
+    }
+
+    // 2. Direct lexical matches in quote and tags
     for (const w of words) {
-      if (item.quote.toLowerCase().includes(w)) score += 3;
-      if (item.category.toLowerCase().includes(w)) score += 4;
+      if (quoteLower.includes(w)) score += 8;
+      if (catUpper.toLowerCase().includes(w)) score += 5;
       for (const t of item.tags) {
-        if (t.toLowerCase().includes(w)) score += 5;
+        if (t === w) score += 6;
       }
     }
 
-    // Penalize recently used quotes to maintain freshness
-    if (recentQuoteIds.includes(item.id)) {
-      score -= 25;
+    // 3. Strongly exclude recently used quotes unless needed, and jitter for fresh variety
+    const isRecent = recentQuoteIds.includes(item.id);
+    if (!isRecent) {
+      score += Math.random() * 12;
     }
 
-    return { item, score };
+    return { item, score, isRecent };
   });
 
-  return scored
+  const freshMatches = scored
+    .filter(s => s.score > 0 && !s.isRecent)
+    .sort((a, b) => b.score - a.score);
+
+  if (freshMatches.length >= limit) {
+    return freshMatches.slice(0, limit).map(s => s.item);
+  }
+
+  const anyMatches = scored
     .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map(s => s.item);
+    .sort((a, b) => Number(a.isRecent) - Number(b.isRecent) || b.score - a.score);
+
+  if (anyMatches.length > 0) {
+    return anyMatches.slice(0, limit).map(s => s.item);
+  }
+
+  // Randomized fallback from unseen quotes when no specific keyword match was triggered
+  const unseenPool = quotePool.filter(q => !recentQuoteIds.includes(q.id));
+  const fallbackPool = [...(unseenPool.length >= limit ? unseenPool : quotePool)];
+  for (let i = fallbackPool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [fallbackPool[i], fallbackPool[j]] = [fallbackPool[j], fallbackPool[i]];
+  }
+  return fallbackPool.slice(0, limit);
 };
 
 export const getRecentArcQuoteIds = (): string[] => {
