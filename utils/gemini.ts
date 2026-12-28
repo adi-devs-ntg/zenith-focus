@@ -8,8 +8,8 @@ import {
 } from './objectives';
 
 const GEMINI_API_KEY_DEFAULT = 'AQ.Ab8RN6KK0kE1Xp6WfGWS8MpRJfZIYbwuzbad1GVtgBXZ5JyAHQ';
-const GEMINI_CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
-const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-transcribe-1'];
+const GEMINI_CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
+const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-3.5-flash-lite'];
 
 const normalizeApiKey = (raw: unknown): string => {
     const key = typeof raw === 'string' ? raw.trim() : '';
@@ -325,18 +325,103 @@ export const askZeincy = async (
 export const askArc = askZeincy;
 
 let currentAudio: HTMLAudioElement | null = null;
+let preloadedAudio: HTMLAudioElement | null = null;
 let activeSpeechId = 0;
+let webSpeechTimer: ReturnType<typeof setTimeout> | null = null;
+const ttsChunkCache = new Map<string, string[]>();
+const TTS_CACHE_MAX = 30;
+
+const playAudioChunks = (
+    urls: string[],
+    speechId: number,
+    onEnd?: () => void,
+    onPlaybackFailure?: () => void
+): void => {
+    let currentIndex = 0;
+    let startedAnyChunk = false;
+
+    const createPreparedAudio = (url: string): HTMLAudioElement => {
+        const audio = new Audio(url);
+        audio.preload = 'auto';
+        audio.volume = 1.0;
+        audio.playbackRate = 1.18;
+        return audio;
+    };
+
+    const playNext = () => {
+        if (speechId !== activeSpeechId) return;
+        if (currentIndex >= urls.length) {
+            currentAudio = null;
+            preloadedAudio = null;
+            onEnd?.();
+            return;
+        }
+
+        const audio = preloadedAudio || createPreparedAudio(urls[currentIndex]);
+        preloadedAudio = null;
+        currentAudio = audio;
+
+        // Preload the next chunk while this chunk plays to avoid gaps/stutters
+        if (currentIndex + 1 < urls.length) {
+            preloadedAudio = createPreparedAudio(urls[currentIndex + 1]);
+            preloadedAudio.load();
+        }
+
+        const advance = () => {
+            if (speechId !== activeSpeechId) return;
+            currentIndex++;
+            playNext();
+        };
+
+        const handleFailure = (err?: unknown) => {
+            if (speechId !== activeSpeechId) return;
+            console.warn('[Zeincy TTS] Playback error:', err);
+            // If playback failed before speaking a single chunk, fall back cleanly instead of going silent
+            if (!startedAnyChunk && onPlaybackFailure) {
+                currentAudio = null;
+                preloadedAudio = null;
+                onPlaybackFailure();
+                return;
+            }
+            advance();
+        };
+
+        audio.onplaying = () => {
+            startedAnyChunk = true;
+        };
+        audio.onended = advance;
+        audio.onerror = handleFailure;
+        audio.play().catch(handleFailure);
+    };
+
+    playNext();
+};
 
 export const stopZeincySpeech = (): void => {
     activeSpeechId++; // Invalidate any running speech sequences or in-flight promises
+    if (webSpeechTimer) {
+        clearTimeout(webSpeechTimer);
+        webSpeechTimer = null;
+    }
     if (currentAudio) {
         currentAudio.pause();
         currentAudio.src = '';
         currentAudio.currentTime = 0;
         currentAudio = null;
     }
+    if (preloadedAudio) {
+        preloadedAudio.src = '';
+        preloadedAudio = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
+        try {
+            window.speechSynthesis.cancel();
+        } catch {
+            // ignore cancel error
+        }
+    }
+    if (typeof window !== 'undefined' && window.electronAPI?.stopNativeSpeech) {
+        window.electronAPI.stopNativeSpeech().catch(() => {});
     }
 };
 
@@ -361,204 +446,308 @@ export const getAvailableVoices = (): { id: string; name: string; isGoogle?: boo
     return [...googleVoices, ...systemVoices];
 };
 
+const speakWithNativeFallback = (text: string, preferBritish: boolean, speechId: number, onEnd?: () => void) => {
+    if (speechId !== activeSpeechId) return;
+    if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
+        window.electronAPI.speakNative(text, preferBritish)
+            .catch(() => {})
+            .finally(() => {
+                if (speechId === activeSpeechId) onEnd?.();
+            });
+        return;
+    }
+    onEnd?.();
+};
+
 export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () => void): void => {
     stopZeincySpeech();
     const thisSpeechId = activeSpeechId; // Track this unique invocation
 
     const targetVoice = selectedVoiceId || localStorage.getItem('zenith_zeincy_voice') || 'google_uk_female';
+    const preferBritish = targetVoice === 'google_uk_female';
     const cleanText = text
         .replace(/[\r\n]+/g, '. ')
         .replace(/[*_#`~—–•]/g, ' ')
         .replace(/["'“”‘’]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-    if (!cleanText) return;
+    if (!cleanText) {
+        onEnd?.();
+        return;
+    }
+
+    const fallbackSpeak = () => {
+        if (thisSpeechId !== activeSpeechId) return;
+        // On Electron Windows, native SAPI is far more reliable than Chromium speechSynthesis
+        if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
+            speakWithNativeFallback(cleanText, preferBritish, thisSpeechId, onEnd);
+            return;
+        }
+        speakWithWebSpeech(
+            cleanText,
+            preferBritish ? 'Microsoft Hazel Desktop' : 'Microsoft Zira - English (United States)',
+            thisSpeechId,
+            preferBritish,
+            onEnd
+        );
+    };
 
     // Handle Fluent Google Voices
     if (targetVoice.startsWith('google_')) {
-        let lang = 'en-GB';
-        if (targetVoice === 'google_us_female' || targetVoice === 'google_us_male') {
-            lang = 'en-US';
+        const lang = (targetVoice === 'google_us_female' || targetVoice === 'google_us_male') ? 'en-US' : 'en-GB';
+        const cacheKey = `${lang}|${cleanText}`;
+        const cachedUrls = ttsChunkCache.get(cacheKey);
+        if (cachedUrls && cachedUrls.length > 0) {
+            playAudioChunks(cachedUrls, thisSpeechId, onEnd, fallbackSpeak);
+            return;
         }
 
         if (typeof window !== 'undefined' && window.electronAPI?.getGoogleTTS) {
             window.electronAPI.getGoogleTTS(cleanText, lang).then(res => {
-                // If speech was stopped or another speech started while fetching, bail out immediately!
                 if (thisSpeechId !== activeSpeechId) return;
 
                 const urls = res.audioUrls || (res.audioDataUrl ? [res.audioDataUrl] : []);
                 if (res.success && urls.length > 0) {
-                    let currentIndex = 0;
-                    const playNextChunk = () => {
-                        if (thisSpeechId !== activeSpeechId) {
-                            if (currentAudio) {
-                                currentAudio.pause();
-                                currentAudio.src = '';
-                                currentAudio = null;
-                            }
-                            return;
+                    if (cleanText.length <= 160) {
+                        if (ttsChunkCache.size >= TTS_CACHE_MAX) {
+                            const oldestKey = ttsChunkCache.keys().next().value;
+                            if (oldestKey) ttsChunkCache.delete(oldestKey);
                         }
-
-                        if (currentIndex >= urls.length) {
-                            currentAudio = null;
-                            if (onEnd) onEnd();
-                            return;
-                        }
-
-                        const audio = new Audio(urls[currentIndex]);
-                        currentAudio = audio;
-                        audio.volume = 1.0;
-                        audio.playbackRate = 1.18;
-
-                        audio.onended = () => {
-                            if (thisSpeechId !== activeSpeechId) return;
-                            currentIndex++;
-                            playNextChunk();
-                        };
-                        audio.onerror = (e) => {
-                            if (thisSpeechId !== activeSpeechId) return;
-                            console.warn('[Zeincy TTS] Chunk playback error:', e);
-                            currentIndex++;
-                            playNextChunk();
-                        };
-                        audio.play().catch(err => {
-                            if (thisSpeechId !== activeSpeechId) return;
-                            console.error('[Zeincy Audio Play Error]', err);
-                            currentIndex++;
-                            playNextChunk();
-                        });
-                    };
-
-                    playNextChunk();
-                } else {
-                    if (thisSpeechId === activeSpeechId) {
-                        speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
+                        ttsChunkCache.set(cacheKey, urls);
                     }
+                    playAudioChunks(urls, thisSpeechId, onEnd, fallbackSpeak);
+                } else {
+                    fallbackSpeak();
                 }
-            }).catch(() => {
-                if (thisSpeechId === activeSpeechId) {
-                    speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
-                }
-            });
+            }).catch(fallbackSpeak);
             return;
         }
 
-        const encodedText = encodeURIComponent(cleanText);
-        const googleTtsUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${lang}&q=${encodedText}`;
-
-        const audio = new Audio(googleTtsUrl);
-        currentAudio = audio;
-        audio.volume = 1.0;
-        audio.playbackRate = 1.20;
-
-        audio.onended = () => {
-            if (thisSpeechId !== activeSpeechId) return;
-            currentAudio = null;
-            if (onEnd) onEnd();
-        };
-
-        audio.onerror = () => {
-            if (thisSpeechId !== activeSpeechId) return;
-            currentAudio = null;
-            speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
-        };
-
-        audio.play().catch(() => {
-            if (thisSpeechId !== activeSpeechId) return;
-            speakWithWebSpeech(cleanText, 'Microsoft Zira - English (United States)', onEnd);
-        });
+        const googleTtsUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${lang}&q=${encodeURIComponent(cleanText)}`;
+        playAudioChunks([googleTtsUrl], thisSpeechId, onEnd, fallbackSpeak);
         return;
     }
 
     // Handle System SAPI5 Voices
-    if (thisSpeechId === activeSpeechId) {
-        speakWithWebSpeech(cleanText, targetVoice, onEnd);
-    }
+    speakWithWebSpeech(cleanText, targetVoice, thisSpeechId, preferBritish, onEnd);
 };
 
-const speakWithWebSpeech = (text: string, voiceName?: string, onEnd?: () => void) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.15;
-    utterance.pitch = 1.05;
-    utterance.volume = 1.0;
-
-    const voices = window.speechSynthesis.getVoices();
-    let chosenVoice: SpeechSynthesisVoice | undefined;
-
-    if (voiceName) {
-        chosenVoice = voices.find(v => v.name === voiceName);
+const speakWithWebSpeech = (
+    text: string,
+    voiceName: string | undefined,
+    speechId: number,
+    preferBritish: boolean,
+    onEnd?: () => void
+) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+        return;
     }
 
-    // Strictly enforce Female voices for default/fallback (Zira, Hazel, Susan, Heera, Samantha)
-    if (!chosenVoice) {
-        chosenVoice = 
-            voices.find(v => v.name.includes('Zira')) ||
-            voices.find(v => v.name.includes('Hazel')) ||
-            voices.find(v => v.name.includes('Susan')) ||
-            voices.find(v => v.name.includes('Heera')) ||
-            voices.find(v => v.name.includes('Samantha')) ||
-            voices.find(v => v.name.toLowerCase().includes('female')) ||
-            voices.find(v => v.lang.startsWith('en'));
-    }
+    // Brief defer after cancel() avoids Electron/Chromium dropping the new utterance
+    webSpeechTimer = setTimeout(() => {
+        webSpeechTimer = null;
+        if (speechId !== activeSpeechId) return;
 
-    if (chosenVoice) {
-        utterance.voice = chosenVoice;
-    }
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length === 0 && window.electronAPI?.speakNative) {
+            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+            return;
+        }
 
-    if (onEnd) {
-        utterance.onend = onEnd;
-        utterance.onerror = onEnd;
-    }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 1.15;
+        utterance.pitch = 1.05;
+        utterance.volume = 1.0;
 
-    window.speechSynthesis.speak(utterance);
+        let chosenVoice = voiceName ? voices.find(v => v.name === voiceName) : undefined;
+
+        // Strictly enforce Female voices for default/fallback (Hazel, Zira, Susan, Heera, Samantha)
+        if (!chosenVoice) {
+            chosenVoice =
+                voices.find(v => v.name.includes(preferBritish ? 'Hazel' : 'Zira')) ||
+                voices.find(v => v.name.includes('Zira')) ||
+                voices.find(v => v.name.includes('Hazel')) ||
+                voices.find(v => v.name.includes('Susan')) ||
+                voices.find(v => v.name.includes('Heera')) ||
+                voices.find(v => v.name.includes('Samantha')) ||
+                voices.find(v => v.name.toLowerCase().includes('female')) ||
+                voices.find(v => v.lang.startsWith('en'));
+        }
+
+        if (chosenVoice) {
+            utterance.voice = chosenVoice;
+        }
+
+        let settled = false;
+        utterance.onend = () => {
+            if (settled) return;
+            settled = true;
+            if (speechId === activeSpeechId) onEnd?.();
+        };
+        utterance.onerror = () => {
+            if (settled) return;
+            settled = true;
+            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+        };
+
+        try {
+            window.speechSynthesis.resume();
+            window.speechSynthesis.speak(utterance);
+        } catch (err) {
+            console.warn('[Zeincy WebSpeech Error]', err);
+            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+        }
+    }, 60);
 };
 
 export interface DistractionClassification {
     isDistraction: boolean;
     label: string;
+    confidence?: 'high' | 'low';
 }
 
-const distractionCache = new Map<string, DistractionClassification>();
+interface DistractionCacheEntry {
+    result: DistractionClassification;
+    ts: number;
+}
 
-const STRICT_DISTRACTION_TOKENS = [
-    'instagram', 'facebook', 'twitter', 'x.com', 'tiktok', 'snapchat', 'pinterest', 'threads',
-    'youtube', 'netflix', 'primevideo', 'hulu', 'twitch', 'disney+', 'disneyplus', 'hbo',
-    'hotstar', 'jiocinema', 'crunchyroll', 'reddit', 'spotify', 'soundcloud', 'steam',
-    'valorant', 'roblox', 'minecraft', 'genshin', 'epicgames', 'battlenet', '9gag'
+const distractionCache = new Map<string, DistractionCacheEntry>();
+const DISTRACTION_TRUE_TTL_MS = 10 * 60 * 1000;
+const DISTRACTION_FALSE_TTL_MS = 60 * 1000;
+
+const LOADING_TITLE_REGEX = /^(|new tab|untitled|loading\.{0,3}|blank|about:blank|chrome|brave|microsoft edge|firefox)$/i;
+
+// Compound/rebrand OTT, streaming, piracy clone, social, and game tokens (safe substring match)
+const SUBSTRING_DISTRACTION_TOKENS: { token: string; label: string }[] = [
+    { token: 'jiohotstar', label: 'JioHotstar' },
+    { token: 'jiocinema', label: 'JioCinema' },
+    { token: 'hotstar', label: 'Hotstar' },
+    { token: 'jiotv', label: 'JioTV' },
+    { token: 'sonyliv', label: 'SonyLIV' },
+    { token: 'mxplayer', label: 'MX Player' },
+    { token: 'altbalaji', label: 'ALTT' },
+    { token: 'sunnxt', label: 'SunNXT' },
+    { token: 'primevideo', label: 'Prime Video' },
+    { token: 'disneyplus', label: 'Disney+' },
+    { token: 'disney+', label: 'Disney+' },
+    { token: 'crunchyroll', label: 'Crunchyroll' },
+    { token: 'hianime', label: 'HiAnime' },
+    { token: '9anime', label: '9Anime' },
+    { token: 'aniwatch', label: 'AniWatch' },
+    { token: 'zoro.to', label: 'Zoro' },
+    { token: 'netmirror', label: 'NetMirror' },
+    { token: 'net11', label: 'Net11' },
+    { token: 'fmovies', label: 'FMovies' },
+    { token: 'hdtoday', label: 'HDToday' },
+    { token: 'soap2day', label: 'Soap2Day' },
+    { token: 'sflix', label: 'SFlix' },
+    { token: 'bflix', label: 'BFlix' },
+    { token: 'lookmovie', label: 'LookMovie' },
+    { token: 'moviesmod', label: 'MoviesMod' },
+    { token: 'vegamovies', label: 'VegaMovies' },
+    { token: 'filmyzilla', label: 'Filmyzilla' },
+    { token: '123movies', label: '123Movies' },
+    { token: 'putlocker', label: 'Putlocker' },
+    { token: 'myflixer', label: 'MyFlixer' },
+    { token: 'himovies', label: 'HiMovies' },
+    { token: 'watchseries', label: 'WatchSeries' },
+    { token: 'yesmovies', label: 'YesMovies' },
+    { token: 'streamio', label: 'Stremio' },
+    { token: 'stremio', label: 'Stremio' },
+    { token: 'crazygames', label: 'CrazyGames' },
+    { token: 'poki.com', label: 'Poki' },
+    { token: 'epicgames', label: 'Epic Games' },
+    { token: 'battlenet', label: 'Battle.net' },
+    { token: 'hoichoi', label: 'Hoichoi' },
+    { token: 'zee5', label: 'ZEE5' },
+    { token: 'ullu', label: 'ULLU' },
+    { token: 'instagram', label: 'Instagram' },
+    { token: 'facebook', label: 'Facebook' },
+    { token: 'snapchat', label: 'Snapchat' },
+    { token: 'pinterest', label: 'Pinterest' },
+    { token: 'tiktok', label: 'TikTok' },
+    { token: 'netflix', label: 'Netflix' },
+    { token: 'soundcloud', label: 'SoundCloud' },
+    { token: 'valorant', label: 'Valorant' },
+    { token: 'minecraft', label: 'Minecraft' },
+    { token: 'roblox', label: 'Roblox' },
+    { token: 'genshin', label: 'Genshin Impact' },
+    { token: 'x.com', label: 'X' },
 ];
 
-const localClassifyDistraction = (appName: string, title: string, url: string): DistractionClassification => {
-    const app = (appName || '').toLowerCase();
-    const target = `${app} ${(title || '').toLowerCase()} ${(url || '').toLowerCase()}`;
-    const hit = STRICT_DISTRACTION_TOKENS.find(token => {
-        if (token.includes('.')) return target.includes(token);
-        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(`\\b${escaped}\\b`, 'i').test(target);
-    });
-    if (!hit) return { isDistraction: false, label: '' };
-    return {
-        isDistraction: true,
-        label: hit.charAt(0).toUpperCase() + hit.slice(1)
-    };
+// Shorter tokens that require word boundaries to avoid false hits
+const BOUNDARY_DISTRACTION_TOKENS: { token: string; label: string }[] = [
+    { token: 'twitter', label: 'Twitter' },
+    { token: 'threads', label: 'Threads' },
+    { token: 'youtube', label: 'YouTube' },
+    { token: 'hulu', label: 'Hulu' },
+    { token: 'twitch', label: 'Twitch' },
+    { token: 'hbo', label: 'HBO' },
+    { token: 'aha', label: 'aha' },
+    { token: 'voot', label: 'Voot' },
+    { token: 'reddit', label: 'Reddit' },
+    { token: 'spotify', label: 'Spotify' },
+    { token: 'steam', label: 'Steam' },
+    { token: '9gag', label: '9GAG' },
+];
+
+const STREAMING_CLUE_REGEX =
+    /\b(watch\s+free|full\s+movie|web\s+series|season\s*\d+\s*episode\s*\d+|s\d{1,2}\s*e\d{1,2}|hdrip|live\s+match|ipl\s+live|cricket\s+live|movie\s+download|watch\s+tv\s+shows|free\s+movies?\s+online|watch\s+.*\bonline\s+free)\b/i;
+
+export const getUrlHostname = (url: string): string => {
+    if (!url) return '';
+    try {
+        return new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+        return '';
+    }
 };
 
-const BROWSER_APP_REGEX = /\b(google chrome|chrome|brave|microsoft edge|msedge|edge|mozilla firefox|firefox|opera|arc|vivaldi|chromium|safari)\b/i;
+export const localClassifyDistraction = (appName: string, title: string, url: string): DistractionClassification => {
+    const app = (appName || '').toLowerCase();
+    const rawTitle = (title || '').toLowerCase();
+    const rawUrl = (url || '').toLowerCase();
+    const host = getUrlHostname(rawUrl);
+    const target = `${app} ${rawTitle} ${rawUrl}`;
+
+    const subHit = SUBSTRING_DISTRACTION_TOKENS.find(({ token }) => target.includes(token));
+    if (subHit) {
+        return { isDistraction: true, label: subHit.label, confidence: 'high' };
+    }
+
+    const boundHit = BOUNDARY_DISTRACTION_TOKENS.find(({ token }) =>
+        new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(target)
+    );
+    if (boundHit) {
+        return { isDistraction: true, label: boundHit.label, confidence: 'high' };
+    }
+
+    // Catch unknown/clone streaming sites by obvious player/movie clues in browser tabs
+    if (isBrowserApp(appName) && STREAMING_CLUE_REGEX.test(`${rawTitle} ${rawUrl}`)) {
+        return {
+            isDistraction: true,
+            label: extractSiteLabel(url, title),
+            confidence: 'high'
+        };
+    }
+
+    // Note: keep host accessible for future heuristics without false-matching non-browsers
+    void host;
+    return { isDistraction: false, label: '' };
+};
+
+const BROWSER_APP_REGEX = /\b(google chrome|chrome|brave|microsoft edge|msedge|edge|mozilla firefox|firefox|opera|arc|vivaldi|chromium|safari|waterfox|librewolf|thorium|zen)\b/i;
 
 export const isBrowserApp = (appName: string): boolean =>
     BROWSER_APP_REGEX.test(appName || '');
 
 export const extractSiteLabel = (url: string, title: string): string => {
-    if (url) {
-        try {
-            const host = new URL(url).hostname.replace(/^www\./i, '');
-            const firstPart = host.split('.')[0];
-            if (firstPart) {
-                return firstPart.charAt(0).toUpperCase() + firstPart.slice(1);
-            }
-        } catch {
-            // fall back to title parsing
+    const host = getUrlHostname(url);
+    if (host) {
+        const firstPart = host.split('.')[0];
+        if (firstPart) {
+            return firstPart.charAt(0).toUpperCase() + firstPart.slice(1);
         }
     }
     const cleaned = (title || '')
@@ -573,35 +762,51 @@ export const extractSiteLabel = (url: string, title: string): string => {
 };
 
 /**
- * Uses Gemini to distinguish real distractions (Instagram, YouTube, streaming, gaming, entertainment)
- * from legitimate research, documentation, and study pages.
+ * Classifies distracting apps and websites.
+ * Instant-first: checks local rules (< 100 ms) before calling Gemini for unknown sites/clones.
  */
 export const classifyWindowDistraction = async (
     appName: string,
     title: string = '',
     url: string = ''
 ): Promise<DistractionClassification> => {
-    const cacheKey = `${appName.trim().toLowerCase()}|${title.trim().toLowerCase()}|${url.trim().toLowerCase()}`;
-    const cached = distractionCache.get(cacheKey);
-    if (cached) return cached;
+    // 1. Instant local detection (never waits on Gemini)
+    const localHit = localClassifyDistraction(appName, title, url);
+    if (localHit.isDistraction) {
+        return localHit;
+    }
+
+    const host = getUrlHostname(url);
+    const cleanedTitle = (title || '').replace(BROWSER_SUFFIX_REGEX, '').trim();
+    const isTransientTitle = LOADING_TITLE_REGEX.test(cleanedTitle);
+    const cacheKey = `${appName.trim().toLowerCase()}|${host}|${cleanedTitle.toLowerCase()}`;
+
+    if (!isTransientTitle || host) {
+        const cached = distractionCache.get(cacheKey);
+        if (cached) {
+            const ttl = cached.result.isDistraction ? DISTRACTION_TRUE_TTL_MS : DISTRACTION_FALSE_TTL_MS;
+            if (Date.now() - cached.ts < ttl) {
+                return cached.result;
+            }
+            distractionCache.delete(cacheKey);
+        }
+    }
 
     const systemInstruction =
         'You are a strict distraction classifier for a focus app. ' +
-        'Return ONLY valid JSON: {"isDistraction": boolean, "label": "ShortAppName"}. ' +
-        'NEVER return a browser name (Brave, Chrome, Edge, Firefox, Safari, Opera, Arc, Vivaldi) as label — for websites or web games, return the site/game name (e.g. Swingverse, Instagram, Reddit). ' +
-        'Mark isDistraction=true for Instagram, YouTube, TikTok, Facebook, X/Twitter, Reddit, Snapchat, Pinterest, Threads, ' +
-        'Netflix, Prime Video, Hotstar, Disney+, Hulu, Twitch, HBO, Spotify, gaming apps/sites (Steam, Valorant, Minecraft, Roblox, web games, etc.), ' +
-        'memes, gossip, reels/shorts, or entertainment apps/websites. ' +
-        'Mark isDistraction=false for research, documentation, Wikipedia, academic/study sites, search results, coding, dev tools, ' +
-        'and non-entertainment websites even if their title mentions a brand name like YouTube, Instagram, Amazon, or game.';
+        'Return ONLY valid JSON: {"isDistraction": boolean, "label": "ShortSiteOrAppName", "confidence": "high"|"low"}. ' +
+        'NEVER return a browser name (Brave, Chrome, Edge, Firefox, Safari, Opera, Arc, Vivaldi, Zen) as label — return the real site/app name (e.g. JioHotstar, Net11, CrazyGames, Instagram). ' +
+        'Mark isDistraction=true for ALL entertainment, OTT, anime, live sports, movie/TV streaming — including Indian OTT rebrands (JioHotstar, JioCinema, Zee5, SonyLIV, MX Player, SunNXT, aha, Hoichoi, etc.) and pirated/mirror/clone domains (like net11.cc, netmirror, or random .cc/.to/.is/.lol/.vip/.buzz/.site streaming clones and movie/series player pages). ' +
+        'Also mark isDistraction=true for social media, short-form video, forums, memes, music/video streaming, web games, betting/fantasy apps, and shopping rabbit holes (unless clearly work-related). ' +
+        'Mark isDistraction=false for research, documentation, GitHub, Google Docs/Sheets/Slides, academic/study sites, coding, dev tools, and productive web apps.';
 
-    const prompt = `App: ${appName || 'unknown'}\nTitle: ${title || 'none'}\nURL: ${url || 'none'}`;
+    const prompt = `App: ${appName || 'unknown'}\nTitle: ${title || 'none'}\nHostname: ${host || 'none'}\nURL: ${url || 'none'}`;
 
     try {
         const res = await callGeminiText({
             message: prompt,
             systemInstruction,
-            maxOutputTokens: 60,
+            maxOutputTokens: 70,
             temperature: 0,
             responseMimeType: 'application/json'
         });
@@ -616,22 +821,25 @@ export const classifyWindowDistraction = async (
                     : isBrowser
                     ? extractSiteLabel(url, title)
                     : (appName || 'Distraction');
+            const confidence: 'high' | 'low' = parsed?.confidence === 'high' ? 'high' : 'low';
             const result: DistractionClassification = {
                 isDistraction: Boolean(parsed?.isDistraction),
-                label: safeLabel
+                label: safeLabel,
+                confidence
             };
-            if (distractionCache.size > 200) distractionCache.clear();
-            distractionCache.set(cacheKey, result);
+            // Never cache blank/loading titles as safe
+            if (!(isTransientTitle && !result.isDistraction)) {
+                if (distractionCache.size > 200) distractionCache.clear();
+                distractionCache.set(cacheKey, { result, ts: Date.now() });
+            }
             return result;
         }
     } catch (err) {
         console.warn('[Guardian AI Classify Fallback]', err);
     }
 
-    const fallback = localClassifyDistraction(appName, title, url);
-    if (distractionCache.size > 200) distractionCache.clear();
-    distractionCache.set(cacheKey, fallback);
-    return fallback;
+    // Never cache API failure / timeout fallbacks so the next check can retry cleanly
+    return { isDistraction: false, label: '' };
 };
 
 export type YouTubeVerdict = 'PRODUCTIVE_MATCH' | 'PRODUCTIVE_OTHER' | 'DISTRACTION' | 'NEUTRAL';
@@ -645,7 +853,8 @@ export interface YouTubeClassification {
     url?: string;
 }
 
-const youtubeVideoCache = new Map<string, YouTubeClassification>();
+const youtubeVideoCache = new Map<string, { result: YouTubeClassification; ts: number }>();
+const YT_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const BROWSER_SUFFIX_REGEX = /\s*[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc|vivaldi|chromium|safari)\s*$/i;
 const YOUTUBE_SUFFIX_REGEX = /\s*[-—|]\s*youtube\s*$/i;
@@ -675,11 +884,123 @@ export const extractYouTubeSearchQuery = (url: string): string => {
     }
 };
 
+const YT_USUAL_OVERRIDES_KEY = 'zenith_yt_usual_overrides_v1';
+const YT_STUDY_TOPICS_KEY = 'zenith_yt_study_topics_v1';
+
+const normalizeYouTubeUrlKey = (url: string): string => {
+    const raw = (url || '').trim();
+    if (!raw) return '';
+    try {
+        const parsed = new URL(raw);
+        const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+        if (host.includes('youtu.be')) {
+            const id = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+            return id ? `yt:id:${id}` : '';
+        }
+        if (host.includes('youtube.com')) {
+            const v = parsed.searchParams.get('v');
+            if (v) return `yt:id:${v}`;
+            const shortsMatch = parsed.pathname.match(/^\/shorts\/([^/?#]+)/i);
+            if (shortsMatch?.[1]) return `yt:id:${shortsMatch[1]}`;
+            return `yt:path:${parsed.pathname.toLowerCase()}`;
+        }
+        return `${host}${parsed.pathname}`.toLowerCase();
+    } catch {
+        return '';
+    }
+};
+
+const normalizeYouTubeTitleKey = (title: string): string => {
+    const clean = extractYouTubeTitle(title).toLowerCase().replace(/\s+/g, ' ').trim();
+    return clean && clean !== 'youtube' ? `yt:title:${clean}` : '';
+};
+
+const readYouTubeUsualOverrides = (): Set<string> => {
+    try {
+        const raw = localStorage.getItem(YT_USUAL_OVERRIDES_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0) : []);
+    } catch {
+        return new Set();
+    }
+};
+
+export const isYouTubeVideoMarkedUsual = (cleanTitle: string, url: string = ''): boolean => {
+    const overrides = readYouTubeUsualOverrides();
+    if (overrides.size === 0) return false;
+    const urlKey = normalizeYouTubeUrlKey(url);
+    const titleKey = normalizeYouTubeTitleKey(cleanTitle);
+    return Boolean((urlKey && overrides.has(urlKey)) || (titleKey && overrides.has(titleKey)));
+};
+
+export const getYouTubeUsualOverrides = (): string[] =>
+    Array.from(readYouTubeUsualOverrides());
+
+export const mergeYouTubeUsualOverrides = (cloudOverrides: string[] | null | undefined): { merged: string[]; localWasAhead: boolean } => {
+    const local = readYouTubeUsualOverrides();
+    if (!Array.isArray(cloudOverrides) || cloudOverrides.length === 0) {
+        return { merged: Array.from(local), localWasAhead: local.size > 0 };
+    }
+    const cloudSet = new Set(cloudOverrides.filter((x): x is string => typeof x === 'string' && x.length > 0));
+    const localWasAhead = Array.from(local).some(item => !cloudSet.has(item));
+    const mergedSet = new Set([...cloudSet, ...local]);
+    const merged = Array.from(mergedSet).slice(-300);
+    try {
+        localStorage.setItem(YT_USUAL_OVERRIDES_KEY, JSON.stringify(merged));
+    } catch {
+        // ignore storage errors
+    }
+    // Clear cached classifications so newly synced overrides take effect immediately
+    youtubeVideoCache.clear();
+    return { merged, localWasAhead };
+};
+
+export const markYouTubeVideoAsUsual = (cleanTitle: string, url: string = ''): void => {
+    const overrides = readYouTubeUsualOverrides();
+    const urlKey = normalizeYouTubeUrlKey(url);
+    const titleKey = normalizeYouTubeTitleKey(cleanTitle);
+    if (urlKey) overrides.add(urlKey);
+    if (titleKey) overrides.add(titleKey);
+    try {
+        localStorage.setItem(YT_USUAL_OVERRIDES_KEY, JSON.stringify(Array.from(overrides).slice(-300)));
+    } catch {
+        // ignore storage errors
+    }
+    // Invalidate any cached distraction result for this video so revisits allow it immediately
+    const lowerTitle = extractYouTubeTitle(cleanTitle).toLowerCase();
+    const lowerUrl = (url || '').toLowerCase();
+    for (const key of Array.from(youtubeVideoCache.keys())) {
+        if ((lowerTitle && key.startsWith(`${lowerTitle}|`)) || (lowerUrl && key.endsWith(`|${lowerUrl}`))) {
+            youtubeVideoCache.delete(key);
+        }
+    }
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('zenith-yt-overrides-changed'));
+    }
+};
+
+const getCustomStudyTopics = (): string[] => {
+    try {
+        const raw = localStorage.getItem(YT_STUDY_TOPICS_KEY);
+        if (!raw) return [];
+        const trimmed = raw.trim();
+        if (trimmed.startsWith('[')) {
+            const parsed = JSON.parse(trimmed);
+            return Array.isArray(parsed)
+                ? parsed.map(t => String(t).trim().toLowerCase()).filter(t => t.length >= 2)
+                : [];
+        }
+        return trimmed.split(',').map(t => t.trim().toLowerCase()).filter(t => t.length >= 2);
+    } catch {
+        return [];
+    }
+};
+
 const YT_DISTRACTION_PATTERNS: RegExp[] = [
-    /\bshorts?\b/i,
     /\/shorts\//i,
-    /#shorts/i,
-    /\b(live\s*stream|livestream|streaming|streamer|twitch|kick\.com)\b/i,
+    /#shorts\b/i,
+    /\bshorts?\b(?!\s*[-–—]?\s*(circuit|circuits|wave|answer|answers|note|notes|trick|tricks|cut|method|path|form|description|summary|lecture|explanation))/i,
+    /\b(twitch|kick\.com|streamer)\b/i,
     /\b(gaming|gamer|esports|let'?s\s*play|speedrun|montage|clutch)\b/i,
     /\bmovie\s*review\b/i,
     /\bfilm\s*review\b/i,
@@ -687,23 +1008,38 @@ const YT_DISTRACTION_PATTERNS: RegExp[] = [
     /\b(official\s*)?(trailer|teaser|glimpse|promo)\b/i,
     /\bbox\s*office\b/i,
     /\b(roast|reaction|prank|vlog|unboxing|gossip|meme|memes|funny|comedy|stand-?up|drama|compilation)\b/i,
-    /\b(gameplay|playthrough|walkthrough|valorant|gta\s*v?|minecraft|roblox|pubg|bgmi|fortnite|free\s*fire)\b/i,
+    /\b(gameplay|playthrough|valorant|gta\s*v?|minecraft|roblox|pubg|bgmi|fortnite|free\s*fire)\b/i,
+    /\b(game|gaming|mission|boss|level|chapter|quest|campaign|story)\s+walkthrough\b/i,
     /\b(full\s*movie|web\s*series|episode\s*\d+|bigg\s*boss|kapil\s*sharma|shark\s*tank)\b/i,
     /\b(official\s*(music\s*)?video|lyrical\s*video|video\s*song|jukebox)\b/i,
     /\b(ipl|cricket\s*highlights|football\s*highlights|match\s*highlights)\b/i,
     /\b(bollywood|hollywood|tollywood|kollywood|celebrity|paparazzi)\b/i,
-    /\b(deleted\s*scenes?|leaked|marvel|avengers|dc\s*comics|spoiler|ending\s*explained|easter\s*eggs|breakdown|cameo|parody|scene\s*explained)\b/i,
+    /\b(deleted\s*scenes?|leaked|marvel|avengers|dc\s*comics|spoiler|ending\s*explained|easter\s*eggs|cameo|parody|scene\s*explained)\b/i,
+    /\b(trailer|movie|film|scene|ending|teaser|episode|plot|lore|marvel|dc)\s+breakdown\b/i,
 ];
+
+const YT_LIVE_STREAM_PATTERN = /\b(live\s*stream|livestream|streaming)\b/i;
+const YT_EDUCATIONAL_LIVE_PATTERN = /\b(lecture|class|classes|session|workshop|seminar|webinar|revision|solving|marathon|course|tutorial|lab|gate|jee|neet|upsc|exam|engineering)\b/i;
 
 const YT_PRODUCTIVE_PATTERNS: RegExp[] = [
     /\b(tutorial|course|crash\s*course|full\s*course|bootcamp|masterclass|workshop)\b/i,
-    /\b(programming|coding|developer|software\s*engineering|system\s*design|architecture)\b/i,
+    /\b(programming|coding|developer|software\s*engineering|system\s*design)\b/i,
     /\b(react|nextjs|next\.js|javascript|typescript|python|java|spring\s*boot|c\+\+|rust|golang|node\.?js|angular|vue|svelte|tailwind|css|html)\b/i,
     /\b(sql|postgres|mongodb|firebase|supabase|docker|kubernetes|aws|azure|gcp|devops|linux|git)\b/i,
     /\b(algorithm|data\s*structures|dsa|leetcode|competitive\s*programming|interview\s*prep)\b/i,
     /\b(machine\s*learning|deep\s*learning|neural\s*network|ai\s*engineering|llm|rag)\b/i,
-    /\b(lecture|university|mit|stanford|harvard|cs50|explained|documentation|roadmap|guide)\b/i,
-    /\b(physics|chemistry|mathematics|calculus|linear\s*algebra|statistics|biology|economics|finance)\b/i,
+    /\b(lecture|university|mit|mit\s*ocw|stanford|harvard|cs50|nptel|ieee|gate\b|syllabus)\b/i,
+    /\b(physics|mathematics|calculus|linear\s*algebra|statistics|biology|economics|finance)\b/i,
+    /\b(electrical|electronics|electronic|communication|communications|ece|eee)\b/i,
+    /\b(circuit\s*analysis|short[- ]?circuit|network\s*(analysis|theory)|signal\s*processing|signals\s*(?:and|&)\s*systems|control\s*systems?|dsp|digital\s*signal)\b/i,
+    /\b(vlsi|cmos|fpga|verilog|vhdl|embedded\s*systems?|microcontroller|microprocessor|arduino|stm32|esp32|raspberry\s*pi)\b/i,
+    /\b(modulation|demodulation|ofdm|antennas?|waveguides?|electromagnetic|emft|maxwell|transmission\s*lines?|rf\s+engineering|microwave)\b/i,
+    /\b(op[- ]?amp|operational\s*amplifier|transistors?|mosfets?|bjts?|jfets?|diodes?|rectifiers?|amplifiers?|oscillators?|filter\s*design)\b/i,
+    /\b(bode\s*plot|nyquist|laplace|fourier|z[- ]?transform|power\s*(electronics|systems?)|transformers?|induction\s*motor|semiconductor)\b/i,
+    /\b(digital\s*logic|boolean\s*algebra|flip[- ]?flop|karnaugh|k[- ]?map|multiplexer|adc|dac|pcb\s*design|schematic|soldering|oscilloscope|multimeter|matlab|simulink|ltspice|pspice|proteus|cadence|keil)\b/i,
+    /\b(mechanical\s*engineering|thermodynamics|fluid\s*mechanics|strength\s*of\s*materials|kinematics|autocad|solidworks|ansys|robotics)\b/i,
+    /\b(civil\s*engineering|structural\s*analysis|surveying|geotechnical|medical\s*lecture|anatomy|physiology|pharmacology|pathology|biochemistry|mbbs|nursing)\b/i,
+    /\b(lab\s*(walkthrough|experiment|manual|demo)|circuit\s*breakdown|live\s*(lecture|class|session)|problem\s*solving|numericals?|derivations?|theorems?)\b/i,
     /\b(study\s*with\s*me|pomodoro|lofi\s*(hip\s*hop|beats|study)|focus\s*music)\b/i,
 ];
 
@@ -723,11 +1059,31 @@ const matchesObjective = (cleanTitle: string, objectiveTitle?: string): boolean 
     return tokens.some(token => lowerTitle.includes(token));
 };
 
+const matchesCustomStudyTopics = (cleanTitle: string): string | null => {
+    const topics = getCustomStudyTopics();
+    if (topics.length === 0) return null;
+    const lowerTitle = cleanTitle.toLowerCase();
+    return topics.find(topic => lowerTitle.includes(topic)) || null;
+};
+
 const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: string = ''): YouTubeClassification => {
     const combined = `${cleanTitle} ${url}`;
 
+    // 0. User explicitly marked this video as usual previously
+    if (isYouTubeVideoMarkedUsual(cleanTitle, url)) {
+        return {
+            isDistraction: false,
+            verdict: 'PRODUCTIVE_MATCH',
+            category: 'USUAL',
+            cleanTitle: cleanTitle || 'YouTube',
+            reason: 'Marked as usual by you.',
+            url
+        };
+    }
+
     // 1. Explicit distractions (Shorts, movie reviews, trailers, gaming, vlogs, etc.)
-    if (YT_DISTRACTION_PATTERNS.some(rx => rx.test(combined))) {
+    const isNonEduLiveStream = YT_LIVE_STREAM_PATTERN.test(combined) && !YT_EDUCATIONAL_LIVE_PATTERN.test(combined);
+    if (isNonEduLiveStream || YT_DISTRACTION_PATTERNS.some(rx => rx.test(combined))) {
         return {
             isDistraction: true,
             verdict: 'DISTRACTION',
@@ -765,7 +1121,20 @@ const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: 
         };
     }
 
-    // 4. General productive/educational video (e.g. Java when objective is React)
+    // 4. Matches optional user-defined study topics from localStorage
+    const matchedTopic = matchesCustomStudyTopics(cleanTitle);
+    if (matchedTopic) {
+        return {
+            isDistraction: false,
+            verdict: 'PRODUCTIVE_OTHER',
+            category: 'USUAL',
+            cleanTitle,
+            reason: `Usual study video matched topic "${matchedTopic}".`,
+            url
+        };
+    }
+
+    // 5. General productive/educational video (CS, ECE/EEE, mechanical, civil, medical, etc.)
     if (YT_PRODUCTIVE_PATTERNS.some(rx => rx.test(combined))) {
         return {
             isDistraction: false,
@@ -791,7 +1160,7 @@ const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: 
 
 /**
  * Classifies a YouTube video/page based on the user's active objective and general productivity.
- * Allows objective-aligned videos and other productive/educational videos (e.g. Java when objective is React),
+ * Allows objective-aligned videos and other productive/educational videos (e.g. ECE, CS, math, medical),
  * while flagging movie reviews, Shorts, vlogs, gaming, and entertainment as distractions.
  */
 export const classifyYouTubeVideo = async (
@@ -805,14 +1174,31 @@ export const classifyYouTubeVideo = async (
         ? searchQuery
         : cleanTitle;
 
+    // Always honor user overrides immediately before cache or AI
+    if (isYouTubeVideoMarkedUsual(subject, url)) {
+        return {
+            isDistraction: false,
+            verdict: 'PRODUCTIVE_MATCH',
+            category: 'USUAL',
+            cleanTitle: subject || 'YouTube',
+            reason: 'Marked as usual by you.',
+            url
+        };
+    }
+
     const cacheKey = `${subject.toLowerCase()}|${(objectiveTitle || '').trim().toLowerCase()}|${url.toLowerCase()}`;
     const cached = youtubeVideoCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+        if (Date.now() - cached.ts < YT_CACHE_TTL_MS) {
+            return cached.result;
+        }
+        youtubeVideoCache.delete(cacheKey);
+    }
 
     const local = localClassifyYouTube(subject, objectiveTitle, url);
     if (local.verdict !== 'NEUTRAL' || !subject || subject.toLowerCase() === 'youtube') {
         if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
-        youtubeVideoCache.set(cacheKey, local);
+        youtubeVideoCache.set(cacheKey, { result: local, ts: Date.now() });
         return local;
     }
 
@@ -823,9 +1209,9 @@ export const classifyYouTubeVideo = async (
                 'You evaluate whether a YouTube video or search query is productive/educational or a distraction. ' +
                 'Return ONLY valid JSON: {"verdict":"PRODUCTIVE_MATCH"|"PRODUCTIVE_OTHER"|"DISTRACTION","reason":"1 short sentence"}. ' +
                 'Rules: ' +
-                '- PRODUCTIVE_MATCH: educational, tutorial, coding, study, lecture, or skill-building content aligned with the user objective. ' +
-                '- PRODUCTIVE_OTHER: genuinely educational, technical, coding, academic, or skill-building content on another productive topic (ALLOWED). ' +
-                '- DISTRACTION: YouTube Shorts, random livestreams, gaming streams/gameplay/esports, movie reviews, trailers, vlogs, comedy, reactions, gossip, sports highlights, music/entertainment, or anything off-goal when the user goal is study/work.';
+                '- PRODUCTIVE_MATCH: educational, tutorial, coding, engineering, academic, study, lecture, or skill-building content aligned with the user objective. ' +
+                '- PRODUCTIVE_OTHER: genuinely educational, technical, engineering (ECE, EEE, mechanical, civil, CS), medical, academic, or skill-building content on another productive topic (ALLOWED). ' +
+                '- DISTRACTION: YouTube Shorts, entertainment livestreams, gaming streams/gameplay/esports, movie reviews, trailers, vlogs, comedy, reactions, gossip, sports highlights, music/entertainment, or anything off-goal when the user goal is study/work.';
 
             const kind = searchQuery ? 'Search Query' : 'Video Title';
             const prompt = `${kind}: "${subject}"\nUser Goal/Objective: "${objectiveTitle || 'Study / Productive Work'}"\nURL: "${url || 'none'}"`;
@@ -846,42 +1232,42 @@ export const classifyYouTubeVideo = async (
                     parsed?.verdict === 'PRODUCTIVE_OTHER' ||
                     parsed?.verdict === 'DISTRACTION'
                         ? parsed.verdict
-                        : 'DISTRACTION';
+                        : 'NEUTRAL';
                 const result: YouTubeClassification = {
                     isDistraction: verdict === 'DISTRACTION',
                     verdict,
-                    category: verdict === 'DISTRACTION' ? 'UNUSUAL' : 'USUAL',
+                    category: verdict === 'DISTRACTION' ? 'UNUSUAL' : verdict === 'NEUTRAL' ? 'NEUTRAL' : 'USUAL',
                     cleanTitle: subject,
                     reason: typeof parsed?.reason === 'string' && parsed.reason.trim()
                         ? parsed.reason.trim()
                         : (verdict === 'DISTRACTION'
                             ? 'Unusual or off-goal content detected (entertainment, stream, or Shorts).'
-                            : 'Usual productive educational content verified.'),
+                            : verdict === 'NEUTRAL'
+                                ? 'Could not classify confidently — allowing video.'
+                                : 'Usual productive educational content verified.'),
                     url
                 };
-                if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
-                youtubeVideoCache.set(cacheKey, result);
+                if (result.verdict !== 'NEUTRAL') {
+                    if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
+                    youtubeVideoCache.set(cacheKey, { result, ts: Date.now() });
+                }
                 return result;
             }
-        } catch (err) {
-            console.warn('[YouTube AI Classify Fallback]', err);
+            console.warn('[YouTube AI Classify Error]', res.error || 'Empty response from Gemini.');
+        } catch (err: any) {
+            console.warn('[YouTube AI Classify Error]', err?.message || err);
         }
     }
 
-    // Conservative fallback if AI is unavailable for an unknown non-educational title
-    const fallback: YouTubeClassification = {
-        isDistraction: true,
-        verdict: 'DISTRACTION',
-        category: 'UNUSUAL',
+    // Safe fallback if AI is unavailable/times out: default to NEUTRAL (do not auto-close the tab)
+    return {
+        isDistraction: false,
+        verdict: 'NEUTRAL',
+        category: 'NEUTRAL',
         cleanTitle: subject,
-        reason: objectiveTitle
-            ? `"${subject}" appears unusual for "${objectiveTitle}".`
-            : `"${subject}" does not appear to be usual productive study content.`,
+        reason: 'AI check unavailable — allowing video without closing tab.',
         url
     };
-    if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
-    youtubeVideoCache.set(cacheKey, fallback);
-    return fallback;
 };
 
 export interface IntentEvaluationResult {

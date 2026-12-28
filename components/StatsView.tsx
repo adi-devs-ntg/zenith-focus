@@ -17,16 +17,17 @@ export const StatsView: React.FC<{ stats: UserStats; todayFocusSeconds: number }
   };
 
   // Process data for Discipline Curve (Last 7 Days)
+  const sessions = Array.isArray(stats?.sessions) ? stats.sessions : [];
   const last7Days = getLastNDays(7);
   const weeklyData = last7Days.map(date => {
-    return stats.sessions
+    return sessions
       .filter(s => s.date === date)
       .reduce((acc, s) => acc + s.duration, 0);
   });
 
   const maxWeeklyFocus = Math.max(...weeklyData, 3600); // Minimum scale of 1 hour
   const graphPoints = weeklyData.map((val, i) => {
-    const x = (i / (weeklyData.length - 1)) * 600;
+    const x = weeklyData.length > 1 ? (i / (weeklyData.length - 1)) * 600 : 0;
     const y = 200 - (val / maxWeeklyFocus) * 150; // Map focus to 50-200 Y range
     return { x, y };
   });

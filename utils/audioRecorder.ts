@@ -1,9 +1,11 @@
 // Lightweight MediaRecorder + AnalyserNode voice recorder with VAD auto-stop for Gemini STT.
 // Avoids deprecated ScriptProcessorNode, which segfaults Electron 28's renderer on Windows.
 
-const SPEECH_RMS_THRESHOLD = 0.015;
-const MIN_SPEECH_TICKS = 2;
-const MIN_CLIP_BYTES = 800;
+const SPEECH_RMS_THRESHOLD_MIN = 0.010;
+const SPEECH_RMS_THRESHOLD_MAX = 0.06;
+const CALIBRATION_TICKS = 4; // ~300ms ambient noise calibration
+const MIN_SPEECH_TICKS = 3; // ~225ms of real voice
+const MIN_CLIP_BYTES = 700;
 const METER_INTERVAL_MS = 75;
 const MAX_RECORDING_MS = 22000;
 
@@ -15,6 +17,7 @@ export interface RecordedAudioClip {
 
 export interface MicRecorderOptions {
     silenceAutoStopMs?: number;
+    noSpeechTimeoutMs?: number;
     maxRecordingMs?: number;
     onAutoStop?: (clip: RecordedAudioClip | null) => void;
     onSpeechStart?: () => void;
@@ -98,6 +101,8 @@ export const startGeminiMicRecorder = async (
 
     const chunks: Blob[] = [];
     const startedAt = Date.now();
+    const ambientSamples: number[] = [];
+    let speechThreshold = SPEECH_RMS_THRESHOLD_MIN;
     let speechTicks = 0;
     let lastSpeechAt = startedAt;
     let lastLevelValue = 0;
@@ -178,7 +183,20 @@ export const startGeminiMicRecorder = async (
         }
 
         const now = Date.now();
-        if (rms >= SPEECH_RMS_THRESHOLD) {
+        if (ambientSamples.length < CALIBRATION_TICKS) {
+            ambientSamples.push(rms);
+            if (ambientSamples.length === CALIBRATION_TICKS) {
+                const sorted = [...ambientSamples].sort((a, b) => a - b);
+                const ambientFloor = sorted[Math.floor(sorted.length / 2)] || 0;
+                speechThreshold = Math.max(
+                    SPEECH_RMS_THRESHOLD_MIN,
+                    Math.min(SPEECH_RMS_THRESHOLD_MAX, ambientFloor * 2.5)
+                );
+            }
+            return;
+        }
+
+        if (rms >= speechThreshold) {
             if (speechTicks === 0) {
                 options.onSpeechStart?.();
             }
@@ -191,9 +209,14 @@ export const startGeminiMicRecorder = async (
             options.silenceAutoStopMs > 0 &&
             speechTicks >= MIN_SPEECH_TICKS &&
             now - lastSpeechAt >= options.silenceAutoStopMs;
+        const hitNoSpeechTimeout =
+            typeof options.noSpeechTimeoutMs === 'number' &&
+            options.noSpeechTimeoutMs > 0 &&
+            speechTicks < MIN_SPEECH_TICKS &&
+            now - startedAt >= options.noSpeechTimeoutMs;
         const hitMaxDuration = now - startedAt >= (options.maxRecordingMs || MAX_RECORDING_MS);
 
-        if ((hitSilenceCutoff || hitMaxDuration) && !autoTriggered) {
+        if ((hitSilenceCutoff || hitNoSpeechTimeout || hitMaxDuration) && !autoTriggered) {
             autoTriggered = true;
             finalize()
                 .then(clip => options.onAutoStop?.(clip))

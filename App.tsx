@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { TimerMode, PomodoroState, UserStats, JournalEntry, SessionVerdict, Task, User, Habit, FocusSession, BlockedApp, Rank } from './types';
-import { DEFAULT_WORK_TIME, DEFAULT_BREAK_TIME, DEFAULT_TIMER_TIME, MODE_LABELS, BLOCKED_APPS, BLOCKED_PROCESSES, BLOCKED_TITLES } from './constants';
+import { DEFAULT_WORK_TIME, DEFAULT_BREAK_TIME, DEFAULT_TIMER_TIME, MODE_LABELS, BLOCKED_APPS, BLOCKED_PROCESSES, BLOCKED_TITLES, SHARED_DISTRACTION_LIMIT_MINUTES } from './constants';
 import { Sidebar as SidebarComponent } from './components/Sidebar';
 import { WatchDog } from './components/WatchDog';
 import { StudyPortal } from './components/StudyPortal';
@@ -10,18 +10,21 @@ import { DashboardObjectives } from './components/DashboardObjectives';
 import { TemporalConsistencyHeatmap } from './components/TemporalConsistencyHeatmap';
 import { FocusGoal } from './components/FocusGoal';
 import { WindowControls } from './components/WindowControls';
+import { UpdateBanner } from './components/UpdateBanner';
+import { SplashIntro } from './components/SplashIntro';
 import { ScheduledItem } from './types';
-import { getStats, saveStats, INITIAL_STATS, calculateVerdict } from './utils/storage';
-import { loadUserStatsFromCloud, signOutFirebase } from './utils/firebase';
+import { getStats, saveStats, flushPendingSave, mergeUserStats, INITIAL_STATS, calculateVerdict, readSharedDistractionPool, addSharedDistractionUsageSeconds, mergeSharedDistractionPool, getLocalDateString } from './utils/storage';
+import { loadUserStatsResult, signOutFirebase, loadGuardianSyncFromCloud, saveGuardianSyncToCloud } from './utils/firebase';
 import { decode, decodeAudioData, createBlob, playAlarmSound, playFallbackBeep } from './utils/audio';
 import { processDailyUpdates, calculateSessionXP, determineRank, MAX_XP } from './utils/xp';
 import { getTodayDateString } from './utils/storage';
 import { calculateFSS, calculateSessionRank, calculateFCR, getUserRankLevel } from './utils/ranking';
 import { useGuardian } from './hooks/useGuardian';
 import { useBackgroundMonitor } from './hooks/useBackgroundMonitor';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import type { ModeConfirmOptions } from './components/ModeSelectionModal';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './components/PopupShell';
-import { getGeminiApiKey, speakZeincy } from './utils/gemini';
+import { getGeminiApiKey, speakZeincy, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides } from './utils/gemini';
 import {
   getExcludedObjectiveTitles,
   getPendingObjectives,
@@ -73,64 +76,9 @@ import { getGlassStyles } from './utils/glass';
 // const FunctionDeclaration: any = null;
 // const LiveServerMessage: any = null;
 
-const App: React.FC = () => {
-  // Check for Alert Mode (Separate Window)
-  const params = new URLSearchParams(window.location.search);
-  const isAlertMode = params.get('mode') === 'alert';
-  const isWidgetMode = params.get('mode') === 'widget' || params.get('mode') === 'objective' || params.get('mode') === 'habit';
-  const isMiniTimerMode = params.get('mode') === 'mini-timer' || window.location.href.includes('mode=mini-timer');
-  const isPopupMode = params.get('mode') === 'popup' || window.location.href.includes('mode=popup');
-  const isWallpaperMode = params.get('mode') === 'wallpaper';
-  const alertAppName = params.get('app') || 'Unknown';
-  const alertRemaining = parseInt(params.get('remaining') || '0', 10);
-
-  if (isAlertMode) {
-    return (
-      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-primary">Loading Alert...</div>}>
-        <BackgroundAlert
-          appName={alertAppName}
-          remainingSeconds={alertRemaining}
-          onAcknowledge={() => {
-            if ((window as any).electronAPI?.focusApp) {
-              (window as any).electronAPI.focusApp(); // This brings main window to front
-              window.close(); // Close the alert window
-            }
-          }}
-        />
-      </React.Suspense>
-    );
-  }
-
-  if (isMiniTimerMode) {
-    return (
-      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-[#ccff00] font-mono text-xs">Loading Focus Session...</div>}>
-        <MiniTimerWidget />
-      </React.Suspense>
-    );
-  }
-
-  if (isPopupMode) {
-    return <FloatingPopupView />;
-  }
-
-  if (isWidgetMode) {
-    const params = new URLSearchParams(window.location.search);
-    const mode = params.get('mode');
-    const habitId = params.get('habitId') || undefined;
-    
-    return (
-      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-primary font-mono text-xs">Initializing Widget...</div>}>
-        {mode === 'objective' ? <ObjectiveWidget /> : mode === 'habit' ? <HabitWidget habitId={habitId} /> : <WidgetView />}
-      </React.Suspense>
-    );
-  }
-
-  // Wallpaper mode removed - migrated to separate bundle
-  if (isWallpaperMode) {
-    return <div className="flex h-screen w-screen items-center justify-center bg-black text-cyan-500 font-mono">Wallpaper mode disabled.</div>;
-  }
-
+const MainApp: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('planner');
   const [mode, setMode] = useState<TimerMode>(TimerMode.POMODORO);
   const [pomodoroState, setPomodoroState] = useState<PomodoroState>(PomodoroState.WORK);
@@ -179,6 +127,7 @@ const App: React.FC = () => {
     return (localStorage.getItem('zenith_text_color_mode') as 'white' | 'black') || 'white';
   });
   const isBlackText = textColorMode === 'black';
+  const [showSplash, setShowSplash] = useState(true);
 
   // Focus Timer Display Size & Font Style State
   const [timerSize, setTimerSize] = useState<'normal' | 'large' | 'xl' | 'huge'>(() => {
@@ -238,15 +187,18 @@ const App: React.FC = () => {
   const [lastThreat, setLastThreat] = useState<string | null>(null);
   const [activeThreat, setActiveThreat] = useState<string | null>(null);
 
-  // Guardian Protocol Config
+  // Guardian Protocol Config (shared 45m daily distraction pool tracked in exact active seconds)
+  const [sharedPoolUsedSeconds, setSharedPoolUsedSeconds] = useState<number>(() => readSharedDistractionPool().usedSeconds);
   const [blockedApps, setBlockedApps] = useState<BlockedApp[]>(() => {
     try {
       const saved = localStorage.getItem('blockedApps');
       const parsed = saved ? JSON.parse(saved) : null;
       if (!Array.isArray(parsed)) return BLOCKED_APPS;
-      // Migrate legacy 30m default SOFT limits down to the strict 2m default
+      // Migrate legacy 2m / 30m default SOFT limits to the shared 45m daily pool limit
       const migrated = parsed.map((app: BlockedApp) =>
-        app.tier === 'SOFT' && app.limit === 30 ? { ...app, limit: 2 } : app
+        app.tier === 'SOFT' && (app.limit === 2 || app.limit === 30)
+          ? { ...app, limit: SHARED_DISTRACTION_LIMIT_MINUTES }
+          : app
       );
       if (migrated.some((app: BlockedApp, i: number) => app.limit !== parsed[i].limit)) {
         localStorage.setItem('blockedApps', JSON.stringify(migrated));
@@ -308,6 +260,7 @@ const App: React.FC = () => {
     setOpenWidgets(prev => ({ ...prev, [id]: false }));
   };
   const homeContainerRef = useRef<HTMLDivElement>(null);
+  const updater = useAppUpdater();
 
   const timerRef = useRef<number | null>(null);
   const activeWorkIntervalRef = useRef<number>(DEFAULT_WORK_TIME);
@@ -585,6 +538,7 @@ const App: React.FC = () => {
 
   // Daily Reset Logic
   useEffect(() => {
+    setSharedPoolUsedSeconds(readSharedDistractionPool().usedSeconds);
     setBlockedApps(prev => {
       const now = Date.now();
       const newList = prev.map(app => {
@@ -617,13 +571,101 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const handleUsageDeduction = useCallback((appName: string, minutes: number = 5) => {
-    // Find the app in blockedApps and increment usage by minutes
+  const poolSyncTimerRef = useRef<number | null>(null);
+  const currentUserIdRef = useRef<string | undefined>(currentUser?.id);
+  useEffect(() => {
+    currentUserIdRef.current = currentUser?.id;
+  }, [currentUser?.id]);
+
+  // Pull & merge shared 45m pool and "Mark as Usual" overrides on authenticated mount/login
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid || uid === 'local-operator') return;
+    let cancelled = false;
+
+    loadGuardianSyncFromCloud(uid).then((cloud) => {
+      if (cancelled) return;
+      const poolMerge = mergeSharedDistractionPool(cloud?.sharedDistractionPool, SHARED_DISTRACTION_LIMIT_MINUTES);
+      setSharedPoolUsedSeconds(poolMerge.usedSeconds);
+
+      const overrideMerge = mergeYouTubeUsualOverrides(cloud?.ytUsualOverrides);
+
+      if (poolMerge.localWasAhead || overrideMerge.localWasAhead) {
+        saveGuardianSyncToCloud(uid, {
+          sharedDistractionPool: {
+            date: poolMerge.date,
+            usedSeconds: poolMerge.usedSeconds,
+            updatedAt: Date.now(),
+          },
+          ytUsualOverrides: overrideMerge.merged,
+        });
+      }
+    });
+
+    const handleOverridesChanged = () => {
+      saveGuardianSyncToCloud(uid, {
+        ytUsualOverrides: getYouTubeUsualOverrides(),
+      });
+    };
+    const flushPendingPoolSync = () => {
+      if (poolSyncTimerRef.current !== null) {
+        window.clearTimeout(poolSyncTimerRef.current);
+        poolSyncTimerRef.current = null;
+      }
+      const local = readSharedDistractionPool();
+      saveGuardianSyncToCloud(uid, {
+        sharedDistractionPool: {
+          date: local.date,
+          usedSeconds: local.usedSeconds,
+          updatedAt: Date.now(),
+        },
+      });
+    };
+
+    window.addEventListener('zenith-yt-overrides-changed', handleOverridesChanged);
+    window.addEventListener('beforeunload', flushPendingPoolSync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zenith-yt-overrides-changed', handleOverridesChanged);
+      window.removeEventListener('beforeunload', flushPendingPoolSync);
+      if (poolSyncTimerRef.current !== null) {
+        window.clearTimeout(poolSyncTimerRef.current);
+        poolSyncTimerRef.current = null;
+      }
+    };
+  }, [currentUser?.id]);
+
+  const handleUsageCommitSeconds = useCallback((appName: string, seconds: number) => {
+    if (seconds <= 0) return;
+    // Commit only actual active distraction seconds to the shared 45-minute daily pool
+    const nextSharedSeconds = addSharedDistractionUsageSeconds(seconds, SHARED_DISTRACTION_LIMIT_MINUTES);
+    setSharedPoolUsedSeconds(nextSharedSeconds);
+
+    // Debounced cloud sync of the shared pool under users/{uid}
+    const uid = currentUserIdRef.current;
+    if (uid && uid !== 'local-operator') {
+      if (poolSyncTimerRef.current !== null) {
+        window.clearTimeout(poolSyncTimerRef.current);
+      }
+      poolSyncTimerRef.current = window.setTimeout(() => {
+        poolSyncTimerRef.current = null;
+        saveGuardianSyncToCloud(uid, {
+          sharedDistractionPool: {
+            date: getLocalDateString(),
+            usedSeconds: nextSharedSeconds,
+            updatedAt: Date.now(),
+          },
+        });
+      }, 1500);
+    }
+
+    // Also record per-app usage (in minutes) for Settings breakdown visibility
+    const addedMinutes = seconds / 60;
     setBlockedApps(prev => {
       const newList = prev.map(app => {
         if (appName.toLowerCase().includes(app.name.toLowerCase()) || app.name.toLowerCase().includes(appName.toLowerCase())) {
-          const newUsage = (app.used || 0) + minutes;
-          console.log(`[Guardian] Deducted ${minutes} minutes for ${app.name}. New usage: ${newUsage}/${app.limit}`);
+          const newUsage = Math.round(((app.used || 0) + addedMinutes) * 100) / 100;
+          console.log(`[Guardian] Shared pool: ${(nextSharedSeconds / 60).toFixed(1)}/${SHARED_DISTRACTION_LIMIT_MINUTES}m (${app.name}: +${seconds}s)`);
           return { ...app, used: newUsage };
         }
         return app;
@@ -651,8 +693,9 @@ const App: React.FC = () => {
       setActiveThreat(name);
       handleViolation();
     },
-    handleUsageDeduction,
-    activeObjectiveTitle
+    handleUsageCommitSeconds,
+    activeObjectiveTitle,
+    sharedPoolUsedSeconds
   );
 
   const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
@@ -680,16 +723,6 @@ const App: React.FC = () => {
           }
           // If app is active AND matching a blocked app
           if (title.includes(app.name.toLowerCase()) || processName.includes(app.name.toLowerCase())) {
-            const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
-
-  useEffect(() => {
-    if (!youtubeConfirmation) return;
-    setShowYoutubeConfirmToast(true);
-    const timer = setTimeout(() => setShowYoutubeConfirmToast(false), 4500);
-    return () => clearTimeout(timer);
-  }, [youtubeConfirmation?.timestamp]);
-
-  // Active Usage Tracking
             // Check every 5 seconds for higher precision
             const newUsage = (app.used || 0) + (5 / 60);
 
@@ -776,6 +809,26 @@ const App: React.FC = () => {
     localStorage.setItem('zenith_text_size', textSize);
   }, [textSize]);
 
+  // Surface Firestore sync errors instead of failing silently, and flush pending writes on exit
+  useEffect(() => {
+    const onSyncError = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail || 'Cloud sync failed.';
+      setCloudSyncWarning(`Cloud sync issue: ${detail}`);
+    };
+    const onSyncOk = () => setCloudSyncWarning(null);
+    const onUnload = () => flushPendingSave();
+    window.addEventListener('zenith-cloud-sync-error', onSyncError);
+    window.addEventListener('zenith-cloud-sync-ok', onSyncOk);
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('zenith-cloud-sync-error', onSyncError);
+      window.removeEventListener('zenith-cloud-sync-ok', onSyncOk);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
+  }, []);
+
   useEffect(() => {
     const loadData = async () => {
       let stats = await getStats();
@@ -799,21 +852,25 @@ const App: React.FC = () => {
           return (priorityOrder[b.priority] || 0) - (priorityOrder[a.priority] || 0);
         });
 
-        if (activeTasks.length !== stats.tasks.length) {
-          // If we filtered
-          stats.tasks = activeTasks;
-          saveStats(stats);
-        } else {
-          // Just save the sorted order to ensure consistent view
-          stats.tasks = activeTasks;
-          // We don't necessarily need to save if cleaning didn't remove anything, 
-          // but we want to persist the SORT.
-          saveStats(stats);
-        }
+        stats.tasks = activeTasks;
+        saveStats(stats, { skipCloud: true });
       }
 
       if (stats.userProfile) setCurrentUser(stats.userProfile);
       setUserStats(stats);
+
+      // Non-destructively pull & merge cloud UserStats on authenticated mount
+      const uid = stats.userProfile?.id;
+      if (uid && uid !== 'local-operator') {
+        const cloudRes = await loadUserStatsResult(uid);
+        if (cloudRes.ok) {
+          setUserStats(prev => {
+            const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
+            saveStats(merged, { skipCloud: !localHasMore });
+            return merged;
+          });
+        }
+      }
 
       // Play human startup greeting once per app launch session
       const hasGreetedThisSession = sessionStorage.getItem('zenith_startup_greeted') === 'true';
@@ -1312,6 +1369,8 @@ const App: React.FC = () => {
     if (!suppressVoice) {
       if (verdict === 'VERIFIED') {
         speakAsJarvis("Status: Verified. Protocol complete.");
+      } else if (verdict === 'PARTIAL') {
+        speakAsJarvis("Session saved as partial. Keep your focus steady next round.");
       } else {
         speakAsJarvis("Breach detected. Integrity compromised.");
       }
@@ -2248,6 +2307,16 @@ const App: React.FC = () => {
   const wasAutoPausedRef = useRef(false);
 
   useEffect(() => {
+    const isDistractionFlowActive = Boolean(blockingState) || Boolean(activeEmergencyGrant);
+    if (isDistractionFlowActive) {
+      // Never auto-pause the running focus timer while a distraction popup or approved timer is active
+      if (presenceTimeoutRef.current) {
+        clearTimeout(presenceTimeoutRef.current);
+        presenceTimeoutRef.current = null;
+      }
+      return;
+    }
+
     if (isActive && isVisionEnabled) {
       if (!isUserPresent) {
         // User just left or is away from camera
@@ -2290,7 +2359,7 @@ const App: React.FC = () => {
     return () => {
       if (presenceTimeoutRef.current) clearTimeout(presenceTimeoutRef.current);
     };
-  }, [isUserPresent, isActive, isVisionEnabled, speakAsJarvis]);
+  }, [isUserPresent, isActive, isVisionEnabled, blockingState, activeEmergencyGrant, speakAsJarvis]);
 
   const handleViolation = useCallback(() => {
     setTabViolations(prev => prev + 1);
@@ -2438,54 +2507,55 @@ const App: React.FC = () => {
 
   if (!currentUser) {
     return (
-      <React.Suspense
-        fallback={
-          <div
-            className={`flex h-screen items-center justify-center font-mono text-xs ${
-              isBlackText ? 'bg-[#FAF7F5] text-zinc-700' : 'bg-[#050505] text-white'
-            }`}
-          >
-            Loading...
-          </div>
-        }
-      >
-        <LoginView
-          isLight={isBlackText}
-          onLogin={async (user) => {
-            setCurrentUser(user);
-            if (user.id && user.id !== 'local-operator') {
-              const cloudStats = await loadUserStatsFromCloud(user.id);
-              setUserStats(prev => {
-                const merged: UserStats = {
-                  ...prev,
-                  ...(cloudStats || {}),
-                  userProfile: user,
-                };
-                saveStats(merged);
-                return merged;
-              });
-            } else {
-              setUserStats(prev => ({ ...prev, userProfile: user }));
-            }
-          }}
-          onStartFresh={(user) => {
-            setCurrentUser(user);
-            setUserStats(prev => {
-              const resetStats: UserStats = {
-                ...prev,
-                userProfile: user,
-                onboardingComplete: false,
-              };
-              saveStats(resetStats);
-              return resetStats;
-            });
-          }}
-        />
-      </React.Suspense>
+      <>
+        {showSplash && <SplashIntro isLight={isBlackText} onFinish={() => setShowSplash(false)} />}
+        <React.Suspense
+          fallback={
+            <div
+              className={`flex h-screen items-center justify-center font-mono text-xs ${
+                isBlackText ? 'bg-[#FAF7F5] text-zinc-700' : 'bg-[#050505] text-white'
+              }`}
+            >
+              Loading...
+            </div>
+          }
+        >
+          <LoginView
+            isLight={isBlackText}
+            onLogin={async (user) => {
+              setCurrentUser(user);
+              if (user.id && user.id !== 'local-operator') {
+                const cloudRes = await loadUserStatsResult(user.id);
+                if (!cloudRes.ok) {
+                  // Never overwrite cloud or wipe local stats when cloud read fails
+                  setUserStats(prev => ({ ...prev, userProfile: user }));
+                  setCloudSyncWarning(`Cloud load failed: ${cloudRes.error || 'offline'}`);
+                  return;
+                }
+                setUserStats(prev => {
+                  const localWithUser: UserStats = { ...prev, userProfile: user };
+                  const { merged, localHasMore } = mergeUserStats(localWithUser, cloudRes.data);
+                  const safeToPush =
+                    localHasMore &&
+                    (cloudRes.data !== null ||
+                      merged.sessions.length > 0 ||
+                      merged.onboardingComplete);
+                  saveStats(merged, { skipCloud: !safeToPush });
+                  return merged;
+                });
+              } else {
+                setUserStats(prev => ({ ...prev, userProfile: user }));
+              }
+            }}
+          />
+        </React.Suspense>
+      </>
     );
   }
 
   return (
+    <>
+    {showSplash && <SplashIntro isLight={isBlackText} onFinish={() => setShowSplash(false)} />}
     <MotionConfig reducedMotion={isLiteMode ? 'always' : 'user'}>
     <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#050505] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
 
@@ -2612,6 +2682,23 @@ const App: React.FC = () => {
       <div className="ember-atmosphere fixed inset-0 z-[1] pointer-events-none select-none" />
 
       <WindowControls isBlackText={isBlackText} />
+      <UpdateBanner updater={updater} isBlackText={isBlackText} />
+      {cloudSyncWarning && (
+        <div
+          role="status"
+          className="fixed top-12 right-4 z-[9985] max-w-xs rounded-xl border border-amber-500/35 bg-[#120F0D]/90 px-3 py-2 text-[11px] text-amber-200 backdrop-blur-xl shadow-lg flex items-center gap-2"
+        >
+          <span className="truncate">{cloudSyncWarning}</span>
+          <button
+            type="button"
+            onClick={() => setCloudSyncWarning(null)}
+            className="text-amber-300/80 hover:text-white cursor-pointer shrink-0"
+            aria-label="Dismiss sync warning"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       <Sidebar 
         activeTab={activeTab} 
@@ -3105,6 +3192,7 @@ const App: React.FC = () => {
                 onTimerSizeChange={handleTimerSizeChange}
                 timerFont={timerFont}
                 onTimerFontChange={handleTimerFontChange}
+                updater={updater}
               />
             </React.Suspense>
           </div>
@@ -3600,7 +3688,65 @@ const App: React.FC = () => {
 
     </div >
     </MotionConfig>
+    </>
   );
+};
+
+// Thin mode router so every hook inside MainApp always executes unconditionally in the same order.
+const App: React.FC = () => {
+  const params = new URLSearchParams(window.location.search);
+  const modeParam = params.get('mode');
+  const isAlertMode = modeParam === 'alert';
+  const isWidgetMode = modeParam === 'widget' || modeParam === 'objective' || modeParam === 'habit';
+  const isMiniTimerMode = modeParam === 'mini-timer' || window.location.href.includes('mode=mini-timer');
+  const isPopupMode = modeParam === 'popup' || window.location.href.includes('mode=popup');
+  const isWallpaperMode = modeParam === 'wallpaper';
+  const alertAppName = params.get('app') || 'Unknown';
+  const alertRemaining = parseInt(params.get('remaining') || '0', 10);
+
+  if (isAlertMode) {
+    return (
+      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-primary">Loading Alert...</div>}>
+        <BackgroundAlert
+          appName={alertAppName}
+          remainingSeconds={alertRemaining}
+          onAcknowledge={() => {
+            if ((window as any).electronAPI?.focusApp) {
+              (window as any).electronAPI.focusApp();
+              window.close();
+            }
+          }}
+        />
+      </React.Suspense>
+    );
+  }
+
+  if (isMiniTimerMode) {
+    return (
+      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-[#ccff00] font-mono text-xs">Loading Focus Session...</div>}>
+        <MiniTimerWidget />
+      </React.Suspense>
+    );
+  }
+
+  if (isPopupMode) {
+    return <FloatingPopupView />;
+  }
+
+  if (isWidgetMode) {
+    const habitId = params.get('habitId') || undefined;
+    return (
+      <React.Suspense fallback={<div className="flex h-screen items-center justify-center text-primary font-mono text-xs">Initializing Widget...</div>}>
+        {modeParam === 'objective' ? <ObjectiveWidget /> : modeParam === 'habit' ? <HabitWidget habitId={habitId} /> : <WidgetView />}
+      </React.Suspense>
+    );
+  }
+
+  if (isWallpaperMode) {
+    return <div className="flex h-screen w-screen items-center justify-center bg-black text-cyan-500 font-mono">Wallpaper mode disabled.</div>;
+  }
+
+  return <MainApp />;
 };
 
 export default App;

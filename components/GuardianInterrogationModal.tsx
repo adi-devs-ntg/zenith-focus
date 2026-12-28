@@ -1,6 +1,7 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { Shield, AlertTriangle, Clock, ArrowRight } from 'lucide-react';
-import { speakZeincy } from '../utils/gemini';
+import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 import { PopupShell, POPUP_BADGE_CLASSES } from './PopupShell';
 
 interface GuardianInterrogationModalProps {
@@ -22,37 +23,31 @@ const TIMER_OPTIONS = [1, 2, 3, 4, 5];
 
 export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProps> = ({
     appName,
-    remainingQuota = 2,
-    appLimit = 2,
+    remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
+    appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
     appUsed = 0,
     isQuotaExhausted = false,
     dailyGoalMet = false,
     onClose,
     onGrantAccess
 }) => {
-    const availableOptions = TIMER_OPTIONS.filter(m => m <= Math.max(0, remainingQuota));
+    const safeRemaining = Math.max(0, remainingQuota);
     const [selectedDuration, setSelectedDuration] = useState<number>(() =>
-        availableOptions.length > 0 ? Math.min(2, availableOptions[availableOptions.length - 1]) : 1
+        safeRemaining >= 2 ? 2 : Math.max(1, safeRemaining)
     );
-    const hasPromptedVoiceRef = useRef(false);
+    const effectiveExhausted = isQuotaExhausted || safeRemaining < 1;
+    const effectiveSelectedDuration = Math.min(selectedDuration, Math.max(1, safeRemaining));
+    const promptText = effectiveExhausted
+        ? `Daily shared rest limit reached. ${appName} is locked for today. Return to focus.`
+        : `Distraction detected: ${appName}. You have ${safeRemaining} ${safeRemaining === 1 ? 'minute' : 'minutes'} of shared rest time left today. Pick a timer or return to focus.`;
 
-    useEffect(() => {
-        if (hasPromptedVoiceRef.current) return;
-        hasPromptedVoiceRef.current = true;
-        if (isQuotaExhausted || availableOptions.length === 0) {
-            speakZeincy(`Daily limit reached for ${appName}. Access is locked. Return to focus.`);
-        } else {
-            speakZeincy(`${appName} detected. You have ${remainingQuota} ${remainingQuota === 1 ? 'minute' : 'minutes'} left today. Choose a timer or return to focus.`);
-        }
-    }, [appName, isQuotaExhausted, remainingQuota, availableOptions.length]);
+    usePopupSpeech(promptText, true, `${appName}|${effectiveExhausted}|${safeRemaining}`);
 
     const handleAllow = (minutes: number) => {
-        if (isQuotaExhausted || remainingQuota < 1) return;
-        onGrantAccess?.(appName, Math.min(minutes, remainingQuota), `${minutes}m timer`);
+        if (effectiveExhausted) return;
+        onGrantAccess?.(appName, Math.min(minutes, safeRemaining), `${minutes}m timer`);
         onClose?.();
     };
-
-    const effectiveExhausted = isQuotaExhausted || remainingQuota < 1;
 
     return (
         <PopupShell
@@ -72,7 +67,7 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                     <div className="min-w-0">
                         <div className="flex items-center gap-2">
                             <span className="text-[10px] font-mono font-bold tracking-wider popup-muted uppercase">
-                                Guardian · {remainingQuota}m / {appLimit}m left
+                                Guardian · {safeRemaining}m / {appLimit}m left
                             </span>
                             {dailyGoalMet && (
                                 <span className="text-[10px] font-mono text-neon uppercase font-bold">
@@ -92,10 +87,10 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                     <AlertTriangle size={20} className="text-rose-400 mx-auto" />
                     <div className="space-y-1">
                         <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                            Daily Limit Reached ({appUsed}/{appLimit}m)
+                            Shared Daily Limit Reached ({appUsed}/{appLimit}m)
                         </h3>
                         <p className="text-xs text-zinc-400">
-                            Access is strictly locked for today. Return to focus.
+                            All distraction apps are locked for today. Return to focus.
                         </p>
                     </div>
                     <div className="pt-1 flex items-center justify-center">
@@ -116,25 +111,29 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                             Distraction detected: {appName}
                         </h3>
                         <p className="text-xs text-zinc-400 mt-1 flex items-center gap-1.5">
-                            <Clock size={12} className="text-zinc-500" />
-                            <span>Pick a quick timer (up to {remainingQuota}m left today) — locked after time is up.</span>
+                            <Clock size={12} className="text-zinc-500 shrink-0" />
+                            <span>Pick a quick timer ({safeRemaining}m shared rest left today) — locked after time is up.</span>
                         </p>
                     </div>
 
-                    {/* Timer Selector capped to remaining daily quota */}
-                    <div className={`grid gap-2 ${availableOptions.length <= 2 ? 'grid-cols-2' : 'grid-cols-5'}`}>
-                        {availableOptions.map((min) => {
-                            const active = selectedDuration === min;
+                    {/* Fixed 5-block Timer Selector (1m..5m); disables blocks above remaining shared pool */}
+                    <div className="grid grid-cols-5 gap-2">
+                        {TIMER_OPTIONS.map((min) => {
+                            const disabled = min > safeRemaining;
+                            const active = effectiveSelectedDuration === min && !disabled;
                             return (
                                 <button
                                     key={min}
                                     type="button"
+                                    disabled={disabled}
                                     aria-pressed={active}
                                     onClick={() => setSelectedDuration(min)}
-                                    className={`h-12 rounded-xl text-sm font-mono font-bold transition-all cursor-pointer border ${
-                                        active
-                                            ? 'bg-white/15 border-white/50 text-white shadow-sm'
-                                            : 'bg-white/[0.02] border-white/10 text-zinc-400 hover:text-white hover:border-white/25'
+                                    className={`h-12 rounded-xl text-sm font-mono font-bold transition-all border ${
+                                        disabled
+                                            ? 'opacity-35 cursor-not-allowed bg-white/[0.01] border-white/[0.06] text-zinc-500'
+                                            : active
+                                            ? 'cursor-pointer bg-white/15 border-white/50 text-white shadow-sm'
+                                            : 'cursor-pointer bg-white/[0.02] border-white/10 text-zinc-400 hover:text-white hover:border-white/25'
                                     }`}
                                 >
                                     {min}m
@@ -154,11 +153,11 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                         </button>
                         <button
                             type="button"
-                            onClick={() => handleAllow(selectedDuration)}
+                            onClick={() => handleAllow(effectiveSelectedDuration)}
                             style={{ color: '#ffffff' }}
                             className="h-10 px-5 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-[0_0_18px_rgba(255,91,31,0.38)]"
                         >
-                            <span>Allow {selectedDuration}m</span>
+                            <span>Allow {effectiveSelectedDuration}m</span>
                             <ArrowRight size={13} />
                         </button>
                     </div>

@@ -1,4 +1,4 @@
-﻿import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Search, ShieldCheck, Lock, AlertTriangle, ArrowLeft, ExternalLink, Target, Youtube, CheckCircle2 } from 'lucide-react';
 import { isAdultContentDetected } from '../constants';
 import { classifyYouTubeVideo, extractYouTubeSearchQuery } from '../utils/gemini';

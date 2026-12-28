@@ -1,8 +1,19 @@
 import React from 'react';
 
+export interface PlatformCapabilities {
+    isElectron: boolean;
+    platform: string;
+    activeWindowMonitoring: boolean;
+    urlInspection: boolean;
+    tabClose: boolean;
+    processKill: boolean;
+    reason: string | null;
+}
+
 declare global {
     interface Window {
         electronAPI: {
+            getCapabilities?: () => Promise<PlatformCapabilities>;
             getActiveWindow: () => Promise<any>;
             killProcess: (pid: number) => Promise<boolean>;
             onBlockSite: (callback: (url: string) => void) => void;
@@ -19,7 +30,7 @@ declare global {
             onWindowChanged: (callback: (win: any) => void) => (() => void);
             toggleWidget: () => Promise<boolean>;
             toggleObjectiveWidget: () => Promise<boolean>;
-            toggleHabitWidget: () => Promise<boolean>;
+            toggleHabitWidget: (habitId?: string) => Promise<boolean>;
             resizeWidgetWindow: (type: string, height: number) => Promise<boolean>;
             cohereChat: (message: string, preamble: string, apiKey?: string, chatHistory?: { role: string; message: string }[]) => Promise<{ success: boolean; text?: string; error?: string }>;
             geminiChat?: (payload: {
@@ -37,6 +48,8 @@ declare global {
                 apiKey?: string;
             }) => Promise<{ success: boolean; transcript?: string; model?: string; usage?: any; error?: string }>;
             getGoogleTTS: (text: string, lang?: string) => Promise<{ success: boolean; audioUrls?: string[]; audioDataUrl?: string; error?: string }>;
+            speakNative?: (text: string, preferBritish?: boolean) => Promise<{ success: boolean; error?: string }>;
+            stopNativeSpeech?: () => Promise<boolean>;
             speechRecognize: (audioBase64: string, mimeType?: string) => Promise<{ success: boolean; transcript?: string; error?: string }>;
             startVoiceInput?: () => Promise<{ success: boolean; error?: string }>;
             stopVoiceInput?: () => Promise<{ success: boolean; error?: string }>;
@@ -46,6 +59,8 @@ declare global {
             setZoomFactor: (factor: number) => void;
             closeMiniTimer: () => Promise<boolean>;
             toggleMiniTimer: () => Promise<boolean>;
+            getMiniTimerBounds?: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
+            setMiniTimerBounds?: (bounds: { x: number; y: number; width: number; height: number }) => Promise<boolean>;
             updateEmergencyOverlay?: (payload: { appName: string; remainingSeconds: number } | null) => Promise<boolean>;
             showFloatingPopup?: (payload: any) => Promise<boolean>;
             getFloatingPopupData?: () => Promise<any>;
@@ -58,9 +73,18 @@ declare global {
             onFloatingPopupAction?: (callback: (action: any) => void) => (() => void);
             sendTimerCommand: (cmd: { action: string; value?: any }) => Promise<boolean>;
             onTimerCommand: (callback: (cmd: { action: string; value?: any }) => void) => (() => void);
-            checkForUpdates?: () => Promise<any>;
+            getAppVersion?: () => Promise<string>;
+            checkForUpdates?: () => Promise<{ status: string; message?: string; error?: string; updateInfo?: { version?: string } }>;
             installUpdate?: () => void;
-            onUpdateStatus?: (callback: (status: any) => void) => (() => void);
+            onUpdateStatus?: (callback: (status: {
+                status: 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+                version?: string;
+                mode?: 'instant' | 'full';
+                size?: number;
+                percent?: number;
+                bytesPerSecond?: number;
+                message?: string;
+            }) => void) => (() => void);
         };
     }
 

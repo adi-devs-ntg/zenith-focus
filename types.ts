@@ -84,6 +84,7 @@ export interface Habit {
   name: string;
   goal: number; // monthly goal
   color: string;
+  category?: string;
   records: Record<string, boolean>; // date string -> completed
 }
 

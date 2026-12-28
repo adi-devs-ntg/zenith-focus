@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ShieldAlert, Shield, Lock, Play, Youtube, Target, ExternalLink, AlertTriangle, Clock, CheckCircle2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { TypingChallenge } from './TypingChallenge';
 import { GuardianInterrogationModal } from './GuardianInterrogationModal';
 import { PopupShell, PopupAccent, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
-import { speakZeincy } from '../utils/gemini';
+import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION' | 'YOUTUBE_DISTRACTION' | 'YOUTUBE_INSTRUCTION' | 'YOUTUBE_USUAL';
 
@@ -85,6 +86,12 @@ const YouTubeInstructionCard: React.FC<BlockingOverlayProps> = ({
     onNavigateSafeViewer,
     onClose
 }) => {
+    usePopupSpeech(
+        `YouTube focus protocol. Use YouTube for your success.${objectiveTitle ? ` Focus on ${objectiveTitle}.` : ''}`,
+        true,
+        `yt-inst|${objectiveTitle || ''}`
+    );
+
     const handleAcknowledge = () => {
         onAcknowledge?.();
         onClose?.();
@@ -170,6 +177,12 @@ const YouTubeUsualCard: React.FC<BlockingOverlayProps> = ({
     onGrantAccess,
     onClose
 }) => {
+    usePopupSpeech(
+        `Usual video verified.${winTitle ? ` ${winTitle}.` : ''} You are clear to watch.`,
+        true,
+        `yt-usual|${winTitle || ''}`
+    );
+
     const handleContinue = () => {
         if (onGrantAccess) {
             onGrantAccess('YouTube Usual', 0, 'Usual YouTube video');
@@ -225,37 +238,59 @@ const YouTubeUsualCard: React.FC<BlockingOverlayProps> = ({
     );
 };
 
+const useCountdown = (initialSeconds: number, active: boolean, resetKey: string): number => {
+    const [secondsLeft, setSecondsLeft] = useState(initialSeconds);
+
+    useEffect(() => {
+        if (!active) return;
+        setSecondsLeft(initialSeconds);
+        const interval = setInterval(() => {
+            setSecondsLeft((prev) => (prev > 1 ? prev - 1 : 0));
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [initialSeconds, active, resetKey]);
+
+    return secondsLeft;
+};
+
+const getExtensionOffer = (
+    isQuotaExhausted: boolean,
+    remainingQuota: number,
+    onGrantAccess?: BlockingOverlayProps['onGrantAccess']
+) => {
+    const canExtend = !isQuotaExhausted && remainingQuota >= 1 && Boolean(onGrantAccess);
+    const extMins = Math.min(2, Math.max(0, remainingQuota));
+    const unit = extMins === 1 ? 'minute' : 'minutes';
+    return { canExtend, extMins, unit };
+};
+
 const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     winTitle,
     winUrl,
     distractionReason,
     objectiveTitle,
-    remainingQuota = 2,
+    remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
     isQuotaExhausted = false,
     onClose,
     onGrantAccess
 }) => {
-    const hasSpokenRef = useRef(false);
-    const [secondsLeft, setSecondsLeft] = useState(10);
+    const [markedUsual, setMarkedUsual] = useState(false);
+    const secondsLeft = useCountdown(10, !markedUsual, winTitle || '');
 
-    useEffect(() => {
-        setSecondsLeft(10);
-        const interval = setInterval(() => {
-            setSecondsLeft((prev) => (prev > 1 ? prev - 1 : 0));
-        }, 1000);
-        return () => clearInterval(interval);
-    }, [winTitle]);
-
-    useEffect(() => {
-        if (hasSpokenRef.current) return;
-        hasSpokenRef.current = true;
-        const objPart = objectiveTitle ? ` Your objective is ${objectiveTitle}.` : '';
-        speakZeincy(`Distraction detected on YouTube.${objPart} Return to productive content.`);
-    }, [objectiveTitle]);
+    usePopupSpeech(
+        `Distraction detected on YouTube.${objectiveTitle ? ` Your objective is ${objectiveTitle}.` : ''} Return to productive content.`,
+        true,
+        `yt-dist|${winTitle || ''}|${objectiveTitle || ''}`
+    );
 
     const handleSearchObjective = () => {
         openYouTubeUsualSearch(objectiveTitle);
         onClose?.();
+    };
+
+    const handleMarkAsUsual = () => {
+        setMarkedUsual(true);
+        onGrantAccess?.('YouTube Mark Usual', 0, 'Marked as usual');
     };
 
     const effectiveExhausted = isQuotaExhausted || remainingQuota < 1;
@@ -321,8 +356,8 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
-                    <span>Auto-closing unusual YouTube tab</span>
-                    <span className="font-bold text-rose-200">{secondsLeft}s</span>
+                    <span>{markedUsual ? 'Auto-close cancelled — saving override' : 'Auto-closing unusual YouTube tab'}</span>
+                    {!markedUsual && <span className="font-bold text-rose-200">{secondsLeft}s</span>}
                 </div>
 
                 {/* Primary Actions */}
@@ -336,6 +371,16 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                         <ExternalLink size={14} />
                         {objectiveTitle ? `Search "${objectiveTitle}"` : 'Search Productive Video'}
                     </button>
+                    {onGrantAccess && (
+                        <button
+                            type="button"
+                            onClick={handleMarkAsUsual}
+                            className="h-11 px-4 rounded-xl bg-[#a3e635]/15 hover:bg-[#a3e635]/25 border border-[#a3e635]/40 text-[#a3e635] font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                            <CheckCircle2 size={14} />
+                            Mark as Usual
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={onClose}
@@ -349,7 +394,7 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                     <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
                         <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
                             <Clock size={12} className="text-zinc-500" />
-                            Take a short rest? ({remainingQuota}m left)
+                            Take a short rest? ({remainingQuota}m shared rest left)
                         </span>
                         <div className="flex items-center gap-1.5">
                             {[2, 5, 10].map((mins) => {
@@ -382,17 +427,27 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
     winTitle,
     winUrl,
     objectiveTitle,
+    remainingQuota = 0,
+    appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
+    isQuotaExhausted = false,
+    onGrantAccess,
     onClose
 }) => {
-    const [secondsLeft, setSecondsLeft] = useState(10);
+    const { canExtend, extMins, unit } = getExtensionOffer(isQuotaExhausted, remainingQuota, onGrantAccess);
+    const secondsLeft = useCountdown(canExtend ? 15 : 10, true, `${winTitle || ''}|${winUrl || ''}|${canExtend}`);
 
-    useEffect(() => {
-        setSecondsLeft(10);
-        const interval = setInterval(() => {
-            setSecondsLeft((prev) => (prev > 1 ? prev - 1 : 0));
-        }, 1000);
-        return () => clearInterval(interval);
-    }, [winTitle, winUrl]);
+    usePopupSpeech(
+        canExtend
+            ? `Time is up for YouTube. Want ${extMins} more ${unit}? You have ${remainingQuota} minutes of shared rest left today.`
+            : 'Time limit exceeded for YouTube. Return to focus now.',
+        true,
+        `yt-limit|${winTitle || ''}|${winUrl || ''}|${canExtend}|${remainingQuota}`
+    );
+
+    const handleExtend = () => {
+        if (!canExtend || !onGrantAccess) return;
+        onGrantAccess('YouTube', extMins, `+${extMins}m extension`);
+    };
 
     const handleStartUsual = () => {
         onClose?.();
@@ -431,7 +486,9 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
             <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
                     <p className="text-sm font-semibold text-white leading-snug">
-                        Your rest time is over. Close this YouTube video tab and start a usual video.
+                        {canExtend
+                            ? `Time is up. Need +${extMins} more ${unit}? (${remainingQuota}m / ${appLimit}m shared rest left)`
+                            : 'Your shared rest limit is over. Close this YouTube video tab and return to focus.'}
                     </p>
                     {winTitle && (
                         <p className="text-xs text-zinc-300 truncate">
@@ -446,21 +503,33 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
                 </div>
 
                 <div className="flex flex-col sm:flex-row gap-2.5">
-                    <button
-                        type="button"
-                        onClick={handleStartUsual}
-                        style={{ color: '#ffffff' }}
-                        className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
-                    >
-                        <ExternalLink size={14} />
-                        Start a Usual Video
-                    </button>
+                    {canExtend ? (
+                        <button
+                            type="button"
+                            onClick={handleExtend}
+                            style={{ color: '#ffffff' }}
+                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                        >
+                            <Clock size={14} />
+                            +{extMins} More Minutes
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={handleStartUsual}
+                            style={{ color: '#ffffff' }}
+                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                        >
+                            <ExternalLink size={14} />
+                            Start a Usual Video
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={onClose}
                         className="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
                     >
-                        Close This Tab
+                        {canExtend ? 'Close Tab' : 'Close This Tab'}
                     </button>
                 </div>
             </div>
@@ -472,11 +541,21 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
     type, 
     appName, 
     dailyGoalMet,
+    remainingQuota = 0,
+    appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
+    isQuotaExhausted = false,
     onIgnore, 
     onStartFocus, 
+    onGrantAccess,
     onClose 
 }) => {
     const [showChallenge, setShowChallenge] = useState(false);
+    const { canExtend: canExtendLimit, extMins, unit } = getExtensionOffer(
+        type !== 'LIMIT_REACHED' || isQuotaExhausted,
+        remainingQuota,
+        onGrantAccess
+    );
+    const secondsLeft = useCountdown(15, canExtendLimit, `${appName}|${remainingQuota}`);
 
     const content: Record<BlockingType, {
         accent: PopupAccent;
@@ -513,11 +592,13 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
             action: dailyGoalMet ? 'Proceed' : 'Override'
         },
         LIMIT_REACHED: {
-            accent: 'danger',
-            color: 'text-rose-500',
-            icon: Lock,
-            title: 'Time Limit Exceeded',
-            message: `Daily allocation used for ${appName}.`,
+            accent: canExtendLimit ? 'warning' : 'danger',
+            color: canExtendLimit ? 'text-amber-500' : 'text-rose-500',
+            icon: canExtendLimit ? Clock : Lock,
+            title: canExtendLimit ? "Time's Up" : 'Time Limit Exceeded',
+            message: canExtendLimit
+                ? `Need +${extMins} more ${unit} on ${appName}? (${remainingQuota}m / ${appLimit}m shared rest left)`
+                : `Shared ${appLimit}m daily rest limit used for ${appName}.`,
             action: null
         },
         SOFT_MET: {
@@ -564,6 +645,8 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
 
     const config = content[type] || content.HARD;
     const Icon = config.icon;
+
+    usePopupSpeech(`${config.title}. ${config.message}`, true, `${type}|${appName}|${canExtendLimit}|${remainingQuota}`);
 
     const handleActionSuccess = () => {
         setShowChallenge(false);
@@ -631,12 +714,24 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
                             </button>
                         )}
 
+                        {canExtendLimit && onGrantAccess && (
+                            <button
+                                type="button"
+                                onClick={() => onGrantAccess(appName, extMins, `+${extMins}m extension`)}
+                                style={{ color: '#ffffff' }}
+                                className="w-full py-3.5 rounded-2xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-black uppercase tracking-[0.16em] flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                            >
+                                <Clock size={14} /> +{extMins} More Minutes
+                            </button>
+                        )}
+
                         {!config.action && type !== 'HARD' && onClose && (
                             <button
+                                type="button"
                                 onClick={onClose}
-                                className="w-full py-3.5 rounded-2xl popup-surface popup-surface-hover text-xs font-bold uppercase tracking-[0.16em] transition-all"
+                                className="w-full py-3.5 rounded-2xl popup-surface popup-surface-hover text-xs font-bold uppercase tracking-[0.16em] transition-all cursor-pointer"
                             >
-                                Dismiss
+                                {canExtendLimit ? `Close & Refocus (${secondsLeft}s)` : 'Dismiss'}
                             </button>
                         )}
                     </div>

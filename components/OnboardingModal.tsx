@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Target, TrendingUp, CheckCircle } from 'lucide-react';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 interface OnboardingModalProps {
   onComplete: (goal: number, autoIncrement: boolean) => void;
@@ -11,6 +12,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete }) 
   const [goalType, setGoalType] = useState<'30m' | '1h' | 'custom'>('1h');
   const [customMinutes, setCustomMinutes] = useState(90);
   const [autoIncrement, setAutoIncrement] = useState(false);
+  usePopupSpeech('Set your daily focus goal.', true, 'onboarding-modal');
 
   const handleNext = () => {
     if (step === 1) {

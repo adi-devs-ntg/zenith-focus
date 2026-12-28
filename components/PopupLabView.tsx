@@ -28,6 +28,7 @@ import { CustomTimerModal } from './CustomTimerModal';
 import { ModeSelectionModal } from './ModeSelectionModal';
 import { InitiateObjectiveModal } from './InitiateObjectiveModal';
 import { BlockingOverlay, BlockingType } from './BlockingOverlay';
+import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { IdleSessionModal } from './IdleSessionModal';
 import { ScheduleAlertModal } from './ScheduleAlertModal';
 
@@ -374,9 +375,9 @@ export const PopupLabView: React.FC<PopupLabViewProps> = ({
       type={type}
       appName="Pinterest"
       winTitle="Pinterest — Feed"
-      remainingQuota={type === 'LIMIT_REACHED' ? 0 : 12}
-      appLimit={30}
-      appUsed={type === 'LIMIT_REACHED' ? 30 : 18}
+      remainingQuota={type === 'LIMIT_REACHED' ? 0 : SHARED_DISTRACTION_LIMIT_MINUTES - 7}
+      appLimit={SHARED_DISTRACTION_LIMIT_MINUTES}
+      appUsed={type === 'LIMIT_REACHED' ? SHARED_DISTRACTION_LIMIT_MINUTES : 7}
       isQuotaExhausted={type === 'LIMIT_REACHED'}
       dailyGoalMet={false}
       onClose={() => setActivePopup(null)}

@@ -179,11 +179,13 @@ const loadPlannerState = (): PlannerState => {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_STATE, planDate: today, plan: [] };
     const parsed = JSON.parse(raw);
+    const loadedPlan = getPlanForDate(parsed?.plan, parsed?.planDate, today);
     return {
       ...DEFAULT_STATE,
       ...parsed,
       planDate: today,
-      plan: getPlanForDate(parsed?.plan, parsed?.planDate, today),
+      plan: Array.isArray(loadedPlan) ? loadedPlan : [],
+      theList: Array.isArray(parsed?.theList) ? parsed.theList : [],
       lifeWheel:
         Array.isArray(parsed?.lifeWheel) && parsed.lifeWheel.length >= 1
           ? parsed.lifeWheel.filter((a: LifeArea) => a.id !== 'work' && a.id !== 'fun' && a.id !== 'money' && a.id !== 'love')

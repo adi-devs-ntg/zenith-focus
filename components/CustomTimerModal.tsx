@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Timer } from 'lucide-react';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 interface CustomTimerModalProps {
   isOpen: boolean;
@@ -12,6 +13,7 @@ interface CustomTimerModalProps {
 export const CustomTimerModal: React.FC<CustomTimerModalProps> = ({ isOpen, onClose, onSetTime, initialSeconds }) => {
   const [minutes, setMinutes] = useState(Math.floor(initialSeconds / 60));
   const [seconds, setSeconds] = useState(initialSeconds % 60);
+  usePopupSpeech('Set your custom focus duration.', isOpen, 'custom-timer');
 
   // Reset local state when modal opens with new props
   useEffect(() => {

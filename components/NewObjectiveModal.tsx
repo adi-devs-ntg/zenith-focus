@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar, Bell, Zap, Repeat, X } from 'lucide-react';
 import { Task } from '../types';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 interface NewObjectiveModalProps {
   isOpen: boolean;
@@ -58,6 +59,7 @@ export const NewObjectiveModal: React.FC<NewObjectiveModalProps> = ({
   const [category, setCategory] = useState<'focus' | 'work' | 'study' | 'habit' | 'break'>('focus');
   const [isScheduled, setIsScheduled] = useState(true);
   const [scheduledTime, setScheduledTime] = useState(getDefaultScheduledTime);
+  usePopupSpeech('Create a new focus objective.', isOpen, 'new-obj');
 
   useEffect(() => {
     if (!isOpen) return;

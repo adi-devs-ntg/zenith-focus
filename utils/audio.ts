@@ -66,25 +66,52 @@ export function playAlarmSound(ctx: AudioContext) {
   osc.stop(ctx.currentTime + 0.5);
 }
 
+function encodeWavPcm16(samples: Float32Array, sampleRate: number): Uint8Array {
+  const dataSize = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+  const writeString = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeString(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, clamped * 0x7fff, true);
+  }
+  return new Uint8Array(buffer);
+}
+
 export function playFallbackBeep() {
-  // Generate a simple beep (A5 - 880Hz)
   const sampleRate = 44100;
-  const duration = 0.5;
+  const duration = 0.35;
   const frequency = 880;
-  const frames = sampleRate * duration;
-  const buffer = new Float32Array(frames);
+  const frames = Math.floor(sampleRate * duration);
+  const samples = new Float32Array(frames);
 
   for (let i = 0; i < frames; i++) {
-    // Simple Sine Wave with decay
     const t = i / sampleRate;
-    const amplitude = Math.max(0, 1 - t / duration); // Linear decay
-    buffer[i] = Math.sin(2 * Math.PI * frequency * t) * amplitude * 0.5;
+    const amplitude = Math.max(0, 1 - t / duration);
+    samples[i] = Math.sin(2 * Math.PI * frequency * t) * amplitude * 0.45;
   }
 
-  const { data } = createBlob(buffer);
-
-  // Clean base64 if needed, createBlob returns pure base64
+  const data = encode(encodeWavPcm16(samples, sampleRate));
   const audio = new Audio(`data:audio/wav;base64,${data}`);
   audio.volume = 1.0;
-  audio.play().catch(console.error);
+  audio.play().catch(console.warn);
 }

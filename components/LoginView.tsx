@@ -5,11 +5,10 @@ import { signInWithGoogle } from '../utils/firebase';
 
 interface LoginViewProps {
   onLogin: (user: User) => void;
-  onStartFresh?: (user: User) => void;
   isLight?: boolean;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onStartFresh, isLight = false }) => {
+export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,19 +28,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onStartFresh, isL
       } else if (code === 'auth/unauthorized-domain') {
         setError('Add this domain (e.g. localhost) in Firebase Console → Authentication → Settings.');
       } else {
-        setError(err?.message || 'Google sign-in failed. Try again or continue locally.');
+        setError(err?.message || 'Google sign-in failed. Please try again.');
       }
       setIsLoading(false);
     }
-  };
-
-  const handleLocalContinue = () => {
-    onLogin({
-      id: 'local-operator',
-      name: 'Operator',
-      email: 'operator@zenith.local',
-      avatar: '',
-    });
   };
 
   return (
@@ -69,12 +59,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onStartFresh, isL
           Zenith Focus
         </h1>
         <p className={`mb-10 text-sm ${isLight ? 'text-zinc-600' : 'text-zinc-400'}`}>
-          Lock in your day. Compound your focus.
+          Sign in with Google to build your Life Wheel and start focusing.
         </p>
 
-        {/* Login Card */}
+        {/* Single Google Sign-In / Sign-Up Card */}
         <div
-          className={`border rounded-3xl p-7 backdrop-blur-xl space-y-3 ${
+          className={`border rounded-3xl p-7 backdrop-blur-xl space-y-4 ${
             isLight
               ? 'bg-white border-zinc-200 shadow-[0_20px_50px_rgba(0,0,0,0.08)]'
               : 'bg-[#120F0D]/70 border-white/10'
@@ -112,47 +102,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onStartFresh, isL
             )}
           </button>
 
-          <button
-            onClick={handleLocalContinue}
-            disabled={isLoading}
-            className={`w-full border font-medium py-3 rounded-2xl text-xs transition-colors cursor-pointer ${
-              isLight
-                ? 'bg-zinc-100 hover:bg-zinc-200 border-zinc-200 text-zinc-800'
-                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-zinc-300'
-            }`}
-          >
-            Continue locally
-          </button>
-
-          {onStartFresh && (
-            <button
-              onClick={() =>
-                onStartFresh({
-                  id: 'local-operator',
-                  name: 'Operator',
-                  email: 'operator@zenith.local',
-                  avatar: '',
-                })
-              }
-              disabled={isLoading}
-              className={`w-full bg-transparent border font-semibold py-2.5 rounded-2xl text-xs transition-colors cursor-pointer ${
-                isLight
-                  ? 'hover:bg-orange-50 border-[#FF5B1F]/40 text-[#C2410C]'
-                  : 'hover:bg-[#FF5B1F]/10 border-[#FF5B1F]/30 text-[#FF8A5B]'
-              }`}
-            >
-              Sign Up &amp; Configure Life Wheel
-            </button>
-          )}
-
           {error && (
-            <div className="mt-3 p-3 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-2 text-red-400 text-xs text-left">
+            <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-2 text-red-400 text-xs text-left">
               <AlertCircle size={16} className="shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className={`pt-2 flex items-center justify-center gap-2 text-[11px] ${isLight ? 'text-zinc-500' : 'text-zinc-500'}`}>
+          <div className="pt-1 flex items-center justify-center gap-2 text-[11px] text-zinc-500">
             <Shield size={12} />
             <span>Powered by Firebase Auth &amp; Firestore</span>
           </div>

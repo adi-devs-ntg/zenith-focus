@@ -3,6 +3,7 @@ import { ShieldAlert, Zap, Timer } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { TypingChallenge } from './TypingChallenge';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 interface BackgroundAlertProps {
     appName: string;
@@ -12,6 +13,7 @@ interface BackgroundAlertProps {
 
 export const BackgroundAlert: React.FC<BackgroundAlertProps> = ({ appName, remainingSeconds, onAcknowledge }) => {
     const [showChallenge, setShowChallenge] = useState(false);
+    usePopupSpeech(`Focus breach. Distraction detected: ${appName}. Return to focus.`, true, appName);
 
     const handleTakeBreak = () => {
         setShowChallenge(true);

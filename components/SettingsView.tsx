@@ -2,12 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
     Shield, TrendingUp, Save, Plus, X, ArrowRight,
     Bot, Key, Volume2, VolumeX, ShieldAlert, Check,
-    Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2
+    Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2, Download
 } from 'lucide-react';
+import type { AppUpdaterState } from '../hooks/useAppUpdater';
 import { UserStats, BlockedApp } from '../types';
-import { saveStats } from '../utils/storage';
+import { saveStats, mergeUserStats, readSharedDistractionPool, mergeSharedDistractionPool } from '../utils/storage';
+import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { GROWTH_RATES, formatGoalDuration } from '../utils/growth';
-import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices } from '../utils/gemini';
+import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides } from '../utils/gemini';
+import { useCapabilities } from '../hooks/useCapabilities';
 import { SectionHeader } from './SectionHeader';
 import minimalBg from '../public/minimal-bg.png';
 import { getGlassStyles } from '../utils/glass';
@@ -46,6 +49,7 @@ interface SettingsViewProps {
     onGlassLevelChange?: (level: number) => void;
     textColorMode?: 'white' | 'black';
     onSetTextColorMode?: (mode: 'white' | 'black') => void;
+    updater?: AppUpdaterState;
 }
 
 type SettingsTab = 'appearance' | 'focus' | 'guardian' | 'system';
@@ -174,9 +178,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     glassLevel = 1,
     onGlassLevelChange,
     textColorMode = 'white',
-    onSetTextColorMode
+    onSetTextColorMode,
+    updater
 }) => {
     const isBlackText = textColorMode === 'black';
+    const capabilities = useCapabilities();
     const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
 
     const [localGlassLevel, setLocalGlassLevel] = useState<number>(glassLevel ?? 1);
@@ -810,6 +816,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {/* 3. GUARDIAN TAB */}
                 {activeTab === 'guardian' && (
                     <div className="space-y-5 animate-fadeIn">
+                        {(!capabilities.activeWindowMonitoring || !capabilities.urlInspection || !capabilities.tabClose || !capabilities.processKill) && (
+                            <div
+                                role="status"
+                                className={`rounded-2xl border p-4 space-y-2.5 ${
+                                    isBlackText
+                                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                        : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                                }`}
+                            >
+                                <p className="text-xs font-semibold">
+                                    {capabilities.reason || 'Some OS-level Guardian controls are unavailable on this platform.'}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5 text-[10px] font-mono uppercase tracking-wider">
+                                    {[
+                                        { label: 'Window Monitor', ok: capabilities.activeWindowMonitoring },
+                                        { label: 'URL Check', ok: capabilities.urlInspection },
+                                        { label: 'Auto-Close Tabs', ok: capabilities.tabClose },
+                                        { label: 'Kill Process', ok: capabilities.processKill },
+                                    ].map((item) => (
+                                        <span
+                                            key={item.label}
+                                            className={`px-2 py-0.5 rounded-full border ${
+                                                item.ok
+                                                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                                                    : isBlackText
+                                                        ? 'bg-black/5 border-black/15 text-zinc-600'
+                                                        : 'bg-white/5 border-white/10 text-zinc-400'
+                                            }`}
+                                        >
+                                            {item.label}: {item.ok ? 'On' : 'Unavailable'}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
                         <SettingsCard
                             title="Guardian & Surveillance"
                             subtitle="Presence detection and active distraction termination"
@@ -827,13 +869,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                                 <SettingsRow
                                     label="Kill Distraction Process"
-                                    description={killFeedback || 'Close the current active window'}
+                                    description={
+                                        !capabilities.processKill
+                                            ? 'Windows desktop app required'
+                                            : killFeedback || 'Close the current active window'
+                                    }
                                     isLight={isBlackText}
                                 >
                                     <button
                                         type="button"
+                                        disabled={!capabilities.processKill}
                                         onClick={handleKillDistractions}
-                                        className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+                                        title={!capabilities.processKill ? 'Requires Windows desktop app' : 'Close active distraction window'}
+                                        className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-rose-500/15"
                                     >
                                         <ShieldAlert size={13} /> Kill Active
                                     </button>
@@ -1049,12 +1097,142 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
                         </SettingsCard>
 
+                        {updater && (
+                            <SettingsCard
+                                title="App Updates"
+                                subtitle="Download and install bug fixes right inside the app"
+                                icon={<Download size={16} />}
+                                isLight={isBlackText}
+                            >
+                                <SettingsRow
+                                    label={updater.currentVersion ? `Current Version · v${updater.currentVersion}` : 'Desktop App Updates'}
+                                    description={
+                                        updater.status === 'checking'
+                                            ? 'Checking GitHub Releases…'
+                                            : updater.status === 'available'
+                                                ? `Version ${updater.availableVersion} found${updater.sizeMB ? ` (${updater.sizeMB} MB)` : ''} — downloading…`
+                                                : updater.status === 'downloading'
+                                                    ? `Downloading v${updater.availableVersion} (${updater.percent}%${updater.sizeMB ? ` of ${updater.sizeMB} MB` : ''})…`
+                                                    : updater.status === 'downloaded'
+                                                        ? updater.mode === 'instant'
+                                                            ? `v${updater.availableVersion} ready — click to reload in-place.`
+                                                            : `v${updater.availableVersion} ready — restart to apply.`
+                                                        : updater.message || 'UI & feature updates apply in ~1–2 MB instantly.'
+                                    }
+                                    icon={updater.mode === 'instant' ? <Zap size={15} /> : <Download size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    {updater.status === 'downloaded' ? (
+                                        <button
+                                            type="button"
+                                            onClick={updater.installUpdate}
+                                            className="px-3.5 py-2 bg-[#FF5B1F] hover:bg-[#ff6e38] text-white rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-[0_4px_14px_rgba(255,91,31,0.35)] cursor-pointer"
+                                        >
+                                            {updater.mode === 'instant' ? <Zap size={13} /> : <RefreshCw size={13} />}
+                                            {updater.mode === 'instant' ? 'Reload to Update' : 'Update & Restart'}
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            disabled={updater.status === 'checking' || updater.status === 'downloading' || updater.status === 'available'}
+                                            onClick={updater.checkForUpdates}
+                                            className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${pillClass(false)}`}
+                                        >
+                                            <RefreshCw size={13} className={updater.status === 'checking' ? 'animate-spin' : ''} />
+                                            {updater.status === 'checking'
+                                                ? 'Checking…'
+                                                : updater.status === 'downloading'
+                                                    ? `${updater.percent}%`
+                                                    : 'Check for Updates'}
+                                        </button>
+                                    )}
+                                </SettingsRow>
+
+                                {(updater.status === 'downloading' || updater.status === 'available') && (
+                                    <div className={`h-1.5 w-full rounded-full overflow-hidden ${isBlackText ? 'bg-black/10' : 'bg-white/10'}`}>
+                                        <div
+                                            className="h-full bg-[#FF5B1F] transition-all duration-300"
+                                            style={{ width: `${Math.max(4, updater.percent)}%` }}
+                                        />
+                                    </div>
+                                )}
+                            </SettingsCard>
+                        )}
+
                         <SettingsCard
                             title="System Maintenance"
-                            subtitle="Reset local preferences and cached state"
+                            subtitle="Backup, restore, or reset local state"
                             icon={<RefreshCw size={16} />}
                             isLight={isBlackText}
                         >
+                            <SettingsRow
+                                label="Backup & Restore Data"
+                                description="Export/import local sessions, habits & overrides as JSON"
+                                icon={<Save size={15} />}
+                                isLight={isBlackText}
+                            >
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const payload = {
+                                                exportedAt: new Date().toISOString(),
+                                                stats,
+                                                sharedDistractionPool: readSharedDistractionPool(),
+                                                ytUsualOverrides: getYouTubeUsualOverrides(),
+                                                blockedApps,
+                                            };
+                                            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                                            const url = URL.createObjectURL(blob);
+                                            const a = document.createElement('a');
+                                            a.href = url;
+                                            a.download = `zenith-backup-${new Date().toISOString().split('T')[0]}.json`;
+                                            a.click();
+                                            URL.revokeObjectURL(url);
+                                        }}
+                                        className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                    >
+                                        <Save size={13} /> Export
+                                    </button>
+                                    <label className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}>
+                                        <Upload size={13} /> Import
+                                        <input
+                                            type="file"
+                                            accept="application/json,.json"
+                                            className="hidden"
+                                            onChange={(e) => {
+                                                const file = e.target.files?.[0];
+                                                if (!file) return;
+                                                const reader = new FileReader();
+                                                reader.onload = () => {
+                                                    try {
+                                                        const parsed = JSON.parse(String(reader.result || '{}'));
+                                                        if (parsed.stats) {
+                                                            const { merged } = mergeUserStats(stats, parsed.stats);
+                                                            onUpdateStats(merged);
+                                                        }
+                                                        if (parsed.sharedDistractionPool) {
+                                                            mergeSharedDistractionPool(parsed.sharedDistractionPool, SHARED_DISTRACTION_LIMIT_MINUTES);
+                                                        }
+                                                        if (Array.isArray(parsed.ytUsualOverrides)) {
+                                                            mergeYouTubeUsualOverrides(parsed.ytUsualOverrides);
+                                                        }
+                                                        if (Array.isArray(parsed.blockedApps)) {
+                                                            onUpdateBlockedApps(parsed.blockedApps);
+                                                        }
+                                                        alert('Backup imported & merged safely. Reload to refresh all views.');
+                                                    } catch {
+                                                        alert('Invalid backup JSON file.');
+                                                    }
+                                                };
+                                                reader.readAsText(file);
+                                                e.target.value = '';
+                                            }}
+                                        />
+                                    </label>
+                                </div>
+                            </SettingsRow>
+
                             <SettingsRow
                                 label="Purge Local Cache"
                                 description="Clear local storage and reload defaults"

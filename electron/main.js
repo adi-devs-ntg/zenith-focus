@@ -1,5 +1,8 @@
 const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, Notification, session, powerMonitor, screen } = require('electron');
 const { exec, execFile } = require('child_process');
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
@@ -10,8 +13,274 @@ try {
     console.warn('[Main] @google/genai module load deferred/unavailable:', err?.message || err);
 }
 
-const GEMINI_DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
-const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-3.5-flash-lite', 'gemini-transcribe-1'];
+const RENDERER_PORT = 17845;
+const MIME_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.wav': 'audio/wav',
+    '.mp3': 'audio/mpeg',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.wasm': 'application/wasm',
+    '.bin': 'application/octet-stream',
+};
+
+const BUNDLED_DIST_DIR = path.resolve(__dirname, '../dist');
+const HOT_UPDATE_MANIFEST_URL = 'https://github.com/adi-devs-ntg/zenith-focus/releases/latest/download/hot-update.json';
+const ALLOWED_UPDATE_HOSTS = new Set(['github.com', 'objects.githubusercontent.com']);
+
+let rendererServer = null;
+let rendererBaseUrl = 'http://localhost:3005';
+let activeDistDir = BUNDLED_DIST_DIR;
+let pendingUpdateMode = null; // 'instant' | 'full' | null
+let pendingHotVersion = null;
+let updateReadyToInstall = false;
+let hotUpdateInFlight = false;
+
+function compareVersions(a, b) {
+    const pa = String(a || '0.0.0').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pa[i] || 0) - (pb[i] || 0);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
+function getHotUpdateRoot() {
+    return path.join(app.getPath('userData'), 'hot-update');
+}
+
+function readHotMeta() {
+    try {
+        const metaPath = path.join(getHotUpdateRoot(), 'meta.json');
+        if (!fs.existsSync(metaPath)) return null;
+        return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    } catch {
+        return null;
+    }
+}
+
+function getActiveVersion() {
+    const baseVersion = app.getVersion();
+    const meta = readHotMeta();
+    if (
+        meta &&
+        meta.baseVersion === baseVersion &&
+        compareVersions(meta.version, baseVersion) > 0 &&
+        fs.existsSync(path.join(getHotUpdateRoot(), 'dist', 'index.html'))
+    ) {
+        return meta.version;
+    }
+    return baseVersion;
+}
+
+function initActiveDistDir() {
+    const baseVersion = app.getVersion();
+    const root = getHotUpdateRoot();
+    const hotDist = path.join(root, 'dist');
+    const meta = readHotMeta();
+    if (
+        meta &&
+        meta.baseVersion === baseVersion &&
+        compareVersions(meta.version, baseVersion) > 0 &&
+        fs.existsSync(path.join(hotDist, 'index.html'))
+    ) {
+        activeDistDir = hotDist;
+        console.log(`[HotUpdate] Serving hot-updated bundle v${meta.version} (base v${baseVersion})`);
+        return;
+    }
+    activeDistDir = BUNDLED_DIST_DIR;
+    if (meta && meta.baseVersion !== baseVersion) {
+        // Newer native installer superseded the old hot-update; clean up stale files.
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+    }
+}
+
+function isAllowedUpdateUrl(rawUrl) {
+    try {
+        const u = new URL(rawUrl);
+        return u.protocol === 'https:' && ALLOWED_UPDATE_HOSTS.has(u.hostname);
+    } catch {
+        return false;
+    }
+}
+
+function fetchHttps(url, redirectCount = 0) {
+    return new Promise((resolve, reject) => {
+        if (redirectCount > 5) return reject(new Error('Too many redirects'));
+        if (!isAllowedUpdateUrl(url)) return reject(new Error('Blocked untrusted update URL'));
+        const req = https.get(url, { headers: { 'User-Agent': 'ZenithFocus-Updater' }, timeout: 15000 }, (res) => {
+            if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+                res.resume();
+                const nextUrl = new URL(res.headers.location, url).toString();
+                resolve(fetchHttps(nextUrl, redirectCount + 1));
+                return;
+            }
+            resolve(res);
+        });
+        req.on('timeout', () => { req.destroy(new Error('Update request timed out')); });
+        req.on('error', reject);
+    });
+}
+
+async function fetchJson(url) {
+    const res = await fetchHttps(url);
+    if (res.statusCode === 404) {
+        res.resume();
+        return null;
+    }
+    if (res.statusCode !== 200) {
+        res.resume();
+        throw new Error(`HTTP ${res.statusCode}`);
+    }
+    const chunks = [];
+    for await (const chunk of res) chunks.push(chunk);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function downloadFileWithProgress(url, destPath, onProgress) {
+    const res = await fetchHttps(url);
+    if (res.statusCode !== 200) {
+        res.resume();
+        throw new Error(`Download failed (HTTP ${res.statusCode})`);
+    }
+    const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+    let received = 0;
+    let lastEmit = 0;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(destPath);
+
+    await new Promise((resolve, reject) => {
+        res.on('data', (chunk) => {
+            received += chunk.length;
+            hash.update(chunk);
+            const now = Date.now();
+            if (total > 0 && (now - lastEmit > 120 || received >= total)) {
+                lastEmit = now;
+                onProgress?.((received / total) * 100);
+            }
+        });
+        res.on('error', (err) => { out.destroy(); reject(err); });
+        out.on('error', reject);
+        out.on('finish', resolve);
+        res.pipe(out);
+    });
+
+    return hash.digest('hex');
+}
+
+function extractZip(zipPath, targetDir) {
+    return new Promise((resolve, reject) => {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+        fs.mkdirSync(targetDir, { recursive: true });
+        execFile(
+            'powershell.exe',
+            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`],
+            { windowsHide: true, timeout: 60000 },
+            (err) => err ? reject(err) : resolve()
+        );
+    });
+}
+
+function startRendererServer() {
+    if (rendererServer) return Promise.resolve(rendererBaseUrl);
+    initActiveDistDir();
+
+    const server = http.createServer((req, res) => {
+        let reqPath = '/';
+        try {
+            reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+        } catch {
+            res.writeHead(400);
+            res.end();
+            return;
+        }
+        const relPath = reqPath.replace(/^\/+/, '');
+        const roots = activeDistDir !== BUNDLED_DIST_DIR ? [activeDistDir, BUNDLED_DIST_DIR] : [BUNDLED_DIST_DIR];
+
+        const serveFile = (target) => {
+            fs.readFile(target, (err, data) => {
+                if (err) {
+                    res.writeHead(err.code === 'ENOENT' ? 404 : 500);
+                    res.end();
+                    return;
+                }
+                const ext = path.extname(target).toLowerCase();
+                const baseName = path.basename(target).toLowerCase();
+                const headers = { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' };
+                if (ext === '.html' || baseName === 'sw.js' || baseName.startsWith('workbox-')) {
+                    headers['Cache-Control'] = 'no-store';
+                }
+                if (ext === '.html') {
+                    headers['Cross-Origin-Opener-Policy'] = 'same-origin-allow-popups';
+                }
+                res.writeHead(200, headers);
+                res.end(data);
+            });
+        };
+
+        const tryRoot = (idx) => {
+            const root = roots[idx];
+            const filePath = path.resolve(root, relPath || 'index.html');
+            if (filePath !== root && !filePath.startsWith(root + path.sep)) {
+                res.writeHead(403);
+                res.end();
+                return;
+            }
+            fs.stat(filePath, (err, stat) => {
+                if (!err && stat.isFile()) {
+                    serveFile(filePath);
+                } else if (idx + 1 < roots.length) {
+                    tryRoot(idx + 1);
+                } else if (!path.extname(relPath)) {
+                    serveFile(path.join(activeDistDir, 'index.html'));
+                } else {
+                    res.writeHead(404);
+                    res.end();
+                }
+            });
+        };
+
+        tryRoot(0);
+    });
+
+    const listenOn = (port) => new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', () => {
+            server.removeListener('error', reject);
+            resolve(server.address().port);
+        });
+    });
+
+    return listenOn(RENDERER_PORT)
+        .catch(() => listenOn(0))
+        .then((port) => {
+            rendererServer = server;
+            rendererBaseUrl = `http://localhost:${port}`;
+            console.log(`[Main] Serving renderer from ${rendererBaseUrl}`);
+            return rendererBaseUrl;
+        });
+}
+
+function getRendererUrl(query = {}) {
+    const base = process.env.NODE_ENV === 'development' ? 'http://localhost:3005' : rendererBaseUrl;
+    const params = new URLSearchParams(query).toString();
+    return params ? `${base}/?${params}` : base;
+}
+
+const GEMINI_DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
+const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-3.5-flash-lite'];
 
 function extractGeminiResponseText(response) {
     const parts = response?.candidates?.[0]?.content?.parts;
@@ -111,6 +380,8 @@ app.commandLine.appendSwitch('disable-translate');
 app.commandLine.appendSwitch('metrics-recording-only');
 app.commandLine.appendSwitch('no-default-browser-check');
 app.commandLine.appendSwitch('enable-speech-dispatcher');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-features', 'TranslateUI,MediaRouter,OptimizationHints,AutofillServerCommunication');
 
 if (process.platform === 'win32') {
@@ -136,11 +407,34 @@ async function getActiveWinModule() {
 }
 
 const BROWSER_NAMES = ['chrome', 'brave', 'msedge', 'edge', 'firefox', 'opera', 'vivaldi', 'arc', 'chromium', 'waterfox', 'librewolf', 'thorium', 'zen'];
+const BROWSER_PROCESS_REGEX = new RegExp(`\\b(google chrome|microsoft edge|mozilla firefox|${BROWSER_NAMES.join('|')})\\b`, 'i');
 const browserUrlCache = new Map();
+const inFlightUrlLookups = new Map();
 
-function getBrowserUrlFromHwnd(hwnd) {
-    return new Promise((resolve) => {
-        if (!hwnd || process.platform !== 'win32') return resolve('');
+function getPlatformCapabilities() {
+    const isWin = process.platform === 'win32';
+    return {
+        isElectron: true,
+        platform: process.platform,
+        activeWindowMonitoring: true,
+        urlInspection: isWin,
+        tabClose: isWin,
+        processKill: isWin,
+        reason: isWin
+            ? null
+            : `OS-level URL inspection, tab closing, and process termination require Windows (current: ${process.platform}).`
+    };
+}
+
+ipcMain.handle('get-capabilities', () => getPlatformCapabilities());
+
+function getBrowserUrlFromHwnd(hwnd, titleHint = '') {
+    if (!hwnd || process.platform !== 'win32') return Promise.resolve('');
+    const key = `${hwnd}|${titleHint}`;
+    const existing = inFlightUrlLookups.get(key);
+    if (existing) return existing;
+
+    const lookup = new Promise((resolve) => {
         const psScript = [
             'Add-Type -AssemblyName UIAutomationClient',
             `$el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${Number(hwnd)})`,
@@ -157,30 +451,34 @@ function getBrowserUrlFromHwnd(hwnd) {
             '  }',
             '}',
         ].join('; ');
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 1500, windowsHide: true }, (err, stdout) => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 2000, windowsHide: true }, (err, stdout) => {
+            inFlightUrlLookups.delete(key);
             if (err || !stdout) return resolve('');
             const raw = String(stdout).trim().split(/\r?\n/)[0]?.trim() || '';
             if (!raw) return resolve('');
             resolve(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
         });
     });
+
+    inFlightUrlLookups.set(key, lookup);
+    return lookup;
 }
 
 async function enrichActiveWindowWithUrl(result) {
     if (!result || result.url) return result;
     const appName = (result.owner?.name || '').toLowerCase();
-    const title = (result.title || '').toLowerCase();
     const isBrowser = BROWSER_NAMES.some((b) => appName.includes(b));
-    if (!isBrowser || (!title.includes('youtube') && !title.includes('youtu.be'))) {
+    if (!isBrowser) {
         return result;
     }
-    const cacheKey = `${result.owner?.processId || 0}|${result.id || 0}|${result.title || ''}`;
+    const title = result.title || '';
+    const cacheKey = `${result.owner?.processId || 0}|${result.id || 0}|${title}`;
     const cached = browserUrlCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < 1500) {
+    if (cached && Date.now() - cached.ts < 3000) {
         return cached.url ? { ...result, url: cached.url } : result;
     }
-    const url = await getBrowserUrlFromHwnd(result.id);
-    if (browserUrlCache.size > 50) browserUrlCache.clear();
+    const url = await getBrowserUrlFromHwnd(result.id, title);
+    if (browserUrlCache.size > 80) browserUrlCache.clear();
     browserUrlCache.set(cacheKey, { url, ts: Date.now() });
     return url ? { ...result, url } : result;
 }
@@ -202,15 +500,16 @@ ipcMain.handle('get-active-window', async () => {
 
 // Handle Process Kill (The "Bite")
 ipcMain.handle('kill-process', async (event, pid) => {
-    if (!pid) return false;
+    if (process.platform !== 'win32') return false;
+    const numericPid = Number(pid);
+    if (!Number.isInteger(numericPid) || numericPid <= 0) return false;
     return new Promise((resolve) => {
-        // Windows specific force kill
-        exec(`taskkill /F /PID ${pid}`, (error) => {
+        execFile('taskkill', ['/F', '/PID', String(numericPid)], { windowsHide: true }, (error) => {
             if (error) {
                 console.error('Failed to kill process:', error);
                 resolve(false);
             } else {
-                console.log('Distraction eliminated:', pid);
+                console.log('Distraction eliminated:', numericPid);
                 resolve(true);
             }
         });
@@ -411,6 +710,7 @@ function createWindow() {
     });
 
     const isDev = process.env.NODE_ENV === 'development';
+    const prodUrl = getRendererUrl();
 
     if (isDev) {
         mainWindow.loadURL('http://localhost:3005').catch(() => {
@@ -427,7 +727,7 @@ function createWindow() {
             }
         });
     } else {
-        mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+        mainWindow.loadURL(prodUrl);
     }
 
     mainWindow.webContents.on('render-process-gone', (_event, details) => {
@@ -472,10 +772,7 @@ function createWallpaperWindow() {
         }
     });
 
-    const isDev = process.env.NODE_ENV === 'development';
-    const url = isDev
-        ? 'http://localhost:3005/?mode=wallpaper'
-        : `file://${path.join(__dirname, '../dist/index.html')}?mode=wallpaper`;
+    const url = getRendererUrl({ mode: 'wallpaper' });
 
     wallpaperWindow.loadURL(url);
 
@@ -539,10 +836,7 @@ function createMiniTimerWindow() {
     miniTimerWindow.setAlwaysOnTop(true, 'screen-saver');
     miniTimerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-    const isDev = process.env.NODE_ENV === 'development';
-    const url = isDev
-        ? 'http://localhost:3005/?mode=mini-timer'
-        : `file://${path.join(__dirname, '../dist/index.html')}?mode=mini-timer`;
+    const url = getRendererUrl({ mode: 'mini-timer' });
 
     console.log(`[Main] Loading Mini Timer Window: ${url}`);
     miniTimerWindow.loadURL(url).catch(() => {
@@ -627,11 +921,8 @@ function createWidgetWindow(type = 'goal') {
     else if (type === 'objective') objectiveWidgetWindow = newWin;
     else if (type === 'habit') habitWidgetWindow = newWin;
 
-    const isDev = process.env.NODE_ENV === 'development';
     const mode = type === 'goal' ? 'widget' : type; // 'widget', 'objective', 'habit'
-    const url = isDev
-        ? `http://localhost:3005/?mode=${mode}`
-        : `file://${path.join(__dirname, '../dist/index.html')}?mode=${mode}`;
+    const url = getRendererUrl({ mode });
 
     console.log(`[Main] Loading ${type} Widget Window: ${url}`);
     newWin.loadURL(url);
@@ -691,10 +982,7 @@ function createSingleHabitWidgetWindow(habitId = 'default') {
 
     habitWidgetWindows.set(habitId, newWin);
 
-    const isDev = process.env.NODE_ENV === 'development';
-    const url = isDev
-        ? `http://localhost:3005/?mode=habit&habitId=${encodeURIComponent(habitId)}`
-        : `file://${path.join(__dirname, '../dist/index.html')}?mode=habit&habitId=${encodeURIComponent(habitId)}`;
+    const url = getRendererUrl({ mode: 'habit', habitId });
 
     console.log(`[Main] Loading Separate Habit Widget for [${habitId}]: ${url}`);
     newWin.loadURL(url);
@@ -770,7 +1058,14 @@ if (gotTheLock) {
     });
 }
 
-    app.whenReady().then(() => {
+    app.whenReady().then(async () => {
+    if (process.env.NODE_ENV !== 'development') {
+        try {
+            await startRendererServer();
+        } catch (err) {
+            console.error('[Main] Failed to start local renderer server:', err);
+        }
+    }
     // Create a minimal menu to enable shortcuts like Zoom
     const menuTemplate = [
         {
@@ -856,78 +1151,218 @@ if (gotTheLock) {
         path: app.getPath('exe'),
     });
 
-    // --- Silent Background Auto-Updater Configuration ---
-    // Uses differential blockmap downloads so only modified code is fetched, not the whole installer.
+    // --- Hybrid Auto-Updater (Instant ~1-2 MB hot-updates + reliable full NSIS fallback) ---
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowPrerelease = false;
+    // Stream one clean download instead of stalling on thousands of GitHub range requests.
+    autoUpdater.disableDifferentialDownload = true;
+
+    const sendUpdateStatus = (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('update-status', payload);
+        }
+    };
 
     autoUpdater.on('checking-for-update', () => {
-        console.log('[AutoUpdater] Checking for updates in background...');
+        console.log('[AutoUpdater] Checking for full update...');
+        sendUpdateStatus({ status: 'checking', mode: 'full' });
     });
 
     autoUpdater.on('update-available', (info) => {
-        console.log('[AutoUpdater] Update available:', info.version, '- Downloading silently in background...');
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update-status', { status: 'available', version: info.version });
-        }
+        console.log('[AutoUpdater] Full update available:', info.version);
+        pendingUpdateMode = 'full';
+        pendingHotVersion = null;
+        sendUpdateStatus({
+            status: 'available',
+            version: info.version,
+            mode: 'full',
+            size: info.files?.[0]?.size,
+        });
     });
 
     autoUpdater.on('update-not-available', () => {
         console.log('[AutoUpdater] App is up to date.');
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update-status', { status: 'up-to-date' });
-        }
+        sendUpdateStatus({ status: 'up-to-date' });
     });
 
     autoUpdater.on('download-progress', (progressObj) => {
-        console.log(`[AutoUpdater] Download speed: ${progressObj.bytesPerSecond} - Downloaded ${progressObj.percent.toFixed(1)}%`);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update-status', { 
-                status: 'downloading', 
-                percent: progressObj.percent, 
-                bytesPerSecond: progressObj.bytesPerSecond 
-            });
-        }
+        console.log(`[AutoUpdater] Full update downloaded ${progressObj.percent.toFixed(1)}%`);
+        sendUpdateStatus({
+            status: 'downloading',
+            mode: 'full',
+            percent: progressObj.percent,
+            bytesPerSecond: progressObj.bytesPerSecond,
+            size: progressObj.total,
+        });
     });
 
     autoUpdater.on('update-downloaded', (info) => {
-        console.log('[AutoUpdater] Update downloaded successfully. Will apply silently on restart.');
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('update-status', { status: 'downloaded', version: info.version });
-        }
+        console.log('[AutoUpdater] Full update downloaded. Ready to install.');
+        pendingUpdateMode = 'full';
+        pendingHotVersion = null;
+        updateReadyToInstall = true;
+        sendUpdateStatus({ status: 'downloaded', version: info.version, mode: 'full' });
     });
 
     autoUpdater.on('error', (err) => {
-        console.warn('[AutoUpdater] Error checking/downloading update:', err?.message || err);
+        const message = err?.message || String(err);
+        console.warn('[AutoUpdater] Error checking/downloading update:', message);
+        sendUpdateStatus({ status: 'error', message });
     });
 
-    // Check for updates automatically in the background on startup (production only)
-    if (app.isPackaged) {
-        setTimeout(() => {
-            autoUpdater.checkForUpdates().catch(e => console.warn('[AutoUpdater] Initial check error:', e?.message));
-        }, 3000);
-    }
-
-    // Manual or scheduled IPC check trigger
-    ipcMain.handle('check-for-updates', async () => {
+    async function runHybridUpdateCheck() {
         if (!app.isPackaged) {
-            return { status: 'dev-mode', message: 'Auto-updates are active in packaged production builds.' };
+            return { status: 'dev-mode', message: 'Auto-updates run only in the installed app.' };
         }
+        if (hotUpdateInFlight) {
+            return { status: 'checking' };
+        }
+
+        const currentActive = getActiveVersion();
+        const baseVersion = app.getVersion();
+        sendUpdateStatus({ status: 'checking' });
+
+        // 1. Try instant (~1-2 MB) renderer hot-update first.
+        try {
+            const manifest = await fetchJson(HOT_UPDATE_MANIFEST_URL);
+            const canApplyHot =
+                manifest &&
+                manifest.version &&
+                manifest.url &&
+                manifest.sha256 &&
+                compareVersions(manifest.version, currentActive) > 0 &&
+                compareVersions(baseVersion, manifest.minAppVersion || baseVersion) >= 0;
+
+            if (canApplyHot) {
+                hotUpdateInFlight = true;
+                try {
+                    const root = getHotUpdateRoot();
+                    const zipPath = path.join(root, 'update.zip');
+                    const stagingDir = path.join(root, 'staging');
+                    const targetDist = path.join(root, 'dist');
+                    fs.mkdirSync(root, { recursive: true });
+
+                    sendUpdateStatus({
+                        status: 'available',
+                        version: manifest.version,
+                        mode: 'instant',
+                        size: manifest.size,
+                    });
+
+                    const digest = await downloadFileWithProgress(manifest.url, zipPath, (percent) => {
+                        sendUpdateStatus({
+                            status: 'downloading',
+                            version: manifest.version,
+                            mode: 'instant',
+                            percent,
+                            size: manifest.size,
+                        });
+                    });
+
+                    if (digest.toLowerCase() !== String(manifest.sha256).toLowerCase()) {
+                        throw new Error('Integrity check failed (SHA-256 mismatch).');
+                    }
+
+                    await extractZip(zipPath, stagingDir);
+                    if (!fs.existsSync(path.join(stagingDir, 'index.html'))) {
+                        throw new Error('Hot-update bundle is missing index.html.');
+                    }
+
+                    fs.rmSync(targetDist, { recursive: true, force: true });
+                    fs.renameSync(stagingDir, targetDist);
+                    fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({
+                        version: manifest.version,
+                        baseVersion,
+                        appliedAt: new Date().toISOString(),
+                    }, null, 2));
+                    try { fs.unlinkSync(zipPath); } catch {}
+
+                    pendingUpdateMode = 'instant';
+                    pendingHotVersion = manifest.version;
+                    updateReadyToInstall = true;
+                    sendUpdateStatus({
+                        status: 'downloaded',
+                        version: manifest.version,
+                        mode: 'instant',
+                        size: manifest.size,
+                    });
+                    return { status: 'checked', mode: 'instant', updateInfo: { version: manifest.version } };
+                } finally {
+                    hotUpdateInFlight = false;
+                }
+            }
+
+            // Already running the newest hot-update and no newer native base required.
+            if (manifest && manifest.version && compareVersions(manifest.version, currentActive) <= 0) {
+                sendUpdateStatus({ status: 'up-to-date' });
+                return { status: 'checked', updateInfo: { version: currentActive } };
+            }
+        } catch (err) {
+            console.warn('[HotUpdate] Falling back to full updater:', err?.message || err);
+        }
+
+        // 2. Fallback to full NSIS installer update (required for icon/main/native changes).
         try {
             const res = await autoUpdater.checkForUpdates();
-            return { status: 'checked', updateInfo: res?.updateInfo };
+            return { status: 'checked', mode: 'full', updateInfo: res?.updateInfo };
         } catch (err) {
-            return { status: 'error', error: err?.message };
+            const message = err?.message || String(err);
+            sendUpdateStatus({ status: 'error', message });
+            return { status: 'error', error: message };
         }
-    });
+    }
 
-    ipcMain.handle('install-update', () => {
-        autoUpdater.quitAndInstall(false, true); // silent restart
+    // Check automatically 3s after startup and every 30 min while running in background.
+    if (app.isPackaged) {
+        setTimeout(() => {
+            runHybridUpdateCheck().catch(e => console.warn('[Update] Initial check error:', e?.message));
+        }, 3000);
+        setInterval(() => {
+            if (!updateReadyToInstall) {
+                runHybridUpdateCheck().catch(() => {});
+            }
+        }, 30 * 60 * 1000);
+    }
+
+    ipcMain.handle('get-app-version', () => getActiveVersion());
+
+    ipcMain.handle('check-for-updates', () => runHybridUpdateCheck());
+
+    ipcMain.handle('install-update', async () => {
+        if (pendingUpdateMode === 'instant' && pendingHotVersion) {
+            activeDistDir = path.join(getHotUpdateRoot(), 'dist');
+            pendingUpdateMode = null;
+            pendingHotVersion = null;
+            updateReadyToInstall = false;
+            // Clear only HTTP/SW caches; localStorage, auth, and user data remain untouched.
+            try {
+                await session.defaultSession.clearCache();
+                await session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] });
+            } catch {}
+            if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
+                miniTimerWindow.destroy();
+                miniTimerWindow = null;
+            }
+            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
+                floatingPopupWindow.destroy();
+                floatingPopupWindow = null;
+            }
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.reloadIgnoringCache();
+            }
+            return;
+        }
+        isQuitting = true;
+        autoUpdater.quitAndInstall(true, true); // silent install + automatic relaunch
     });
 
     app.on('before-quit', () => {
         isQuitting = true;
+        if (rendererServer) {
+            rendererServer.close();
+            rendererServer = null;
+        }
     });
 
     app.on('activate', () => {
@@ -1275,16 +1710,11 @@ if (gotTheLock) {
         floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
         floatingPopupWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-        const isDev = process.env.NODE_ENV === 'development';
-        if (isDev) {
-            floatingPopupWindow.loadURL('http://localhost:3005/?mode=popup').catch(() => {
-                if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
-                    floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
-                }
-            });
-        } else {
-            floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
-        }
+        floatingPopupWindow.loadURL(getRendererUrl({ mode: 'popup' })).catch(() => {
+            if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
+                floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
+            }
+        });
 
         floatingPopupWindow.webContents.on('did-fail-load', () => {
             if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
@@ -1393,12 +1823,86 @@ if (gotTheLock) {
         return true;
     };
 
-    const closeActiveBrowserTabIfMatches = async (predicate, label) => {
+    const escapePsSingleQuoted = (value) => String(value || '').replace(/'/g, "''");
+
+    const closeMatchingBrowserTabs = (matchPattern, label = 'tab') => {
+        if (process.platform !== 'win32') return Promise.resolve(false);
+        const safePattern = escapePsSingleQuoted(matchPattern);
+        const psScript = [
+            "Add-Type -AssemblyName UIAutomationClient",
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinFocus { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); }'",
+            "$prevHwnd = [WinFocus]::GetForegroundWindow()",
+            "$wshell = New-Object -ComObject WScript.Shell",
+            "$procs = Get-Process -Name chrome,brave,msedge,firefox,opera,vivaldi,arc,chromium,waterfox,librewolf,thorium,zen -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }",
+            "if (-not $procs) { Write-Output '0'; exit 0 }",
+            `$pattern = '${safePattern}'`,
+            "$tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)",
+            "$closed = 0",
+            "foreach ($p in $procs) {",
+            "  $hwnd = $p.MainWindowHandle",
+            "  if ($hwnd -eq [IntPtr]::Zero) { continue }",
+            "  for ($iter = 0; $iter -lt 5; $iter++) {",
+            "    $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)",
+            "    if ($null -eq $el) { break }",
+            "    $matchedTab = $null",
+            "    try {",
+            "      $tabs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)",
+            "      foreach ($t in $tabs) {",
+            "        if ($t.Current.Name -match $pattern) { $matchedTab = $t; break }",
+            "      }",
+            "    } catch { break }",
+            "    $titleMatch = $p.MainWindowTitle -match $pattern",
+            "    if ($null -eq $matchedTab -and -not $titleMatch) { break }",
+            "    if ([WinFocus]::IsIconic($hwnd)) { [void][WinFocus]::ShowWindow($hwnd, 9); Start-Sleep -Milliseconds 120 }",
+            "    [void][WinFocus]::SetForegroundWindow($hwnd)",
+            "    Start-Sleep -Milliseconds 120",
+            "    if ($null -ne $matchedTab) {",
+            "      $selPattern = $null",
+            "      if ($matchedTab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPattern)) {",
+            "        try { $selPattern.Select(); Start-Sleep -Milliseconds 120 } catch {}",
+            "      } else {",
+            "        $invPattern = $null",
+            "        if ($matchedTab.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invPattern)) {",
+            "          try { $invPattern.Invoke(); Start-Sleep -Milliseconds 120 } catch {}",
+            "        }",
+            "      }",
+            "    }",
+            "    $wshell.SendKeys('^w')",
+            "    $closed++",
+            "    Start-Sleep -Milliseconds 180",
+            "    try { $p.Refresh() } catch {}",
+            "    if ($null -eq $matchedTab) { break }",
+            "  }",
+            "}",
+            "if ($prevHwnd -ne [IntPtr]::Zero -and $prevHwnd -ne [WinFocus]::GetForegroundWindow()) { [void][WinFocus]::SetForegroundWindow($prevHwnd) }",
+            "Write-Output $closed"
+        ].join('\n');
+
+        return new Promise((resolve) => {
+            execFile(
+                'powershell.exe',
+                ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+                { timeout: 6000, windowsHide: true },
+                (err, stdout) => {
+                    if (err) {
+                        console.warn(`[Main] UIA closeMatchingBrowserTabs(${label}) failed:`, err?.message || err);
+                        resolve(false);
+                        return;
+                    }
+                    const closedCount = parseInt(String(stdout || '0').trim().split(/\r?\n/).pop() || '0', 10) || 0;
+                    console.log(`[Main] Closed ${closedCount} matching ${label}(s)`);
+                    resolve(closedCount > 0);
+                }
+            );
+        });
+    };
+
+    const closeActiveBrowserTabIfMatches = async (predicate, label, fallbackPattern = '') => {
         if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
             floatingPopupWindow.destroy();
             floatingPopupWindow = null;
         }
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await new Promise(resolve => setTimeout(resolve, 200));
 
         const activeWinFunc = await getActiveWinModule();
         const fn = typeof activeWinFunc?.default === 'function'
@@ -1409,20 +1913,23 @@ if (gotTheLock) {
             const title = (win?.title || '').toLowerCase();
             const url = (win?.url || '').toLowerCase();
             const appName = (win?.owner?.name || '').toLowerCase();
-            console.log(`[Main] ${label} active window:`, { appName, title, url });
             const isZenith = title.includes('zenith') || appName.includes('electron');
-            if (isZenith || !predicate({ appName, title, url })) {
-                return false;
+            if (!isZenith && predicate({ appName, title, url })) {
+                return sendCloseTabShortcut(label);
             }
         }
-        return sendCloseTabShortcut(label);
+        if (fallbackPattern) {
+            return await closeMatchingBrowserTabs(fallbackPattern, label);
+        }
+        return false;
     };
 
     ipcMain.handle('close-youtube-tab', async () => {
         try {
             return await closeActiveBrowserTabIfMatches(
                 ({ title, url }) => title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be'),
-                'YouTube tab'
+                'YouTube tab',
+                'YouTube'
             );
         } catch (err) {
             console.error('[Main] close-youtube-tab failed:', err);
@@ -1433,14 +1940,17 @@ if (gotTheLock) {
     ipcMain.handle('close-browser-tab', async (event, payload) => {
         try {
             const matchTerm = String(payload?.matchTerm || '').trim().toLowerCase();
-            const browserRegex = /\b(google chrome|chrome|brave|microsoft edge|msedge|edge|mozilla firefox|firefox|opera|arc|vivaldi|chromium|safari)\b/i;
+            const escapedTerm = matchTerm && matchTerm !== 'website' && matchTerm !== 'distraction'
+                ? matchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                : '';
             return await closeActiveBrowserTabIfMatches(
                 ({ appName, title, url }) => {
-                    if (!browserRegex.test(appName)) return false;
-                    if (!matchTerm || matchTerm === 'website' || matchTerm === 'distraction') return true;
+                    if (!BROWSER_PROCESS_REGEX.test(appName)) return false;
+                    if (!escapedTerm) return true;
                     return title.includes(matchTerm) || url.includes(matchTerm);
                 },
-                matchTerm ? `${matchTerm} tab` : 'browser tab'
+                matchTerm ? `${matchTerm} tab` : 'browser tab',
+                escapedTerm
             );
         } catch (err) {
             console.error('[Main] close-browser-tab failed:', err);
@@ -1507,7 +2017,7 @@ if (gotTheLock) {
                     { text: 'Transcribe spoken words verbatim. Output text only. If silent or noise only, output nothing.' }
                 ]
             }],
-            maxOutputTokens: 120,
+            maxOutputTokens: 300,
             temperature: 0,
             allowEmptyText: true
         });
@@ -1560,6 +2070,58 @@ if (gotTheLock) {
         return { success: false, error: 'Cohere models unreachable or API key invalid.' };
     });
 
+    // Native Windows SAPI fallback so reminders/alerts always speak even if renderer audio or Google TTS fails
+    let nativeSpeechProc = null;
+    const stopNativeSpeech = () => {
+        if (!nativeSpeechProc) return;
+        try { nativeSpeechProc.kill(); } catch (_) {}
+        nativeSpeechProc = null;
+    };
+
+    ipcMain.handle('stop-native-speech', () => {
+        stopNativeSpeech();
+        return true;
+    });
+
+    ipcMain.handle('speak-native', async (event, { text, preferBritish }) => {
+        if (process.platform !== 'win32') return { success: false, error: 'Not Windows' };
+        const clean = String(text || '').replace(/[\r\n]+/g, '. ').trim();
+        if (!clean) return { success: false, error: 'Empty text' };
+        stopNativeSpeech();
+        const safeText = clean.replace(/'/g, "''");
+        const voiceOrder = preferBritish
+            ? "'Microsoft Hazel Desktop','Microsoft Zira Desktop'"
+            : "'Microsoft Zira Desktop','Microsoft Hazel Desktop'";
+        const psScript = [
+            'Add-Type -AssemblyName System.Speech',
+            '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+            '$s.Rate = 1',
+            '$s.Volume = 100',
+            `$wanted = @(${voiceOrder})`,
+            '$installed = $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo.Name }',
+            'foreach ($v in $wanted) { if ($installed -contains $v) { $s.SelectVoice($v); break } }',
+            `$s.Speak('${safeText}')`
+        ].join('; ');
+
+        return new Promise((resolve) => {
+            try {
+                const { spawn } = require('child_process');
+                const proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript], { windowsHide: true });
+                nativeSpeechProc = proc;
+                proc.on('exit', (code) => {
+                    if (nativeSpeechProc === proc) nativeSpeechProc = null;
+                    resolve({ success: code === 0 });
+                });
+                proc.on('error', (err) => {
+                    if (nativeSpeechProc === proc) nativeSpeechProc = null;
+                    resolve({ success: false, error: err.message });
+                });
+            } catch (err) {
+                resolve({ success: false, error: err.message });
+            }
+        });
+    });
+
     ipcMain.handle('get-google-tts', async (event, { text, lang }) => {
         try {
             const cleanText = (text || '')
@@ -1609,31 +2171,38 @@ if (gotTheLock) {
 
             const chunks = splitTextIntoTTSChunks(cleanText, 140);
 
-            // Fetch all chunks in parallel for near-instant latency
-            const fetchChunk = async (chunk) => {
-                const gapisUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${targetLang}&q=${encodeURIComponent(chunk)}`;
-                let res = await fetch(gapisUrl, {
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                    }
-                }).catch(() => null);
+            // Fetch with timeout and race both Google TTS endpoints in parallel so the fastest wins
+            const fetchAudioBytes = async (url, headers, timeoutMs = 4500) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), timeoutMs);
+                try {
+                    const res = await fetch(url, { headers, signal: controller.signal });
+                    if (!res || !res.ok) throw new Error('TTS HTTP ' + (res?.status || 0));
+                    const arrayBuffer = await res.arrayBuffer();
+                    if (!arrayBuffer || arrayBuffer.byteLength < 100) throw new Error('Empty TTS audio');
+                    return `data:audio/mp3;base64,${Buffer.from(arrayBuffer).toString('base64')}`;
+                } finally {
+                    clearTimeout(timer);
+                }
+            };
 
-                if (!res || !res.ok) {
-                    const fallbackUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${targetLang}&client=tw-ob`;
-                    res = await fetch(fallbackUrl, {
-                        headers: {
+            const fetchChunk = async (chunk) => {
+                const encoded = encodeURIComponent(chunk);
+                const gtxUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${targetLang}&q=${encoded}`;
+                const twUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encoded}&tl=${targetLang}&client=tw-ob`;
+                try {
+                    return await Promise.any([
+                        fetchAudioBytes(gtxUrl, {
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                        }),
+                        fetchAudioBytes(twUrl, {
                             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
                             'Referer': 'https://translate.google.com/'
-                        }
-                    }).catch(() => null);
+                        })
+                    ]);
+                } catch {
+                    return null;
                 }
-
-                if (res && res.ok) {
-                    const arrayBuffer = await res.arrayBuffer();
-                    const base64Audio = Buffer.from(arrayBuffer).toString('base64');
-                    return `data:audio/mp3;base64,${base64Audio}`;
-                }
-                return null;
             };
 
             const chunkResults = await Promise.all(chunks.map(chunk => fetchChunk(chunk)));
@@ -1853,7 +2422,7 @@ if (gotTheLock) {
             const rawResult = await fn();
             const result = await enrichActiveWindowWithUrl(rawResult);
             
-            if (result && (!lastActiveWindow || lastActiveWindow.title !== result.title || (lastActiveWindow.url || '') !== (result.url || '') || lastActiveWindow.owner.processId !== result.owner.processId)) {
+            if (result && (!lastActiveWindow || lastActiveWindow.id !== result.id || lastActiveWindow.title !== result.title || (lastActiveWindow.url || '') !== (result.url || '') || lastActiveWindow.owner?.processId !== result.owner?.processId)) {
                 lastActiveWindow = result;
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     mainWindow.webContents.send('window-changed', result);
@@ -1862,7 +2431,7 @@ if (gotTheLock) {
         } catch (e) {
             console.error("[Main] Error in background window monitor:", e);
         }
-    }, 2000); // 2s interval so YouTube video URL changes are caught promptly
+    }, 1000); // Single 1s main-process monitor (replaces duplicate renderer polling)
 });
 
     // ── Payment: open checkout URL in system browser ──────────────────────

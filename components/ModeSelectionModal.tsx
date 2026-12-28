@@ -3,6 +3,7 @@ import { Timer, X, Play, Minus, Plus, SlidersHorizontal, Zap, Sparkles, Check, C
 import { motion, AnimatePresence } from 'framer-motion';
 import { TimerMode } from '../types';
 import { PopupShell, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 export type EngagementType = 'pomodoro' | 'custom_interval' | 'stretch';
 
@@ -40,6 +41,7 @@ export const ModeSelectionModal: React.FC<ModeSelectionModalProps> = ({
 
   // Stretch settings (defaults to full task duration)
   const [stretchMinutes, setStretchMinutes] = useState<number>(defaultDuration || 45);
+  usePopupSpeech(`Select your focus mode for ${taskTitle || 'this session'}.`, isOpen, taskTitle);
 
   useEffect(() => {
     if (isOpen) {

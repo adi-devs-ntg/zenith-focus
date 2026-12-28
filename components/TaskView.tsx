@@ -27,7 +27,10 @@ const TaskViewComponent: React.FC<TaskViewProps> = ({ tasks, onAddTask, onToggle
       isRepeating,
       priority,
       color: '#a3e635', // default neon
-      category: 'objective'
+      category: 'objective',
+      status: 'todo',
+      subtasks: [],
+      tags: []
     });
     setNewTaskTitle('');
     setIsAdding(false);

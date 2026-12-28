@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
     Sparkles, Send, Volume2, VolumeX, Mic, MicOff,
     Target, Play, Zap, CheckCircle2, Flame, 
@@ -140,9 +140,9 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
         const savedList = loadSavedSessions();
         if (active) {
             const found = savedList.find(s => s.id === active);
-            if (found && found.messages.length > 0) return found.messages;
+            if (found && Array.isArray(found.messages) && found.messages.length > 0) return found.messages;
         }
-        if (savedList.length > 0) {
+        if (Array.isArray(savedList) && savedList.length > 0) {
             return savedList[0].messages;
         }
         return [getInitialGreeting()];
@@ -267,6 +267,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             try {
                 const rec = await startGeminiMicRecorder({
                     silenceAutoStopMs: 0,
+                    noSpeechTimeoutMs: 0,
                     maxRecordingMs: 120000,
                     onAutoStop: async (clip) => {
                         dumpMicRef.current = null;
@@ -474,12 +475,11 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     const handleTranscribedClip = async (clip: RecordedAudioClip | null, wasVoiceMode: boolean) => {
         if (!clip) {
             setLiveTranscript('');
-            if (wasVoiceMode && isVoiceLoopActiveRef.current && !isLoadingRef.current && !isSpeakingRef.current) {
-                setTimeout(() => {
-                    if (isVoiceLoopActiveRef.current && !isLoadingRef.current && !isSpeakingRef.current) {
-                        startListening();
-                    }
-                }, 200);
+            setIsListening(false);
+            if (wasVoiceMode) {
+                // Pure silence: turn off voice loop instead of listening forever
+                isVoiceLoopActiveRef.current = false;
+                setIsVoiceLoopActive(false);
             }
             return;
         }
@@ -497,12 +497,10 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                 setLiveTranscript('');
                 if (cleaned && !isLoadingRef.current && !isSpeakingRef.current) {
                     handleSendMessageRef.current(cleaned);
-                } else if (isVoiceLoopActiveRef.current && !isLoadingRef.current && !isSpeakingRef.current) {
-                    setTimeout(() => {
-                        if (isVoiceLoopActiveRef.current && !isLoadingRef.current && !isSpeakingRef.current) {
-                            startListening();
-                        }
-                    }, 200);
+                } else {
+                    // Empty transcript / silence: turn off voice loop instead of looping
+                    isVoiceLoopActiveRef.current = false;
+                    setIsVoiceLoopActive(false);
                 }
             } else if (cleaned) {
                 setInput(prev => {
@@ -567,6 +565,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
 
                 const recorder = await startGeminiMicRecorder({
                     silenceAutoStopMs: inVoiceMode ? 1150 : 1800,
+                    noSpeechTimeoutMs: inVoiceMode ? 4500 : 5000,
                     onSpeechStart: () => {
                         if (viewModeRef.current === 'voice' && isVoiceLoopActiveRef.current) {
                             setLiveTranscript('Hearing voice...');
@@ -674,7 +673,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             recognition.onerror = (event: any) => {
                 console.warn('[Zeincy SpeechRecognition Error]', event.error);
                 setIsListening(false);
-                if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                if (event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'no-speech') {
                     setIsVoiceLoopActive(false);
                 }
             };
@@ -2455,7 +2454,8 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                                         hour: '2-digit',
                                         minute: '2-digit'
                                     });
-                                    const lastMsg = session.messages[session.messages.length - 1]?.text || 'Empty conversation';
+                                    const sessionMessages = Array.isArray(session?.messages) ? session.messages : [];
+                                    const lastMsg = sessionMessages[sessionMessages.length - 1]?.text || 'Empty conversation';
 
                                     return (
                                         <div
@@ -2486,7 +2486,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                                                         {lastMsg}
                                                     </p>
                                                     <p className="text-[10px] text-zinc-500 mt-1">
-                                                        {dateStr} • {session.messages.length} messages
+                                                        {dateStr} • {sessionMessages.length} messages
                                                     </p>
                                                 </div>
                                             </div>

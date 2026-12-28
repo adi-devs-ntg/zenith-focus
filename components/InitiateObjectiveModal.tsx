@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Clock, Play, Sparkles, Target, Check } from 'lucide-react';
 import { Task, TimerMode } from '../types';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './PopupShell';
+import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
 interface InitiateObjectiveModalProps {
   isOpen: boolean;
@@ -37,6 +38,7 @@ export const InitiateObjectiveModal: React.FC<InitiateObjectiveModalProps> = ({
 }) => {
   // 'none' starts the default timer; a task ID proceeds to ModeSelectionModal for that objective.
   const [selectedChoice, setSelectedChoice] = useState<string>('none');
+  usePopupSpeech('Choose your focus objective or start the default timer.', isOpen, 'initiate-obj');
 
   useEffect(() => {
     if (!isOpen) return;

@@ -25,6 +25,7 @@ ipcRenderer.on('set-zoom', (_, factor) => {
 });
 
 contextBridge.exposeInMainWorld('electronAPI', {
+    getCapabilities: () => ipcRenderer.invoke('get-capabilities'),
     getActiveWindow: () => ipcRenderer.invoke('get-active-window'),
     killProcess: (pid) => ipcRenderer.invoke('kill-process', pid),
     onBlockSite: (callback) => ipcRenderer.on('block-site', (_, url) => callback(url)),
@@ -51,6 +52,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     geminiChat: (payload) => ipcRenderer.invoke('gemini-chat', payload),
     geminiTranscribe: (payload) => ipcRenderer.invoke('gemini-transcribe', payload),
     getGoogleTTS: (text, lang) => ipcRenderer.invoke('get-google-tts', { text, lang }),
+    speakNative: (text, preferBritish) => ipcRenderer.invoke('speak-native', { text, preferBritish }),
+    stopNativeSpeech: () => ipcRenderer.invoke('stop-native-speech'),
     speechRecognize: (audioBase64, mimeType) => ipcRenderer.invoke('speech-recognize', { audioBase64, mimeType }),
     startVoiceInput: () => ipcRenderer.invoke('start-voice-input'),
     stopVoiceInput: () => ipcRenderer.invoke('stop-voice-input'),
@@ -97,6 +100,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('timer-command', subscription);
         return () => ipcRenderer.removeListener('timer-command', subscription);
     },
+    getAppVersion: () => ipcRenderer.invoke('get-app-version'),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     onUpdateStatus: (callback) => {

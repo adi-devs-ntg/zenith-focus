@@ -23,6 +23,9 @@ export type FloatingPopupPayload =
         appUsed?: number;
         isQuotaExhausted?: boolean;
         dailyGoalMet?: boolean;
+        todayFocusMinutes?: number;
+        restCountToday?: number;
+        needsFocusForRest?: boolean;
       };
     }
   | {

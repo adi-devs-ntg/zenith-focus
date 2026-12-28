@@ -132,7 +132,7 @@ export const mentionsExcludedObjective = (
   text: string,
   excludedTitles: string[]
 ): boolean => {
-  if (!text || excludedTitles.length === 0) return false;
+  if (!text || !Array.isArray(excludedTitles) || excludedTitles.length === 0) return false;
   const normalizedText = normalizeObjectiveText(text);
 
   return excludedTitles.some(rawTitle => {

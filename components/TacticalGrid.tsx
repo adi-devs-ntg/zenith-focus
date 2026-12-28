@@ -133,10 +133,12 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                             initial={{ opacity: 0, scale: 0.98 }}
                             animate={{ opacity: 1, scale: 1 }}
                             exit={{ opacity: 0, scale: 0.98 }}
-                            draggable
-                            onDragStart={(e) => e.dataTransfer.setData("taskId", task.id)}
-                            className="p-6 rounded-2xl border bg-white/[0.03] hover:bg-white/[0.06] border-white/10 hover:border-white/20 transition-all cursor-grab active:cursor-grabbing group relative space-y-4"
                           >
+                            <div
+                              draggable
+                              onDragStart={(e) => e.dataTransfer.setData("taskId", task.id)}
+                              className="p-6 rounded-2xl border bg-white/[0.03] hover:bg-white/[0.06] border-white/10 hover:border-white/20 transition-all cursor-grab active:cursor-grabbing group relative space-y-4"
+                            >
                             {/* PRIORITY BAR & TITLE */}
                             <div className="flex items-center justify-between gap-4 px-1 pt-1">
                               <h4 className="text-base md:text-lg font-bold text-white leading-normal tracking-wide">
@@ -211,6 +213,7 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                                 <Play size={11} fill="currentColor" />
                                 <span>Focus</span>
                               </button>
+                            </div>
                             </div>
                           </motion.div>
                         );

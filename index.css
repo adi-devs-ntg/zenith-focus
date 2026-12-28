@@ -442,6 +442,35 @@ body .preserve-case-scope .normal-case {
     border: 1px solid var(--popup-border);
     color: var(--popup-text);
     box-shadow: var(--popup-shadow);
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif !important;
+}
+
+/* Unified modern typography across every pop-up card (overrides Bebas Neue & legacy mono) */
+.popup-card,
+.popup-card p,
+.popup-card span,
+.popup-card button,
+.popup-card label,
+.popup-card input,
+.popup-card textarea,
+.popup-card select,
+.popup-card .font-mono,
+.popup-card .font-sans,
+.popup-card .font-heading,
+.popup-card .font-content {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif !important;
+}
+
+.popup-card h1,
+.popup-card h2,
+.popup-card h3 {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.02em !important;
+}
+
+.popup-card .font-mono {
+    font-variant-numeric: tabular-nums;
 }
 
 .popup-surface {
