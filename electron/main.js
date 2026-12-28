@@ -1062,6 +1062,9 @@ if (gotTheLock) {
     if (process.env.NODE_ENV !== 'development') {
         try {
             await startRendererServer();
+            // Electron serves dist/ locally, so stale PWA Service Workers must never serve old index.html chunks after an update.
+            await session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }).catch(() => {});
+            await session.defaultSession.clearCache().catch(() => {});
         } catch (err) {
             console.error('[Main] Failed to start local renderer server:', err);
         }
