@@ -291,6 +291,9 @@ body input,
 body textarea,
 body select {
     text-transform: none;
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-app-region: no-drag;
 }
 
 body .preserve-case-scope {

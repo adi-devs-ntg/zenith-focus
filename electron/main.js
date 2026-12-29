@@ -612,6 +612,17 @@ function getAppIcon() {
     return path.join(__dirname, '../public/favicon.ico');
 }
 
+let hasShownMainWindowOnce = false;
+
+function showMainWindowMaximized() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    if (!mainWindow.isMaximized()) mainWindow.maximize();
+    mainWindow.moveTop();
+    mainWindow.focus();
+}
+
 function createWindow() {
     const state = getWindowState();
     const appIcon = getAppIcon();
@@ -637,17 +648,24 @@ function createWindow() {
         },
     });
 
+    hasShownMainWindowOnce = false;
+    mainWindow.maximize();
+
     mainWindow.webContents.on('did-finish-load', () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
             const savedZoom = getSavedZoomFactor();
             mainWindow.webContents.setZoomFactor(savedZoom);
             mainWindow.webContents.send('set-zoom', savedZoom);
+            if (!hasShownMainWindowOnce) {
+                hasShownMainWindowOnce = true;
+                showMainWindowMaximized();
+            }
         }
     });
 
     mainWindow.once('ready-to-show', () => {
-        mainWindow.show();
-        mainWindow.focus();
+        hasShownMainWindowOnce = true;
+        showMainWindowMaximized();
     });
 
     mainWindow.on('close', (event) => {
@@ -1017,9 +1035,8 @@ function createTray() {
         {
             label: 'Show Zenith Focus',
             click: () => {
-                if (mainWindow) {
-                    mainWindow.show();
-                    mainWindow.focus();
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    showMainWindowMaximized();
                 } else {
                     createWindow();
                 }
@@ -1038,33 +1055,29 @@ function createTray() {
     tray.setContextMenu(contextMenu);
 
     tray.on('click', () => {
-        if (mainWindow) {
-            if (mainWindow.isVisible()) {
-                if (mainWindow.isFocused()) {
-                    mainWindow.hide();
-                } else {
-                    mainWindow.focus();
-                }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isVisible() && mainWindow.isFocused()) {
+                mainWindow.hide();
             } else {
-                mainWindow.show();
-                mainWindow.focus();
+                showMainWindowMaximized();
             }
+        } else {
+            createWindow();
         }
     });
 }
 
 const gotTheLock = app.requestSingleInstanceLock();
-if (gotTheLock) {
-    app.on('second-instance', (event, commandLine, workingDirectory) => {
-        if (mainWindow) {
-            if (mainWindow.isMinimized()) mainWindow.restore();
-            mainWindow.show();
-            mainWindow.focus();
-        }
+if (!gotTheLock) {
+    app.quit();
+} else {
+    app.on('second-instance', () => {
+        showMainWindowMaximized();
     });
 }
 
     app.whenReady().then(async () => {
+    if (!gotTheLock) return;
     if (process.env.NODE_ENV !== 'development') {
         try {
             await startRendererServer();

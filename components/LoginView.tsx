@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { User } from '../types';
-import { Zap, AlertCircle, Shield } from 'lucide-react';
+import { Zap, AlertCircle, Shield, HardDrive } from 'lucide-react';
 import { signInWithGoogle } from '../utils/firebase';
 
 interface LoginViewProps {
@@ -100,6 +100,31 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }
                 <span>Continue with Google</span>
               </>
             )}
+          </button>
+
+          <button
+            onClick={() =>
+              onLogin({
+                id: 'local-operator',
+                name: '',
+                email: 'local@zenith.app',
+                avatar: '',
+              })
+            }
+            disabled={isLoading}
+            className={`w-full font-semibold py-3 px-4 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
+              isLight
+                ? 'bg-zinc-50 hover:bg-zinc-100 border-zinc-200 text-zinc-900'
+                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10 text-white'
+            }`}
+          >
+            <span className="flex items-center gap-2 text-sm">
+              <HardDrive size={15} className="text-[#FF5B1F]" />
+              <span>Sign Up Locally</span>
+            </span>
+            <span className={`text-[11px] font-normal ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+              Offline workspace — configure your Life Wheel
+            </span>
           </button>
 
           {error && (

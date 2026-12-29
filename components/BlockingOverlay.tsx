@@ -136,17 +136,14 @@ const YouTubeInstructionCard: React.FC<BlockingOverlayProps> = ({
 
             <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5">
-                    <p className="text-sm font-semibold text-white leading-snug">
-                        Use YouTube for your work and your success.
-                    </p>
                     <ul className="space-y-1.5 text-xs text-zinc-300 leading-relaxed">
                         <li className="flex items-start gap-2">
                             <CheckCircle2 size={14} className="text-[#a3e635] shrink-0 mt-0.5" />
-                            <span><strong>Usual Videos (Work / Study):</strong> Every video URL and search is verified by AI and given dedicated watch time.</span>
+                            <span><strong>Usual:</strong> Study &amp; work videos</span>
                         </li>
                         <li className="flex items-start gap-2">
                             <AlertTriangle size={14} className="text-rose-400 shrink-0 mt-0.5" />
-                            <span><strong>Unusual Videos (Shorts / Entertainment):</strong> Automatically blocked and closed by Distraction Shield.</span>
+                            <span><strong>Unusual:</strong> Shorts &amp; entertainment — blocked</span>
                         </li>
                     </ul>
                 </div>
@@ -217,10 +214,7 @@ const YouTubeUsualCard: React.FC<BlockingOverlayProps> = ({
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
                     <div className="flex items-start gap-2.5">
                         <CheckCircle2 size={16} className="text-[#a3e635] shrink-0 mt-0.5" />
-                        <div className="min-w-0 space-y-1">
-                            <p className="text-xs font-mono text-zinc-400 uppercase tracking-wider">
-                                Verified Video
-                            </p>
+                        <div className="min-w-0">
                             <p className="text-sm font-semibold text-white leading-snug break-words">
                                 {winTitle || 'Productive YouTube Video'}
                             </p>
@@ -509,10 +503,10 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                     <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
                         <span>
                             {markedUsual
-                                ? 'Auto-close cancelled — saving override'
+                                ? 'Saved as usual'
                                 : granting
-                                ? 'Auto-close cancelled — starting rest timer'
-                                : `Closing automatically in ${secondsLeft}s unless you pick a rest timer`}
+                                ? 'Starting rest timer'
+                                : `Auto-closing in ${secondsLeft}s`}
                         </span>
                         {countdownActive && <span className="font-bold text-rose-200 tabular-nums">{secondsLeft}s</span>}
                     </div>
@@ -653,8 +647,8 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
                     <p className="text-sm font-semibold text-white leading-snug">
                         {canExtend
-                            ? `Time is up. Need +${extMins} more ${unit}? (${remainingQuota}m / ${appLimit}m shared rest left)`
-                            : 'Your shared rest limit is over. Close this YouTube video tab and return to focus.'}
+                            ? `Need +${extMins} more ${unit}? (${remainingQuota}m / ${appLimit}m left)`
+                            : 'Daily rest limit reached. Close this tab.'}
                     </p>
                     {winTitle && (
                         <p className="text-xs text-zinc-300 truncate">

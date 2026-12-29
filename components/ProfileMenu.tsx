@@ -98,14 +98,18 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
     : 'text-zinc-200 hover:bg-white/[0.07]';
 
   return (
-    <div ref={wrapperRef} className="relative flex flex-col items-center preserve-case-scope">
+    <div
+      ref={wrapperRef}
+      style={{ fontFamily: '"Plus Jakarta Sans", "Inter", system-ui, sans-serif' }}
+      className="relative flex flex-col items-center preserve-case-scope font-sans"
+    >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={displayName}
         aria-label="Open profile menu"
         aria-expanded={open}
-        className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-bold text-xs transition-all cursor-pointer ring-2 ${
+        className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-bold text-xs tracking-[0.04em] transition-all cursor-pointer ring-2 ${
           open
             ? 'ring-[#FF5B1F] shadow-[0_0_16px_rgba(255,91,31,0.45)]'
             : isLight
@@ -124,7 +128,7 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
 
       {open && (
         <div
-          className={`absolute left-14 bottom-0 w-72 rounded-2xl border p-4 z-[90] space-y-4 ${surfaceClass}`}
+          className={`absolute left-14 bottom-0 w-72 rounded-2xl border p-4 z-[90] space-y-4 font-sans ${surfaceClass}`}
         >
           {/* Header: avatar + name/edit + email */}
           <div className="flex items-center gap-3">
@@ -132,13 +136,13 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
               {user?.avatar ? (
                 <img src={user.avatar} alt={displayName} className="w-full h-full object-cover" />
               ) : (
-                <div className="w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] text-white text-sm font-black flex items-center justify-center">
+                <div className="w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] text-white text-sm font-bold tracking-[0.04em] flex items-center justify-center">
                   {getInitials(displayName)}
                 </div>
               )}
             </div>
 
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 space-y-0.5">
               {editing ? (
                 <div className="flex items-center gap-1">
                   <input
@@ -151,7 +155,7 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                       if (e.key === 'Escape') setEditing(false);
                     }}
                     placeholder="Your name"
-                    className={`w-full min-w-0 px-2 py-1 rounded-lg border text-xs font-semibold outline-none ${
+                    className={`w-full min-w-0 px-2.5 py-1 rounded-lg border text-xs font-medium outline-none ${
                       isLight
                         ? 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-[#FF5B1F]'
                         : 'bg-black/40 border-white/15 text-white focus:border-[#FF5B1F]'
@@ -176,7 +180,9 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-sm font-bold truncate">{displayName}</span>
+                  <span className="text-[15px] font-semibold tracking-[-0.015em] leading-tight truncate">
+                    {displayName}
+                  </span>
                   <button
                     type="button"
                     onClick={startEdit}
@@ -186,47 +192,59 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                       isLight ? 'hover:bg-zinc-100 hover:text-zinc-900' : 'hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <Pencil size={11} />
+                    <Pencil size={11} aria-hidden="true" />
                   </button>
                 </div>
               )}
-              <div className={`text-[11px] truncate ${subtleClass}`}>
-                {isLocal ? 'Local account' : email}
+              <div className={`text-[11px] font-normal leading-tight truncate ${subtleClass}`}>
+                {isLocal ? 'Local workspace' : email}
               </div>
             </div>
           </div>
 
           {/* Quick stats */}
           <div className="grid grid-cols-3 gap-2">
-            <div className={`p-2 rounded-xl border text-center ${tileClass}`}>
-              <ShieldCheck size={13} className="mx-auto text-[#FF5B1F] mb-0.5" />
-              <div className="text-[11px] font-bold truncate">{rankLabel}</div>
-              <div className={`text-[9px] tabular-nums ${subtleClass}`}>{stats.xp || 0} XP</div>
+            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+              <ShieldCheck size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <div className="text-xs font-semibold tracking-[-0.01em] leading-none truncate">{rankLabel}</div>
+              <div className={`text-[10px] font-medium uppercase tracking-[0.06em] tabular-nums leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
+                {stats.xp || 0} XP
+              </div>
             </div>
-            <div className={`p-2 rounded-xl border text-center ${tileClass}`}>
-              <Flame size={13} className="mx-auto text-[#FF5B1F] mb-0.5" />
-              <div className="text-[11px] font-bold tabular-nums">{stats.streak || 0}d</div>
-              <div className={`text-[9px] ${subtleClass}`}>Streak</div>
+            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+              <Flame size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <div className="text-xs font-semibold tabular-nums leading-none">{stats.streak || 0}d</div>
+              <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
+                Streak
+              </div>
             </div>
-            <div className={`p-2 rounded-xl border text-center ${tileClass}`}>
-              <Clock size={13} className="mx-auto text-[#FF5B1F] mb-0.5" />
-              <div className="text-[11px] font-bold tabular-nums">{totalFocusLabel}</div>
-              <div className={`text-[9px] ${subtleClass}`}>Total</div>
+            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+              <Clock size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <div className="text-xs font-semibold tabular-nums leading-none whitespace-nowrap">{totalFocusLabel}</div>
+              <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
+                Total
+              </div>
             </div>
           </div>
 
           {/* Actions */}
-          <div className={`pt-2 border-t space-y-1 ${isLight ? 'border-zinc-200' : 'border-white/10'}`}>
+          <div className={`pt-2.5 border-t space-y-1 ${isLight ? 'border-zinc-200' : 'border-white/10'}`}>
             <button
               type="button"
               onClick={onToggleTheme}
-              className={`w-full px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${actionClass}`}
+              className={`w-full px-2.5 py-2 rounded-xl text-[13px] font-medium tracking-[-0.01em] flex items-center justify-between cursor-pointer transition-colors ${actionClass}`}
             >
-              <span className="flex items-center gap-2">
-                {isLight ? <Moon size={14} /> : <Sun size={14} />}
-                {isLight ? 'Dark theme' : 'Light theme'}
+              <span className="flex items-center gap-2.5">
+                {isLight ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
+                <span>{isLight ? 'Dark theme' : 'Light theme'}</span>
               </span>
-              <span className={`text-[10px] font-mono ${subtleClass}`}>
+              <span
+                className={`text-[10px] font-medium uppercase tracking-[0.06em] px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                  isLight
+                    ? 'bg-zinc-100 border-zinc-200 text-zinc-600'
+                    : 'bg-white/[0.05] border-white/10 text-zinc-400'
+                }`}
+              >
                 {isLight ? 'Light' : 'Dark'}
               </span>
             </button>
@@ -236,9 +254,10 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                 setOpen(false);
                 onOpenSettings();
               }}
-              className={`w-full px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${actionClass}`}
+              className={`w-full px-2.5 py-2 rounded-xl text-[13px] font-medium tracking-[-0.01em] flex items-center gap-2.5 cursor-pointer transition-colors ${actionClass}`}
             >
-              <Settings size={14} /> Settings
+              <Settings size={15} aria-hidden="true" />
+              <span>Settings</span>
             </button>
             <button
               type="button"
@@ -246,11 +265,12 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                 setOpen(false);
                 onSignOut();
               }}
-              className={`w-full px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+              className={`w-full px-2.5 py-2 rounded-xl text-[13px] font-medium tracking-[-0.01em] flex items-center gap-2.5 cursor-pointer transition-colors ${
                 isLight ? 'text-red-600 hover:bg-red-50' : 'text-red-400 hover:bg-red-500/10'
               }`}
             >
-              <LogOut size={14} /> Sign out
+              <LogOut size={15} aria-hidden="true" />
+              <span>Sign out</span>
             </button>
           </div>
         </div>

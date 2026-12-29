@@ -238,7 +238,7 @@ export const NewObjectiveModal: React.FC<NewObjectiveModalProps> = ({
             <div>
               <h2 className="text-sm font-semibold text-white">Schedule Target</h2>
               <p className="text-[11px] text-zinc-400 font-normal">
-                Set exact-time alerts &amp; daily routines
+                Alerts &amp; routines
               </p>
             </div>
           </div>

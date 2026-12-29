@@ -239,21 +239,16 @@ export const PlannerEntryModal: React.FC<PlannerEntryModalProps> = ({
               isRepeating={isRepeating}
             />
           ) : (
-            <p className={`text-[11px] ${hintCls}`}>No specific time — e.g., Drink 4L water</p>
+            <p className={`text-[11px] ${hintCls}`}>Untimed</p>
           )}
         </div>
 
         {/* Mark as Objective */}
         <div className={`rounded-2xl border p-3.5 space-y-3 ${isObjective ? 'border-[#FF5B1F]/40 bg-[#FF5B1F]/[0.06]' : `${dividerCls} ${isLight ? 'bg-black/[0.02]' : 'bg-white/[0.02]'}`}`}>
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Target size={15} className={`mt-0.5 shrink-0 ${isObjective ? 'text-[#FF5B1F]' : hintCls}`} />
-              <div className="min-w-0">
-                <div className="text-xs font-semibold">Mark as Objective</div>
-                <p className={`text-[11px] ${hintCls}`}>
-                  Shows in Objectives console &amp; counts toward Focus
-                </p>
-              </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Target size={15} className={`shrink-0 ${isObjective ? 'text-[#FF5B1F]' : hintCls}`} />
+              <div className="text-xs font-semibold">Mark as Objective</div>
             </div>
             <button
               type="button"

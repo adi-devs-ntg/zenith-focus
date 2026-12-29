@@ -2062,9 +2062,13 @@ export const parseScheduleWithAI = async (userInput: string, referenceDate: Date
 
 export interface SortedBrainDumpPlanItem {
     time: string;
+    time24: string;
     title: string;
     meta: string;
     period: 'MORNING' | 'AFTERNOON' | 'EVENING';
+    durationMinutes: number;
+    isObjective: boolean;
+    priority: 'high' | 'medium' | 'low';
 }
 
 export interface SortedBrainDumpObjective {
@@ -2074,6 +2078,7 @@ export interface SortedBrainDumpObjective {
 }
 
 export interface SortedBrainDumpResult {
+    dayHint: 'today' | 'tomorrow' | 'unspecified';
     plan: SortedBrainDumpPlanItem[];
     objectives: SortedBrainDumpObjective[];
     todos: string[];
@@ -2089,11 +2094,24 @@ const formatMinutesToTime12 = (totalMins: number): string => {
     return m === 0 ? `${h12}${suffix}` : `${h12}:${String(m).padStart(2, '0')}${suffix}`;
 };
 
+const formatMinutesToTime24 = (totalMins: number): string => {
+    const normalized = ((totalMins % 1440) + 1440) % 1440;
+    const h24 = Math.floor(normalized / 60);
+    const m = normalized % 60;
+    return `${String(h24).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+};
+
 const toPeriod = (h24: number): 'MORNING' | 'AFTERNOON' | 'EVENING' =>
     h24 < 12 ? 'MORNING' : h24 < 17 ? 'AFTERNOON' : 'EVENING';
 
-const OBJECTIVE_KEYWORDS = /\b(deep\s*work|focus|study|java|python|react|c\+\+|javascript|typescript|coding|code|project|dsa|algorithm|design|write|writing|build|reading|practice|session|sprint|workout|research|exam|prep|interview)\b/i;
-const ROUTINE_EXCLUDE = /\b(woke\s*up|wake\s*up|get\s*ready|ready|shower|bath|pray|prayer|breakfast|lunch|dinner|eat|free|break|rest|nap|sleep|commute)\b/i;
+const OBJECTIVE_KEYWORDS = /\b(deep\s*work|focus|study|java|python|react|c\+\+|javascript|typescript|coding|code|project|dsa|algorithm|design|write|writing|build|reading|practice|session|sprint|research|exam|prep|interview|ece|vlsi|sql|docker|kubernetes)\b/i;
+const ROUTINE_EXCLUDE = /\b(woke\s*up|wake\s*up|get\s*ready|ready|shower|bath|pray|prayer|breakfast|lunch|dinner|eat|free|break|rest|nap|sleep|commute|run|jog|walk|gym|workout|groceries)\b/i;
+
+const detectDayHint = (text: string): 'today' | 'tomorrow' | 'unspecified' => {
+    if (/\btomorrow\b/i.test(text)) return 'tomorrow';
+    if (/\btoday\b|\btonight\b|\bthis\s+(?:morning|afternoon|evening)\b/i.test(text)) return 'today';
+    return 'unspecified';
+};
 
 const parseLocalTimeToken = (rawHour: string, rawMin: string | undefined, rawMeridiem: string | undefined, fallbackHour: number): number => {
     let h = parseInt(rawHour, 10);
@@ -2102,15 +2120,23 @@ const parseLocalTimeToken = (rawHour: string, rawMin: string | undefined, rawMer
     if (mer === 'pm' && h !== 12) h += 12;
     else if (mer === 'am' && h === 12) h = 0;
     else if (!mer) {
-        // Infer AM/PM naturally relative to daytime routine progression
-        if (h >= 1 && h <= 6) h += 12;
-        else if (h >= 7 && h <= 11 && fallbackHour >= 13) h += 12;
+        // Keep morning progression intact (e.g. "6:30" right after "5:30am" -> 6:30am, not 6:30pm!)
+        if (fallbackHour >= 0 && fallbackHour < 12 && h >= fallbackHour && h <= 11) {
+            // keep AM
+        } else if (h >= 1 && h <= 6) {
+            h += 12;
+        } else if (h >= 7 && h <= 11 && fallbackHour >= 13) {
+            h += 12;
+        }
     }
     return h * 60 + m;
 };
 
 const parseCompactTimeToMinutes = (timeStr: string): number => {
-    const match = String(timeStr || '').toLowerCase().replace(/\s+/g, '').match(/^(\d{1,2})(?::(\d{2}))?(am|pm)?$/);
+    const clean = String(timeStr || '').toLowerCase().replace(/\s+/g, '');
+    const m24 = clean.match(/^(\d{1,2}):(\d{2})$/);
+    if (m24) return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
+    const match = clean.match(/^(\d{1,2})(?::(\d{2}))?(am|pm)?$/);
     if (!match) return Number.MAX_SAFE_INTEGER;
     let h = parseInt(match[1], 10);
     const m = match[2] ? parseInt(match[2], 10) : 0;
@@ -2121,94 +2147,127 @@ const parseCompactTimeToMinutes = (timeStr: string): number => {
 };
 
 const sortPlanChronologically = (plan: SortedBrainDumpPlanItem[]): SortedBrainDumpPlanItem[] =>
-    [...plan].sort((a, b) => parseCompactTimeToMinutes(a.time) - parseCompactTimeToMinutes(b.time));
+    [...plan].sort((a, b) => parseCompactTimeToMinutes(a.time24 || a.time) - parseCompactTimeToMinutes(b.time24 || b.time));
+
+const parseDurationFromMeta = (meta?: string): number => {
+    const clean = String(meta || '').toLowerCase();
+    const hm = clean.match(/(\d+)\s*h(?:r|rs|ours?)?\s*(\d+)\s*m/);
+    if (hm) return Math.max(1, Math.min(480, parseInt(hm[1], 10) * 60 + parseInt(hm[2], 10)));
+    const h = clean.match(/(\d+(?:\.\d+)?)\s*h(?:r|rs|ours?)?\b/);
+    if (h) return Math.max(1, Math.min(480, Math.round(parseFloat(h[1]) * 60)));
+    const m = clean.match(/(\d+)\s*(?:m|min|mins|minutes?)\b/);
+    if (m) return Math.max(1, Math.min(480, parseInt(m[1], 10)));
+    return 0;
+};
+
+const cleanClauseTitle = (raw: string): string => {
+    const cleaned = raw
+        .replace(/^\s*(?:tomorrow|today|tonight)\s+/i, '')
+        .replace(/^\s*(?:and\s+|then\s+|next\s+|after\s+that\s+|afterwards\s+|also\s+|so\s+)/i, '')
+        .replace(/\bfor\s+(?:one|two|three|four|\d+(?:\.\d+)?)\s*(?:hours?|hrs?|minutes?|mins?)\b/gi, '')
+        .replace(/\s+and\s+i\s+(?:will|am\s+going\s+to)\s+come\s+back\b/gi, '')
+        .replace(/^\s*(?:i\s+)?(?:need\s+to|have\s+to|will|want\s+to|should|must|going\s+to|plan\s+to)\s+/i, '')
+        .replace(/^\s*(?:for|to|do|a|an)\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, '')
+        .trim();
+    return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+};
+
+const isObjectiveTitle = (title: string): boolean =>
+    OBJECTIVE_KEYWORDS.test(title) && !ROUTINE_EXCLUDE.test(title);
+
+const getObjectivePriority = (title: string): 'high' | 'medium' | 'low' => {
+    if (!isObjectiveTitle(title)) return 'low';
+    return /deep\s*work|project|java|python|react|dsa|exam|interview/i.test(title) ? 'high' : 'medium';
+};
 
 const localSortBrainDump = (rawText: string): SortedBrainDumpResult => {
     const plan: SortedBrainDumpPlanItem[] = [];
     const objectives: SortedBrainDumpObjective[] = [];
     const todos: string[] = [];
     const seenObjectives = new Set<string>();
+    const dayHint = detectDayHint(rawText);
 
-    const maybeAddObjective = (title: string, priority: 'high' | 'medium', defaultDuration: number) => {
+    const maybeAddObjective = (title: string, priority: 'high' | 'medium' | 'low', defaultDuration: number) => {
         const key = title.toLowerCase();
         if (seenObjectives.has(key)) return;
         seenObjectives.add(key);
         objectives.push({ title, priority, defaultDuration });
     };
 
-    // Normalize spoken times like "9.30" or "9 30 am" into "9:30"
+    // Normalize spoken times like "9.30" or "9 30 am" into "9:30" and strip trailing "a.m." dots before sentence splitting
     const normalized = rawText
         .replace(/\b(\d{1,2})\.(\d{2})\b/g, '$1:$2')
-        .replace(/\b(\d{1,2})\s+(\d{2})\s*(a\.?m\.?|p\.?m\.?)\b/gi, '$1:$2 $3');
+        .replace(/\b(\d{1,2})\s+(\d{2})\s*(a\.?m\.?|p\.?m\.?)\b/gi, '$1:$2 $3')
+        .replace(/\ba\.m\./gi, 'am')
+        .replace(/\bp\.m\./gi, 'pm');
 
     const clauses = normalized
-        .split(/(?:[\n;•]+|\.\s+|,\s+(?=(?:from\s+|at\s+)?\d{1,2}(?::\d{2})?|\b(?:then|next|also|after\s+that|and\s+then|and\s+from|and\s+at)\b)|\s+(?:then|next|afterwards)\s+)/i)
+        .split(/(?:[\n;•]+|\.\s+|,\s+(?=(?:from\s+|at\s+)?\d{1,2}(?::\d{2})?|\b(?:then|next|also|after\s+that|and\s+then|and\s+from|and\s+at)\b)|\s+\band\s+(?=(?:after\s+that|then|next|i\s+(?:need|have|will|want)\s+to\s+|(?!i\s+will\s+come\s+back)[a-z][a-z\s]{1,24}\s+(?:at|from)\s+\d))|\s+(?:then|next|afterwards)\s+)/i)
         .map(s => s.trim())
         .filter(Boolean);
 
     let lastHour = 8;
+    let firstTimeSeen = false;
 
     for (const rawClause of clauses) {
-        const clause = rawClause.replace(/^(?:and\s+|then\s+|next\s+|after\s+that\s+|also\s+|so\s+)/i, '').trim();
+        const clause = rawClause.replace(/^(?:and\s+|then\s+|next\s+|after\s+that\s+|also\s+|so\s+|tomorrow\s+|today\s+)/i, '').trim();
         if (!clause) continue;
 
-        // Check range: "from 9:30 to 10:30 deep work session" or "10:30 - 11:30 Java"
-        const rangeMatch = clause.match(/(?:from\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\s*(?:to|-|–)\s*(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?/i);
+        // Check range: "from 7:30 to 8:30 am" or "10:30 - 11:30 Java"
+        const rangeMatch = clause.match(/(?:from\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|-|–)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
         if (rangeMatch) {
             const startMins = parseLocalTimeToken(rangeMatch[1], rangeMatch[2], rangeMatch[3] || rangeMatch[6], lastHour);
             let endMins = parseLocalTimeToken(rangeMatch[4], rangeMatch[5], rangeMatch[6] || rangeMatch[3], Math.floor(startMins / 60));
             if (endMins <= startMins) endMins += 12 * 60;
-            const durationMins = Math.max(15, Math.min(480, endMins - startMins));
+            const durationMinutes = Math.max(15, Math.min(480, endMins - startMins));
             lastHour = Math.floor(endMins / 60);
+            firstTimeSeen = true;
 
-            const cleanedTitle = clause
-                .replace(rangeMatch[0], '')
-                .replace(/^\s*(?:i\s+need\s+to|i\s+have\s+|a\s+|an\s+|do\s+|for\s+)/i, '')
-                .replace(/\s+/g, ' ')
-                .trim();
-            const title = cleanedTitle ? cleanedTitle.charAt(0).toUpperCase() + cleanedTitle.slice(1) : 'Focus Block';
+            const title = cleanClauseTitle(clause.replace(rangeMatch[0], '')) || 'Focus Block';
+            const isObj = isObjectiveTitle(title);
+            const priority = getObjectivePriority(title);
             plan.push({
                 time: formatMinutesToTime12(startMins),
+                time24: formatMinutesToTime24(startMins),
                 title,
-                meta: `${durationMins} min`,
-                period: toPeriod(Math.floor(startMins / 60))
+                meta: `${durationMinutes} min`,
+                period: toPeriod(Math.floor(startMins / 60)),
+                durationMinutes,
+                isObjective: isObj,
+                priority
             });
 
-            if (OBJECTIVE_KEYWORDS.test(title) && !ROUTINE_EXCLUDE.test(title)) {
-                maybeAddObjective(
-                    title,
-                    /deep\s*work|project|java|python|react/i.test(title) ? 'high' : 'medium',
-                    durationMins
-                );
+            if (isObj) {
+                maybeAddObjective(title, priority, durationMinutes);
             }
             continue;
         }
 
-        // Check single time: "9:15 I need to prayer", "at 5:00 p.m. work on project"
-        const singleMatch = clause.match(/(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?/i);
+        // Check single time: "wake up at 5:30 am", "React at 10:30 am", "come back at 6:30"
+        const singleMatch = clause.match(/(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
         if (singleMatch && (singleMatch[2] || singleMatch[3] || /\bat\s+\d/i.test(clause))) {
-            const startMins = parseLocalTimeToken(singleMatch[1], singleMatch[2], singleMatch[3], lastHour);
+            const startMins = parseLocalTimeToken(singleMatch[1], singleMatch[2], singleMatch[3], firstTimeSeen ? lastHour : 5);
             lastHour = Math.floor(startMins / 60);
-            const cleanedTitle = clause
-                .replace(singleMatch[0], '')
-                .replace(/^(?:i\s+)?(?:need\s+to|have\s+to|will|want\s+to|should|must|going\s+to)\s+/i, '')
-                .replace(/\s+/g, ' ')
-                .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, '')
-                .trim();
-            const title = cleanedTitle ? cleanedTitle.charAt(0).toUpperCase() + cleanedTitle.slice(1) : clause;
+            firstTimeSeen = true;
+            const title = cleanClauseTitle(clause.replace(singleMatch[0], '')) || clause;
+            const isObj = isObjectiveTitle(title);
+            const priority = getObjectivePriority(title);
+            const durationMinutes = isObj ? 45 : 0;
             plan.push({
                 time: formatMinutesToTime12(startMins),
+                time24: formatMinutesToTime24(startMins),
                 title,
-                meta: '',
-                period: toPeriod(Math.floor(startMins / 60))
+                meta: isObj ? '45 min' : '',
+                period: toPeriod(Math.floor(startMins / 60)),
+                durationMinutes,
+                isObjective: isObj,
+                priority
             });
 
-            if (OBJECTIVE_KEYWORDS.test(title) && !ROUTINE_EXCLUDE.test(title)) {
-                maybeAddObjective(
-                    title,
-                    /deep\s*work|project|java|python|react/i.test(title) ? 'high' : 'medium',
-                    60
-                );
+            if (isObj) {
+                maybeAddObjective(title, priority, durationMinutes);
             }
             continue;
         }
@@ -2221,23 +2280,21 @@ const localSortBrainDump = (rawText: string): SortedBrainDumpResult => {
                 .map(s => s.replace(/^[,.\s]+|[,.\s]+$/g, '').trim())
                 .filter(s => s.length >= 2);
             for (const sub of subjects) {
-                maybeAddObjective(sub.charAt(0).toUpperCase() + sub.slice(1), 'high', 60);
+                maybeAddObjective(sub.charAt(0).toUpperCase() + sub.slice(1), 'high', 45);
             }
-        } else if (OBJECTIVE_KEYWORDS.test(clause) && !ROUTINE_EXCLUDE.test(clause)) {
-            maybeAddObjective(clause.charAt(0).toUpperCase() + clause.slice(1), 'medium', 60);
+        } else if (isObjectiveTitle(clause)) {
+            maybeAddObjective(cleanClauseTitle(clause) || clause, 'medium', 45);
         } else {
-            const cleanedTodo = clause
-                .replace(/^(?:i\s+)?(?:need\s+to|have\s+to|must|should|remember\s+to|don'?t\s+forget\s+to)\s+/i, '')
-                .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, '')
-                .trim();
+            const cleanedTodo = cleanClauseTitle(clause);
             if (cleanedTodo.length >= 2) {
-                todos.push(cleanedTodo.charAt(0).toUpperCase() + cleanedTodo.slice(1));
+                todos.push(cleanedTodo);
             }
         }
     }
 
     const sortedPlan = sortPlanChronologically(plan);
     return {
+        dayHint,
         plan: sortedPlan,
         objectives,
         todos,
@@ -2248,35 +2305,33 @@ const localSortBrainDump = (rawText: string): SortedBrainDumpResult => {
 export const sortBrainDumpWithAI = async (rawText: string): Promise<SortedBrainDumpResult> => {
     const cleaned = rawText.trim();
     if (!cleaned) {
-        return { plan: [], objectives: [], todos: [], summary: 'Nothing to sort.' };
+        return { dayHint: 'unspecified', plan: [], objectives: [], todos: [], summary: 'Nothing to sort.' };
     }
 
     if (getGeminiApiKey()) {
         const systemInstruction = `You are a daily planner engine for a focus app.
-Parse the user's messy spoken or typed brain dump into structured JSON with 3 arrays:
-1. "plan": Every time-anchored event or routine block mentioned, sorted chronologically by start time.
-   Each item: {"time":"9:30am","title":"Deep work session","meta":"60 min","period":"MORNING"|"AFTERNOON"|"EVENING"}
-   - Use compact 12h lowercase time format like "8:30am", "9:15am", "1pm", "5pm".
-   - If a time range is given (e.g., "9:30 to 10:30"), calculate duration for "meta" (e.g., "60 min").
-   - Assign period: MORNING (<12:00), AFTERNOON (12:00–16:59), EVENING (>=17:00).
-   - Keep routine items like wake up, get ready, prayer, meals, free time in "plan".
-2. "objectives": Deep focus, study, coding, skill, or project goals mentioned (whether timed or untimed — e.g., Deep Work, Java, Python, React, Project).
-   Each item: {"title":"Java","priority":"high"|"medium"|"low","defaultDuration":60}
-   - Do NOT put routine items (wake up, shower, get ready, prayer, lunch, free time) in "objectives".
-   - Keep titles short and crisp (1–4 words).
-3. "todos": Unscheduled quick errands, chores, or admin tasks (e.g., "Call Mom", "Buy groceries", "Send invoice").
-   Each item is a short string.
+Parse the user's messy spoken or typed brain dump into structured JSON with keys: dayHint, plan, objectives, todos.
+1. "dayHint": "today" | "tomorrow" | "unspecified" (e.g., "tomorrow I need to..." -> "tomorrow").
+2. "plan": Every time-anchored event or routine block mentioned, sorted chronologically by start time.
+   Each item: {"time":"7:30am","time24":"07:30","title":"Study Java","meta":"60 min","period":"MORNING"|"AFTERNOON"|"EVENING","durationMinutes":60,"isObjective":true,"priority":"high"|"medium"|"low"}
+   - "time": compact 12h lowercase like "5:30am", "6:30am", "7:30am", "10:30am", "1pm".
+   - "time24": exact 24h "HH:mm" string like "05:30", "07:30", "10:30", "13:00".
+   - Follow natural AM/PM progression (e.g., "6:30" right after "5:30 a.m." is "6:30am" / "06:30").
+   - "durationMinutes": exact minutes when a range/duration is given (e.g., "7:30 to 8:30 a.m." -> 60); default 45 for objectives, 0 for simple routines.
+   - "isObjective": true for genuine focus/study/work/project/skill tasks (Study Java, React, DSA, coding, exam prep, project work); false for routine tasks (Wake up, Morning run, Lunch, Bath, Prayer, Buy groceries).
+   - "period": MORNING (<12:00), AFTERNOON (12:00–16:59), EVENING (>=17:00).
+   - Keep titles crisp and clean (1–4 words).
+3. "objectives": Deep focus, study, coding, skill, or project goals mentioned (timed or untimed).
+   Each item: {"title":"Study Java","priority":"high"|"medium"|"low","defaultDuration":60}
+4. "todos": Unscheduled quick errands, chores, or habits (short strings).
 
-Example input: "woke up 8:30, 9:15 prayer, 9:30 to 10:30 deep work, 10:30 to 11:30 Java, focus on Python and React, 5pm work on project, buy groceries"
-Example output: {"plan":[{"time":"8:30am","title":"Wake up","meta":"","period":"MORNING"},{"time":"9:15am","title":"Prayer","meta":"","period":"MORNING"},{"time":"9:30am","title":"Deep work","meta":"60 min","period":"MORNING"},{"time":"10:30am","title":"Java","meta":"60 min","period":"MORNING"},{"time":"5pm","title":"Project","meta":"","period":"EVENING"}],"objectives":[{"title":"Deep work","priority":"high","defaultDuration":60},{"title":"Java","priority":"high","defaultDuration":60},{"title":"Python","priority":"high","defaultDuration":60},{"title":"React","priority":"high","defaultDuration":60},{"title":"Project","priority":"high","defaultDuration":60}],"todos":["Buy groceries"]}
-
-Return JSON only with keys: plan, objectives, todos.`;
+Return JSON ONLY.`;
 
         try {
             const res = await callGeminiText({
                 message: cleaned,
                 systemInstruction,
-                maxOutputTokens: 1200,
+                maxOutputTokens: 1400,
                 temperature: 0.1,
                 responseMimeType: 'application/json'
             });
@@ -2285,17 +2340,36 @@ Return JSON only with keys: plan, objectives, todos.`;
                 const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
                     const parsed = JSON.parse(jsonMatch[0]);
+                    const dayHint: 'today' | 'tomorrow' | 'unspecified' =
+                        parsed.dayHint === 'tomorrow' || parsed.dayHint === 'today'
+                            ? parsed.dayHint
+                            : detectDayHint(cleaned);
                     const rawPlan: SortedBrainDumpPlanItem[] = Array.isArray(parsed.plan)
                         ? parsed.plan
-                            .filter((p: any) => p?.title && p?.time)
-                            .map((p: any) => ({
-                                time: String(p.time).toLowerCase().replace(/\s+/g, ''),
-                                title: String(p.title).trim(),
-                                meta: p.meta ? String(p.meta).trim() : '',
-                                period: ['MORNING', 'AFTERNOON', 'EVENING'].includes(String(p.period).toUpperCase())
-                                    ? (String(p.period).toUpperCase() as 'MORNING' | 'AFTERNOON' | 'EVENING')
-                                    : toPeriod(Math.floor(parseCompactTimeToMinutes(String(p.time)) / 60))
-                            }))
+                            .filter((p: any) => p?.title && (p?.time || p?.time24))
+                            .map((p: any) => {
+                                const mins = parseCompactTimeToMinutes(String(p.time24 || p.time));
+                                const safeMins = Number.isFinite(mins) && mins < 1440 ? mins : 540;
+                                const title = String(p.title).trim();
+                                const isObj = typeof p.isObjective === 'boolean' ? p.isObjective : isObjectiveTitle(title);
+                                const parsedDur = Number(p.durationMinutes) || parseDurationFromMeta(p.meta) || (isObj ? 45 : 0);
+                                const priority: 'high' | 'medium' | 'low' =
+                                    p.priority === 'high' || p.priority === 'medium' || p.priority === 'low'
+                                        ? p.priority
+                                        : getObjectivePriority(title);
+                                return {
+                                    time: formatMinutesToTime12(safeMins),
+                                    time24: formatMinutesToTime24(safeMins),
+                                    title,
+                                    meta: p.meta ? String(p.meta).trim() : parsedDur > 0 ? `${parsedDur} min` : '',
+                                    period: ['MORNING', 'AFTERNOON', 'EVENING'].includes(String(p.period).toUpperCase())
+                                        ? (String(p.period).toUpperCase() as 'MORNING' | 'AFTERNOON' | 'EVENING')
+                                        : toPeriod(Math.floor(safeMins / 60)),
+                                    durationMinutes: Math.max(0, Math.min(480, parsedDur)),
+                                    isObjective: isObj,
+                                    priority
+                                };
+                            })
                         : [];
                     const plan = sortPlanChronologically(rawPlan);
                     const objectives: SortedBrainDumpObjective[] = Array.isArray(parsed.objectives)
@@ -2304,7 +2378,7 @@ Return JSON only with keys: plan, objectives, todos.`;
                             .map((o: any) => ({
                                 title: String(o.title).trim(),
                                 priority: ['high', 'medium', 'low'].includes(o.priority) ? o.priority : 'high',
-                                defaultDuration: Math.max(15, Math.min(240, Number(o.defaultDuration) || 60))
+                                defaultDuration: Math.max(15, Math.min(240, Number(o.defaultDuration) || 45))
                             }))
                         : [];
                     const todos: string[] = Array.isArray(parsed.todos)
@@ -2313,6 +2387,7 @@ Return JSON only with keys: plan, objectives, todos.`;
 
                     if (plan.length > 0 || objectives.length > 0 || todos.length > 0) {
                         return {
+                            dayHint,
                             plan,
                             objectives,
                             todos,

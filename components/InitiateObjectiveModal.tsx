@@ -98,11 +98,8 @@ export const InitiateObjectiveModal: React.FC<InitiateObjectiveModalProps> = ({
           </span>
         </div>
         <h3 className="popup-title font-bold text-lg tracking-tight">
-          Which objective do you want to focus on?
+          Pick an objective
         </h3>
-        <p className="text-xs popup-muted mt-0.5">
-          Pick an objective to configure its protocol, or choose no objective to run the default timer.
-        </p>
       </div>
 
       {/* Body */}
@@ -231,7 +228,7 @@ export const InitiateObjectiveModal: React.FC<InitiateObjectiveModalProps> = ({
         ) : (
           <div className="p-4 rounded-2xl border border-dashed border-white/15 text-center">
             <p className="text-xs popup-muted">
-              No active objectives right now. Choose above to start the default timer.
+              No active objectives.
             </p>
           </div>
         )}

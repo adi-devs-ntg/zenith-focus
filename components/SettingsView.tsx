@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
     Shield, TrendingUp, Save, Plus, X, ArrowRight,
     Bot, Key, Volume2, VolumeX, ShieldAlert, Check,
-    Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2, Download
+    Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2, Download, LogOut, Target
 } from 'lucide-react';
 import type { AppUpdaterState } from '../hooks/useAppUpdater';
 import { UserStats, BlockedApp } from '../types';
@@ -50,6 +50,9 @@ interface SettingsViewProps {
     textColorMode?: 'white' | 'black';
     onSetTextColorMode?: (mode: 'white' | 'black') => void;
     updater?: AppUpdaterState;
+    onSignOut?: () => void;
+    onReconfigureLifeWheel?: () => void;
+    currentUserEmail?: string;
 }
 
 type SettingsTab = 'appearance' | 'focus' | 'guardian' | 'system';
@@ -179,7 +182,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onGlassLevelChange,
     textColorMode = 'white',
     onSetTextColorMode,
-    updater
+    updater,
+    onSignOut,
+    onReconfigureLifeWheel,
+    currentUserEmail
 }) => {
     const isBlackText = textColorMode === 'black';
     const capabilities = useCapabilities();
@@ -1175,6 +1181,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             icon={<RefreshCw size={16} />}
                             isLight={isBlackText}
                         >
+                            {onReconfigureLifeWheel && (
+                                <SettingsRow
+                                    label="Life Wheel Setup"
+                                    description="Update Deep Focus, routines, protocols & habits without losing history"
+                                    icon={<Target size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={onReconfigureLifeWheel}
+                                        className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                    >
+                                        <Target size={13} /> Reconfigure Life Wheel
+                                    </button>
+                                </SettingsRow>
+                            )}
+
+                            {onSignOut && (
+                                <SettingsRow
+                                    label="Account"
+                                    description={currentUserEmail ? `Signed in as ${currentUserEmail}` : 'Local Offline Workspace'}
+                                    icon={<LogOut size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={onSignOut}
+                                        className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                    >
+                                        <LogOut size={13} /> Sign Out / Switch Account
+                                    </button>
+                                </SettingsRow>
+                            )}
+
                             <SettingsRow
                                 label="Backup & Restore Data"
                                 description="Export/import local sessions, habits & overrides as JSON"

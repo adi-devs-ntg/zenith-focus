@@ -8,10 +8,10 @@ import {
     Layers, MessageSquare, Feather, Trash2, Repeat, Bell,
     History, Pencil, ArrowRight, Loader2
 } from 'lucide-react';
-import { askZeincy, speakZeincy, stopZeincySpeech, parseScheduleBatchWithAI, sortBrainDumpWithAI, transcribeAudioWithGemini, getGeminiApiKey } from '../utils/gemini';
+import { askZeincy, speakZeincy, stopZeincySpeech, parseScheduleBatchWithAI, sortBrainDumpWithAI, transcribeAudioWithGemini, getGeminiApiKey, type SortedBrainDumpPlanItem } from '../utils/gemini';
 import { ActiveMicRecorder, RecordedAudioClip, startGeminiMicRecorder } from '../utils/audioRecorder';
 import { UserStats, Task, ScheduledItem } from '../types';
-import { getTodayDateString } from '../utils/storage';
+import { getLocalDateString, getTodayDateString } from '../utils/storage';
 import { getExcludedObjectiveTitles, getPendingObjectives } from '../utils/objectives';
 import { ZeincyVoiceBlob, BlobState } from './ZeincyVoiceBlob';
 import { SectionHeader } from './SectionHeader';
@@ -154,6 +154,13 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     const [newObjectiveInput, setNewObjectiveInput] = useState('');
     const [brainDump, setBrainDump] = useState('');
     const [isSortingDump, setIsSortingDump] = useState(false);
+    const [pendingDump, setPendingDump] = useState<{
+        targetDay: 'today' | 'tomorrow';
+        repeat: 'once' | 'daily';
+        plan: (SortedBrainDumpPlanItem & { id: string; isRepeating: boolean })[];
+        todos: string[];
+        untimedObjectives: { title: string; priority: 'high' | 'medium' | 'low'; defaultDuration: number }[];
+    } | null>(null);
     const [dumpStatus, setDumpStatus] = useState<string | null>(null);
     const [isDumpRecording, setIsDumpRecording] = useState(false);
     const [isDumpTranscribing, setIsDumpTranscribing] = useState(false);
@@ -316,59 +323,130 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
         showDumpStatus('Listening... click mic to stop.');
     };
 
+    const getOffsetLocalDate = (daysOffset: number): string => {
+        const now = new Date();
+        return getLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysOffset));
+    };
+
     const handleSortBrainDump = async () => {
         if (!brainDump.trim() || isSortingDump) return;
         setIsSortingDump(true);
         try {
             const result = await sortBrainDumpWithAI(brainDump);
-            const plannerKey = 'zenith_not_another_planner_v2';
-            const today = getTodayDateString();
+            const targetDay: 'today' | 'tomorrow' = result.dayHint === 'tomorrow' ? 'tomorrow' : 'today';
+            const planKeys = new Set(result.plan.map((p) => p.title.toLowerCase()));
+            const untimedObjectives = result.objectives.filter((o) => !planKeys.has(o.title.toLowerCase()));
+            setPendingDump({
+                targetDay,
+                repeat: 'once',
+                plan: result.plan.map((p, i) => ({ ...p, id: `draft-${Date.now()}-${i}`, isRepeating: false })),
+                todos: result.todos,
+                untimedObjectives,
+            });
+            showDumpStatus('Review below & confirm Today / Daily.');
+        } catch {
+            showDumpStatus('Failed to sort. Try again.');
+        } finally {
+            setIsSortingDump(false);
+        }
+    };
+
+    const handleConfirmBrainDump = () => {
+        if (!pendingDump) return;
+        const plannerKey = 'zenith_not_another_planner_v2';
+        const todayLocal = getLocalDateString();
+        const targetDate = pendingDump.targetDay === 'tomorrow' ? getOffsetLocalDate(1) : todayLocal;
+        const isTomorrow = targetDate !== todayLocal;
+
+        try {
             const raw = localStorage.getItem(plannerKey);
             const parsed = raw ? JSON.parse(raw) : {};
-            const existingPlan = parsed?.planDate === today && Array.isArray(parsed?.plan) ? parsed.plan : [];
             const existingList = Array.isArray(parsed?.theList) ? parsed.theList : [];
+            const nowTs = Date.now();
 
-            const objectiveTitlesLower = result.objectives.map((o) => o.title.toLowerCase());
-            const objectiveHintRegex = /\b(deep\s*work|focus|study|java|python|react|c\+\+|javascript|typescript|coding|code|project|dsa|algorithm|design|build|practice|sprint|research)\b/i;
-            const newPlanItems = result.plan.map((p, i) => ({
-                id: `p-${Date.now()}-${i}`,
+            const newPlanItems = pendingDump.plan.map((p, i) => ({
+                id: `p-${nowTs}-${i}`,
                 time: p.time,
                 title: p.title,
-                meta: p.meta,
+                meta: p.meta || (p.durationMinutes > 0 ? `${p.durationMinutes} min` : p.isRepeating ? 'repeats' : ''),
                 period: p.period,
                 done: false,
-                isObjective:
-                    objectiveTitlesLower.some((ot) => p.title.toLowerCase().includes(ot) || ot.includes(p.title.toLowerCase())) ||
-                    objectiveHintRegex.test(p.title),
+                isObjective: p.isObjective || undefined,
+                isRepeating: p.isRepeating || undefined,
             }));
-            const mergedPlan = [...existingPlan, ...newPlanItems].sort(
-                (a, b) => parseTimeLabelToMinutes(a.time) - parseTimeLabelToMinutes(b.time)
-            );
+
+            let nextPlannerPayload: Record<string, any> = { ...parsed };
+            if (isTomorrow) {
+                // Save under planByDate[tomorrow] so TODAY's existing plan is NEVER wiped!
+                const existingByDate = parsed?.planByDate && typeof parsed.planByDate === 'object' ? parsed.planByDate : {};
+                const prevTomorrow = Array.isArray(existingByDate[targetDate]) ? existingByDate[targetDate] : [];
+                const mergedTomorrow = [...prevTomorrow, ...newPlanItems].sort(
+                    (a, b) => parseTimeLabelToMinutes(a.time) - parseTimeLabelToMinutes(b.time)
+                );
+                nextPlannerPayload = {
+                    ...nextPlannerPayload,
+                    planByDate: { ...existingByDate, [targetDate]: mergedTomorrow },
+                };
+            } else {
+                const existingToday = parsed?.planDate === todayLocal && Array.isArray(parsed?.plan) ? parsed.plan : [];
+                const mergedToday = [...existingToday, ...newPlanItems].sort(
+                    (a, b) => parseTimeLabelToMinutes(a.time) - parseTimeLabelToMinutes(b.time)
+                );
+                nextPlannerPayload = {
+                    ...nextPlannerPayload,
+                    planDate: todayLocal,
+                    plan: mergedToday,
+                };
+            }
 
             const existingTodoKeys = new Set(existingList.map((l: any) => String(l.text || '').toLowerCase()));
-            const newTodos = result.todos
+            const newTodos = pendingDump.todos
                 .filter((t) => !existingTodoKeys.has(t.toLowerCase()))
-                .map((text, i) => ({
-                    id: `l-${Date.now()}-${i}`,
-                    text,
-                    done: false,
-                }));
+                .map((text, i) => ({ id: `l-${nowTs}-${i}`, text, done: false }));
+            nextPlannerPayload.theList = [...existingList, ...newTodos];
 
-            localStorage.setItem(
-                plannerKey,
-                JSON.stringify({
-                    ...parsed,
-                    planDate: today,
-                    plan: mergedPlan,
-                    theList: [...existingList, ...newTodos],
-                })
-            );
+            localStorage.setItem(plannerKey, JSON.stringify(nextPlannerPayload));
             window.dispatchEvent(new Event('zenith-planner-updated'));
 
-            let addedObjectives = 0;
-            if (onAddTask && result.objectives.length > 0) {
+            // Scheduler: add exact timed items marked isObjective (skip duplicate title+time+date)
+            const objPlanItems = pendingDump.plan.filter((p) => p.isObjective);
+            if (onUpdateSchedule && objPlanItems.length > 0) {
+                const existingSched = scheduledItems || stats.scheduledItems || [];
+                const existingSchedKeys = new Set(
+                    existingSched.map(
+                        (s) => `${String(s.title || '').toLowerCase()}|${String(s.timeFormatted || '').toLowerCase()}|${s.dateFormatted}`
+                    )
+                );
+                const toAdd: ScheduledItem[] = [];
+                objPlanItems.forEach((p, idx) => {
+                    const timeFmt = p.time.toUpperCase();
+                    const dedupeKey = `${p.title.toLowerCase()}|${timeFmt.toLowerCase()}|${targetDate}`;
+                    if (existingSchedKeys.has(dedupeKey)) return;
+                    existingSchedKeys.add(dedupeKey);
+                    toAdd.push({
+                        id: `sched-dump-${nowTs}-${idx}`,
+                        title: p.title,
+                        targetDateTime: `${targetDate}T${p.time24}:00`,
+                        timeFormatted: timeFmt,
+                        dateFormatted: targetDate,
+                        description: p.meta || (p.durationMinutes > 0 ? `${p.durationMinutes} min` : 'Planned objective'),
+                        category: /study|java|python|react|dsa|exam|lecture|ece|sql/i.test(p.title) ? 'study' : 'focus',
+                        priority: p.priority,
+                        durationMinutes: p.durationMinutes || 45,
+                        completed: false,
+                        createdAt: nowTs,
+                        isRepeating: p.isRepeating,
+                    });
+                });
+                if (toAdd.length > 0) {
+                    onUpdateSchedule([...existingSched, ...toAdd]);
+                }
+            }
+
+            // Objectives console: sync untimed objectives without duplicating plan-linked ones
+            if (onAddTask && pendingDump.untimedObjectives.length > 0) {
                 const existingObjKeys = new Set(getPendingObjectives(stats.tasks || []).map((t) => t.title.toLowerCase()));
-                for (const obj of result.objectives) {
+                for (const obj of pendingDump.untimedObjectives) {
                     const key = obj.title.toLowerCase();
                     if (!existingObjKeys.has(key)) {
                         existingObjKeys.add(key);
@@ -377,20 +455,25 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                             priority: obj.priority,
                             defaultDuration: obj.defaultDuration,
                             category: 'objective',
+                            isRepeating: pendingDump.repeat === 'daily',
+                            color: '#FF5B1F',
+                            status: 'todo',
+                            subtasks: [],
+                            tags: [],
                         });
-                        addedObjectives++;
                     }
                 }
             }
 
+            const dayLabel = isTomorrow ? 'Tomorrow' : 'Today';
+            const repLabel = pendingDump.repeat === 'daily' ? 'Daily' : `${dayLabel} only`;
             setBrainDump('');
+            setPendingDump(null);
             showDumpStatus(
-                `Added ${newPlanItems.length} plan, ${addedObjectives} objective${addedObjectives === 1 ? '' : 's'}, ${newTodos.length} protocol${newTodos.length === 1 ? '' : 's'}.`
+                `Scheduled ${newPlanItems.length} block${newPlanItems.length === 1 ? '' : 's'} (${objPlanItems.length} objective${objPlanItems.length === 1 ? '' : 's'}) — ${repLabel}`
             );
         } catch {
-            showDumpStatus('Failed to sort. Try again.');
-        } finally {
-            setIsSortingDump(false);
+            showDumpStatus('Failed to save schedule. Try again.');
         }
     };
 
@@ -1223,20 +1306,19 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             <SectionHeader
                 title="Zenics Focus"
                 badge="Ruthless Intelligence"
-                subtitle="Execution Engine"
-                icon={<Sparkles size={18} />}
-                className="mb-4"
-                iconOverlay={
-                    isSpeaking ? (
-                        <div className="absolute -bottom-1 -right-1 flex items-center gap-0.5 bg-black/90 border border-[#FF5B1F]/45 px-1.5 py-0.5 rounded-full shadow-lg">
-                            <span className="w-0.5 h-2 bg-[#FF5B1F] rounded-full animate-pulse" />
-                            <span className="w-0.5 h-3.5 bg-[#FF7A45] rounded-full animate-pulse delay-75" />
-                            <span className="w-0.5 h-2 bg-[#FF5B1F] rounded-full animate-pulse delay-150" />
-                        </div>
-                    ) : (
-                        <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-[#FF5B1F] border-2 border-[#120F0D] rounded-full" />
-                    )
+                subtitle={
+                    <span className="inline-flex items-center gap-2">
+                        <span>Execution Engine</span>
+                        {isSpeaking && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#FF5B1F]/15 border border-[#FF5B1F]/35">
+                                <span className="w-0.5 h-2 bg-[#FF5B1F] rounded-full animate-pulse" />
+                                <span className="w-0.5 h-3 bg-[#FF8A5B] rounded-full animate-pulse delay-75" />
+                                <span className="w-0.5 h-2 bg-[#FF5B1F] rounded-full animate-pulse delay-150" />
+                            </span>
+                        )}
+                    </span>
                 }
+                className="mb-4"
                 actions={
                     <>
                     {/* Voice Orb / Chat Mode Switcher */}
@@ -1770,6 +1852,177 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                                 {!isSortingDump && <ArrowRight size={11} />}
                             </button>
                         </div>
+
+                        {/* Compact Confirm Card */}
+                        {pendingDump && (
+                            <div className="mt-2 pt-3 border-t border-white/10 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/40 border border-white/10">
+                                        {(['today', 'tomorrow'] as const).map((day) => (
+                                            <button
+                                                key={day}
+                                                type="button"
+                                                onClick={() => setPendingDump((prev) => (prev ? { ...prev, targetDay: day } : prev))}
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold capitalize cursor-pointer transition-colors ${
+                                                    pendingDump.targetDay === day
+                                                        ? 'bg-[#FF5B1F] text-white'
+                                                        : 'text-zinc-400 hover:text-white'
+                                                }`}
+                                            >
+                                                {day}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/40 border border-white/10">
+                                        {([
+                                            { id: 'once', label: 'Today Only' },
+                                            { id: 'daily', label: 'Daily' },
+                                        ] as const).map((opt) => (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() =>
+                                                    setPendingDump((prev) =>
+                                                        prev
+                                                            ? {
+                                                                  ...prev,
+                                                                  repeat: opt.id,
+                                                                  plan: prev.plan.map((p) => ({
+                                                                      ...p,
+                                                                      isRepeating: opt.id === 'daily',
+                                                                  })),
+                                                              }
+                                                            : prev
+                                                    )
+                                                }
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                                                    pendingDump.repeat === opt.id
+                                                        ? 'bg-[#FF5B1F] text-white'
+                                                        : 'text-zinc-400 hover:text-white'
+                                                }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5 max-h-[180px] overflow-y-auto custom-scrollbar pr-0.5">
+                                    {pendingDump.plan.map((item) => (
+                                        <div
+                                            key={item.id}
+                                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-[11px]"
+                                        >
+                                            <span className="font-mono text-zinc-400 shrink-0 w-12 tabular-nums">
+                                                {item.time}
+                                            </span>
+                                            <span className="text-zinc-100 font-medium truncate flex-1">
+                                                {item.title}
+                                            </span>
+                                            {item.durationMinutes > 0 && (
+                                                <span className="text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                                                    {item.durationMinutes}m
+                                                </span>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setPendingDump((prev) =>
+                                                        prev
+                                                            ? {
+                                                                  ...prev,
+                                                                  plan: prev.plan.map((p) =>
+                                                                      p.id === item.id ? { ...p, isObjective: !p.isObjective } : p
+                                                                  ),
+                                                              }
+                                                            : prev
+                                                    )
+                                                }
+                                                title="Toggle Objective"
+                                                className={`px-1.5 py-0.5 rounded-md border text-[9px] font-mono font-bold cursor-pointer shrink-0 transition-colors ${
+                                                    item.isObjective
+                                                        ? 'bg-[#FF5B1F]/20 border-[#FF5B1F]/45 text-[#FF8A5B]'
+                                                        : 'bg-white/[0.03] border-white/10 text-zinc-500 hover:text-zinc-300'
+                                                }`}
+                                            >
+                                                OBJ
+                                            </button>
+                                            {item.isObjective && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setPendingDump((prev) =>
+                                                            prev
+                                                                ? {
+                                                                      ...prev,
+                                                                      plan: prev.plan.map((p) =>
+                                                                          p.id === item.id ? { ...p, isRepeating: !p.isRepeating } : p
+                                                                      ),
+                                                                  }
+                                                                : prev
+                                                        )
+                                                    }
+                                                    title={item.isRepeating ? 'Daily' : 'One-time'}
+                                                    className={`p-0.5 rounded cursor-pointer shrink-0 ${
+                                                        item.isRepeating ? 'text-[#FF8A5B]' : 'text-zinc-500 hover:text-zinc-300'
+                                                    }`}
+                                                >
+                                                    <Repeat size={11} />
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setPendingDump((prev) =>
+                                                        prev ? { ...prev, plan: prev.plan.filter((p) => p.id !== item.id) } : prev
+                                                    )
+                                                }
+                                                aria-label={`Remove ${item.title}`}
+                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
+                                            >
+                                                <X size={12} />
+                                            </button>
+                                        </div>
+                                    ))}
+                                    {pendingDump.todos.map((todo) => (
+                                        <div
+                                            key={todo}
+                                            className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-white/[0.02] border border-dashed border-white/10 text-[10px] text-zinc-300"
+                                        >
+                                            <span className="truncate">• {todo}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setPendingDump((prev) =>
+                                                        prev ? { ...prev, todos: prev.todos.filter((t) => t !== todo) } : prev
+                                                    )
+                                                }
+                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
+                                            >
+                                                <X size={11} />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => setPendingDump(null)}
+                                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium text-zinc-400 hover:bg-white/[0.06] cursor-pointer"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleConfirmBrainDump}
+                                        className="px-3.5 py-1.5 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-[11px] font-bold cursor-pointer shadow-[0_0_14px_rgba(255,91,31,0.35)]"
+                                    >
+                                        Add to Plan &amp; Schedule
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* PENDING OBJECTIVES */}

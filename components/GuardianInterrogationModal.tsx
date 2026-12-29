@@ -128,7 +128,7 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                             Shared Daily Limit Reached ({appUsed}/{appLimit}m)
                         </h3>
                         <p className="text-xs text-zinc-400">
-                            All distraction apps are locked for today. Closing in {secondsLeft}s.
+                            Limit reached · Closing in {secondsLeft}s
                         </p>
                     </div>
                     <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
@@ -156,14 +156,14 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                         </h3>
                         <p className="text-xs text-zinc-400 mt-1 flex items-center gap-1.5">
                             <Clock size={12} className="text-zinc-500 shrink-0" />
-                            <span>Pick a quick timer ({safeRemaining}m shared rest left today) — locked after time is up.</span>
+                            <span>{safeRemaining}m rest left today</span>
                         </p>
                     </div>
 
                     {/* Auto-close countdown bar */}
                     <div className="space-y-1.5">
                         <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
-                            <span>Closing automatically in {secondsLeft}s unless you pick a rest timer</span>
+                            <span>Auto-closing in {secondsLeft}s</span>
                             <span className="font-bold text-rose-200 tabular-nums">{secondsLeft}s</span>
                         </div>
                         <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">

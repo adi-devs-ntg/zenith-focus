@@ -116,9 +116,6 @@ export const ModeSelectionModal: React.FC<ModeSelectionModalProps> = ({
             <h3 className="popup-title font-bold text-lg tracking-tight uppercase truncate">
               {taskTitle}
             </h3>
-            <p className="text-[11px] popup-muted mt-0.5">
-              Choose your execution mode.
-            </p>
           </div>
         </div>
 
@@ -152,7 +149,7 @@ export const ModeSelectionModal: React.FC<ModeSelectionModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Structured 25 min work + 5 min rest cycles
+                    25m work · 5m rest cycles
                   </p>
                 </div>
               </div>
@@ -201,7 +198,7 @@ export const ModeSelectionModal: React.FC<ModeSelectionModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Custom focus chunks with scheduled breaks
+                    Custom work &amp; break lengths
                   </p>
                 </div>
               </div>
@@ -354,7 +351,7 @@ export const ModeSelectionModal: React.FC<ModeSelectionModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Unbroken single session with zero scheduled breaks
+                    One unbroken focus block
                   </p>
                 </div>
               </div>

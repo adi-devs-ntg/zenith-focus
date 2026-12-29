@@ -39,10 +39,7 @@ export const CustomTimerModal: React.FC<CustomTimerModalProps> = ({ isOpen, onCl
         <div className={`w-9 h-9 rounded-xl border flex items-center justify-center ${POPUP_BADGE_CLASSES.neon}`}>
           <Timer size={16} />
         </div>
-        <div>
-          <h3 className="popup-title font-bold text-sm uppercase tracking-wider">Custom Timer</h3>
-          <p className="text-[10px] popup-muted font-mono">Set focus duration</p>
-        </div>
+        <h3 className="popup-title font-bold text-sm uppercase tracking-wider">Custom Timer</h3>
       </div>
 
       <div className="flex items-center justify-center gap-3 mb-7">

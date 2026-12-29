@@ -14,7 +14,16 @@ import { UpdateBanner } from './components/UpdateBanner';
 import { SplashIntro } from './components/SplashIntro';
 import { ScheduledItem } from './types';
 import { getStats, saveStats, flushPendingSave, mergeUserStats, INITIAL_STATS, calculateVerdict, readSharedDistractionPool, addSharedDistractionUsageSeconds, mergeSharedDistractionPool, getLocalDateString } from './utils/storage';
-import { loadUserStatsResult, signOutFirebase, loadGuardianSyncFromCloud, saveGuardianSyncToCloud } from './utils/firebase';
+import {
+  loadUserStatsResult,
+  signOutFirebase,
+  loadGuardianSyncFromCloud,
+  saveGuardianSyncToCloud,
+  loadPlannerSyncFromCloud,
+  savePlannerSyncToCloud,
+  mergePlannerSyncData,
+  PlannerCloudState,
+} from './utils/firebase';
 import { decode, decodeAudioData, createBlob, playAlarmSound, playFallbackBeep } from './utils/audio';
 import { processDailyUpdates, calculateSessionXP, determineRank, MAX_XP } from './utils/xp';
 import { getTodayDateString } from './utils/storage';
@@ -77,6 +86,29 @@ import { getGlassStyles } from './utils/glass';
 // const LiveServerMessage: any = null;
 
 const PLANNER_STORAGE_KEY = 'zenith_not_another_planner_v2';
+const STREAK_DAYS_STORAGE_KEY = 'zenith_streak_days_v1';
+
+const readLocalPlannerState = (): Partial<PlannerCloudState> | null => {
+  try {
+    const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<PlannerCloudState>) : null;
+  } catch {
+    return null;
+  }
+};
+
+const readLocalStreakDays = (): Record<string, boolean> => {
+  try {
+    const raw = localStorage.getItem(STREAK_DAYS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+};
 
 const parsePlanDurationMinutes = (meta?: string, fallback = 45): number => {
   const clean = String(meta || '').trim().toLowerCase();
@@ -97,11 +129,14 @@ const readTodayPlannedObjectives = (): PlannedObjectiveItem[] => {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed?.plan)) return [];
     const today = getTodayDateString();
-    const todayPlan = parsed.planDate === today
-      ? parsed.plan
-      : parsed.plan
+    const localToday = getLocalDateString();
+    const basePlan = parsed.planDate === today
+      ? (Array.isArray(parsed.plan) ? parsed.plan : [])
+      : (Array.isArray(parsed.plan) ? parsed.plan : [])
           .filter((item: any) => item && (item.isRepeating || String(item.id || '').startsWith('onboard-plan-')))
           .map((item: any) => ({ ...item, done: false }));
+    const queuedForToday = Array.isArray(parsed?.planByDate?.[localToday]) ? parsed.planByDate[localToday] : [];
+    const todayPlan = [...basePlan, ...queuedForToday];
 
     return todayPlan
       .filter((item: any) => {
@@ -124,6 +159,8 @@ const readTodayPlannedObjectives = (): PlannedObjectiveItem[] => {
 
 const MainApp: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isHydratingCloud, setIsHydratingCloud] = useState(false);
+  const [isReconfiguringLifeWheel, setIsReconfiguringLifeWheel] = useState(false);
   const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('planner');
   const [mode, setMode] = useState<TimerMode>(TimerMode.POMODORO);
@@ -283,7 +320,7 @@ const MainApp: React.FC = () => {
   const [jarvisTextInput, setJarvisTextInput] = useState('');
 
   const [textSize, setTextSize] = useState<'normal' | 'large' | 'xl'>(() => {
-    return (localStorage.getItem('zenith_text_size') as 'normal' | 'large' | 'xl') || 'normal';
+    return (localStorage.getItem('zenith_text_size') as 'normal' | 'large' | 'xl') || 'large';
   });
 
   const [isVisionEnabled, setIsVisionEnabled] = useState(true);
@@ -630,10 +667,131 @@ const MainApp: React.FC = () => {
   }, []);
 
   const poolSyncTimerRef = useRef<number | null>(null);
+  const plannerSyncTimerRef = useRef<number | null>(null);
+  const plannerCloudReadyRef = useRef<string | null>(null);
+  const plannerCloudLoadingRef = useRef<string | null>(null);
   const currentUserIdRef = useRef<string | undefined>(currentUser?.id);
   useEffect(() => {
     currentUserIdRef.current = currentUser?.id;
   }, [currentUser?.id]);
+
+  const syncPlannerFromCloud = useCallback(async (uid: string) => {
+    if (!uid || uid === 'local-operator') return;
+    if (plannerCloudLoadingRef.current === uid) return;
+    plannerCloudLoadingRef.current = uid;
+    try {
+      const cloud = await loadPlannerSyncFromCloud(uid);
+      if (cloud === null) {
+        // Cloud read failed — do NOT mark ready to push so defaults never overwrite cloud
+        return;
+      }
+      const localState = readLocalPlannerState();
+      const localStreak = readLocalStreakDays();
+      const merged = mergePlannerSyncData(
+        localState,
+        cloud.plannerState,
+        localStreak,
+        cloud.plannerStreakDays
+      );
+
+      if (merged.shouldHydrateState && merged.mergedState) {
+        try {
+          localStorage.setItem(PLANNER_STORAGE_KEY, JSON.stringify(merged.mergedState));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (merged.shouldHydrateStreak) {
+        try {
+          localStorage.setItem(STREAK_DAYS_STORAGE_KEY, JSON.stringify(merged.mergedStreakDays));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (merged.shouldHydrateState || merged.shouldHydrateStreak) {
+        window.dispatchEvent(new CustomEvent('zenith-planner-updated', { detail: { fromCloud: true } }));
+      }
+
+      plannerCloudReadyRef.current = uid;
+
+      if (merged.shouldPushState || merged.shouldPushStreak) {
+        await savePlannerSyncToCloud(uid, {
+          ...(merged.shouldPushState && merged.mergedState ? { plannerState: merged.mergedState } : {}),
+          ...(merged.shouldPushStreak ? { plannerStreakDays: merged.mergedStreakDays } : {}),
+        });
+      }
+    } finally {
+      if (plannerCloudLoadingRef.current === uid) {
+        plannerCloudLoadingRef.current = null;
+      }
+    }
+  }, []);
+
+  // Pull & merge Planner + Streak dots on authenticated mount, and debounce pushes on changes
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (!uid || uid === 'local-operator') return;
+    let cancelled = false;
+
+    const pushPlannerSnapshot = () => {
+      if (plannerCloudReadyRef.current !== uid) return;
+      const localState = readLocalPlannerState();
+      const localStreak = readLocalStreakDays();
+      const payload: { plannerState?: PlannerCloudState; plannerStreakDays?: Record<string, boolean> } = {};
+      if (localState) {
+        const stamped: PlannerCloudState = {
+          ...localState,
+          updatedAt: Date.now(),
+        };
+        try {
+          localStorage.setItem(PLANNER_STORAGE_KEY, JSON.stringify(stamped));
+        } catch {
+          // ignore storage errors
+        }
+        payload.plannerState = stamped;
+      }
+      payload.plannerStreakDays = localStreak;
+      savePlannerSyncToCloud(uid, payload);
+    };
+
+    if (plannerCloudReadyRef.current !== uid) {
+      syncPlannerFromCloud(uid).catch(() => {
+        if (!cancelled) console.warn('[PlannerSync] Initial cloud sync failed');
+      });
+    }
+
+    const handlePlannerUpdated = (e: Event) => {
+      if ((e as CustomEvent)?.detail?.fromCloud) return;
+      if (plannerCloudReadyRef.current !== uid) return;
+      if (plannerSyncTimerRef.current !== null) {
+        window.clearTimeout(plannerSyncTimerRef.current);
+      }
+      plannerSyncTimerRef.current = window.setTimeout(() => {
+        plannerSyncTimerRef.current = null;
+        pushPlannerSnapshot();
+      }, 1500);
+    };
+
+    const flushPendingPlannerSync = () => {
+      if (plannerSyncTimerRef.current !== null) {
+        window.clearTimeout(plannerSyncTimerRef.current);
+        plannerSyncTimerRef.current = null;
+        pushPlannerSnapshot();
+      }
+    };
+
+    window.addEventListener('zenith-planner-updated', handlePlannerUpdated);
+    window.addEventListener('beforeunload', flushPendingPlannerSync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('zenith-planner-updated', handlePlannerUpdated);
+      window.removeEventListener('beforeunload', flushPendingPlannerSync);
+      if (plannerSyncTimerRef.current !== null) {
+        window.clearTimeout(plannerSyncTimerRef.current);
+        plannerSyncTimerRef.current = null;
+      }
+    };
+  }, [currentUser?.id, syncPlannerFromCloud]);
 
   // Pull & merge shared 45m pool and "Mark as Usual" overrides on authenticated mount/login
   useEffect(() => {
@@ -1146,11 +1304,25 @@ const MainApp: React.FC = () => {
     }
   }, []);
 
+  const handleSignOut = useCallback(() => {
+    setIsActive(false);
+    setIsReconfiguringLifeWheel(false);
+    plannerCloudReadyRef.current = null;
+    plannerCloudLoadingRef.current = null;
+    if (plannerSyncTimerRef.current !== null) {
+      window.clearTimeout(plannerSyncTimerRef.current);
+      plannerSyncTimerRef.current = null;
+    }
+    signOutFirebase().catch(() => {});
+    setCurrentUser(null);
+  }, []);
+
   const handleOnboardingComplete = (updatedFields: Partial<UserStats>) => {
     if (updatedFields.userProfile) setCurrentUser(updatedFields.userProfile);
     const newStats = { ...userStats, ...updatedFields };
     setUserStats(newStats);
     saveStats(newStats);
+    setIsReconfiguringLifeWheel(false);
 
     const hasIntroduced = localStorage.getItem('zenith_has_introduced') === 'true';
     const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
@@ -2699,28 +2871,49 @@ const MainApp: React.FC = () => {
           <LoginView
             isLight={isBlackText}
             onLogin={async (user) => {
-              setCurrentUser(user);
               if (user.id && user.id !== 'local-operator') {
-                const cloudRes = await loadUserStatsResult(user.id);
-                if (!cloudRes.ok) {
-                  // Never overwrite cloud or wipe local stats when cloud read fails
-                  setUserStats(prev => ({ ...prev, userProfile: user }));
-                  setCloudSyncWarning(`Cloud load failed: ${cloudRes.error || 'offline'}`);
-                  return;
+                setIsHydratingCloud(true);
+                setCurrentUser(user);
+                try {
+                  const [cloudRes] = await Promise.all([
+                    loadUserStatsResult(user.id),
+                    syncPlannerFromCloud(user.id),
+                  ]);
+                  if (!cloudRes.ok) {
+                    // Never overwrite cloud or wipe local stats when cloud read fails
+                    setUserStats(prev => ({ ...prev, userProfile: user }));
+                    setCloudSyncWarning(`Cloud load failed: ${cloudRes.error || 'offline'}`);
+                    return;
+                  }
+                  setUserStats(prev => {
+                    const localWithUser: UserStats = { ...prev, userProfile: user };
+                    const { merged, localHasMore } = mergeUserStats(localWithUser, cloudRes.data);
+                    const safeToPush =
+                      localHasMore &&
+                      (cloudRes.data !== null ||
+                        merged.sessions.length > 0 ||
+                        merged.onboardingComplete);
+                    saveStats(merged, { skipCloud: !safeToPush });
+                    return merged;
+                  });
+                } finally {
+                  setIsHydratingCloud(false);
                 }
-                setUserStats(prev => {
-                  const localWithUser: UserStats = { ...prev, userProfile: user };
-                  const { merged, localHasMore } = mergeUserStats(localWithUser, cloudRes.data);
-                  const safeToPush =
-                    localHasMore &&
-                    (cloudRes.data !== null ||
-                      merged.sessions.length > 0 ||
-                      merged.onboardingComplete);
-                  saveStats(merged, { skipCloud: !safeToPush });
-                  return merged;
-                });
               } else {
-                setUserStats(prev => ({ ...prev, userProfile: user }));
+                setCurrentUser(user);
+                // Local Sign-Up: only trigger fresh Life Wheel onboarding when workspace is brand new.
+                setUserStats(prev => {
+                  const isFreshLocal = !prev.onboardingComplete && (!prev.sessions || prev.sessions.length === 0);
+                  const next = {
+                    ...prev,
+                    userProfile: prev.userProfile?.id === 'local-operator' && prev.userProfile?.name
+                      ? prev.userProfile
+                      : user,
+                    onboardingComplete: isFreshLocal ? false : prev.onboardingComplete,
+                  };
+                  saveStats(next, { skipCloud: true });
+                  return next;
+                });
               }
             }}
           />
@@ -2808,11 +3001,25 @@ const MainApp: React.FC = () => {
 
       {/* LOGIN / ONBOARDING / APP */}
       <React.Suspense fallback={null}>
-        {!userStats.onboardingComplete && (
+        {isHydratingCloud && (
+          <div
+            className={`fixed inset-0 z-[9992] flex items-center justify-center backdrop-blur-md ${
+              isBlackText ? 'bg-[#f4f4f5]/85 text-zinc-800' : 'bg-[#050505]/85 text-zinc-200'
+            }`}
+          >
+            <div className="flex items-center gap-3 font-sans text-sm font-semibold">
+              <div className="w-4 h-4 rounded-full border-2 border-[#FF5B1F] border-t-transparent animate-spin" />
+              <span>Syncing workspace…</span>
+            </div>
+          </div>
+        )}
+        {!isHydratingCloud && (!userStats.onboardingComplete || isReconfiguringLifeWheel) && (
           <OnboardingView
             currentStats={userStats}
             onComplete={handleOnboardingComplete}
             isLight={isBlackText}
+            isReconfigure={isReconfiguringLifeWheel}
+            onCancel={isReconfiguringLifeWheel ? () => setIsReconfiguringLifeWheel(false) : undefined}
           />
         )}
         {isInitiateModalOpen && (
@@ -2876,21 +3083,19 @@ const MainApp: React.FC = () => {
         </div>
       )}
 
-      <Sidebar 
-        activeTab={activeTab} 
-        onTabChange={setActiveTab}
-        user={currentUser}
-        stats={userStats}
-        onUpdateName={handleUpdateProfileName}
-        onToggleTheme={() => handleSetTextColorMode(isBlackText ? 'white' : 'black')}
-        onSignOut={() => {
-          setIsActive(false);
-          signOutFirebase().catch(() => {});
-          setCurrentUser(null);
-        }}
-        isGlassmorphism={isSidebarGlass}
-        isBlackText={isBlackText}
-      />
+      {!isHydratingCloud && userStats.onboardingComplete && !isReconfiguringLifeWheel && (
+        <Sidebar 
+          activeTab={activeTab} 
+          onTabChange={setActiveTab}
+          user={currentUser}
+          stats={userStats}
+          onUpdateName={handleUpdateProfileName}
+          onToggleTheme={() => handleSetTextColorMode(isBlackText ? 'white' : 'black')}
+          onSignOut={handleSignOut}
+          isGlassmorphism={isSidebarGlass}
+          isBlackText={isBlackText}
+        />
+      )}
 
       <main className={`flex-1 flex flex-col overflow-hidden relative z-10 bg-transparent transition-colors duration-500 ${['planner', 'journal', 'zeincy', 'habits', 'settings'].includes(activeTab) ? 'p-0' : 'p-4 md:p-8'}`}>
         {activeTab === 'safe-viewer' && (
@@ -3385,6 +3590,9 @@ const MainApp: React.FC = () => {
                 timerFont={timerFont}
                 onTimerFontChange={handleTimerFontChange}
                 updater={updater}
+                onSignOut={handleSignOut}
+                onReconfigureLifeWheel={() => setIsReconfiguringLifeWheel(true)}
+                currentUserEmail={currentUser?.id === 'local-operator' ? '' : (currentUser?.email || '')}
               />
             </React.Suspense>
           </div>
@@ -3501,6 +3709,7 @@ const MainApp: React.FC = () => {
                     return next;
                   });
                 }}
+                onReconfigureLifeWheel={() => setIsReconfiguringLifeWheel(true)}
                 isBlackText={isBlackText}
               />
             </React.Suspense>

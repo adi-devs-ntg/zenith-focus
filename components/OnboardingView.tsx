@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Habit, ScheduledItem, UserStats } from '../types';
 import { GROWTH_RATES, calculateProjection, formatGoalDuration } from '../utils/growth';
+import { getTodayDateString } from '../utils/storage';
+import { speakZeincy, stopZeincySpeech } from '../utils/gemini';
+import { Time12hPicker } from './Time12hPicker';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,12 +19,17 @@ import {
   TrendingUp,
   User as UserIcon,
   Users,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 
 interface OnboardingViewProps {
   currentStats: UserStats;
   onComplete: (stats: Partial<UserStats>) => void;
   isLight?: boolean;
+  isReconfigure?: boolean;
+  onCancel?: () => void;
 }
 
 type ScreenId =
@@ -52,9 +60,66 @@ interface IntroContent {
 }
 
 const PLANNER_STORAGE_KEY = 'zenith_not_another_planner_v2';
+const NARRATOR_STORAGE_KEY = 'zenith_onboarding_narrator';
 
-const QUICK_PROTOCOLS = ['Read 20 pages', 'Drink 4L water', 'Plan top 3 tasks', 'No phone first hour'];
-const QUICK_HABITS = ['Walk 30 min', 'Journal 10 min', 'Sleep by 11pm', 'Stretch 15 min'];
+const NARRATION_SCRIPTS: Record<ScreenId, string> = {
+  welcome:
+    "Welcome to Zenith Focus! In five quick steps, we'll build your personal Life Wheel and daily growth system. Enter your name if you'd like a personal greeting.",
+  'focus-intro':
+    'Deep Focus comes first. This is your distraction-free study or work time, starting comfortable today and growing gently over thirty and sixty days.',
+  focus:
+    'Pick your best time for Deep Focus, set a realistic daily starting goal, and choose the growth pace that feels right for you.',
+  'body-mind-intro':
+    'Strong focus runs on steady energy. Simple workout and meditation anchors keep your body strong and your mind clear before deep work begins.',
+  'body-mind':
+    'Choose whether you want a daily workout and meditation anchor, and pick the times that fit your day. You can skip either one anytime.',
+  'protocols-intro':
+    'Daily Protocols turn big goals into simple daily checkboxes. These small non-negotiable actions directly power the Growth side of your Life Wheel.',
+  protocols:
+    'Type your own daily protocols or tap any quick suggestion below to build your daily checklist.',
+  'habits-intro':
+    'Daily Habits build long-term consistency across weeks and months, turning small actions into who you are.',
+  habits:
+    'Pick or add the daily habits you want to track every month inside your Habits tab.',
+  family:
+    'Last step: protect daily Family Time for the people who matter most, then hit Launch to bring your Life Wheel to life!',
+};
+
+const RECONFIGURE_NARRATION_SCRIPTS: Partial<Record<ScreenId, string>> = {
+  welcome:
+    "Let's update your Life Wheel. Adjust your focus goal, routines, protocols, or habits — your progress stays safe.",
+  'focus-intro': 'Update your Deep Focus schedule and growth goal.',
+  'body-mind-intro': 'Adjust your Workout and Meditation anchors.',
+  'protocols-intro': 'Edit your Daily Protocols.',
+  'habits-intro': 'Update your Daily Habits.',
+  family:
+    'Last step: update your daily Family Time, then save your changes to refresh your Life Wheel. All your progress stays safe.',
+};
+
+const QUICK_PROTOCOLS = [
+  'Read 20 pages',
+  'Drink 4L water',
+  'Plan top 3 tasks',
+  'No phone first hour',
+  'Zero social media till 12pm',
+  'Deep work 90 min',
+  'Review daily goals',
+  'No sugar today',
+  'Clean desk before sleep',
+  'Write 3 daily wins',
+];
+const QUICK_HABITS = [
+  'Walk 30 min',
+  'Journal 10 min',
+  'Sleep by 11pm',
+  'Stretch 15 min',
+  'Meditate 10 min',
+  'Cold shower',
+  'Wake up by 6am',
+  'Practice coding 1h',
+  'No screens 30m before bed',
+  '10,000 steps',
+];
 
 const SCREENS: ScreenDef[] = [
   { id: 'welcome', chapter: 0, isIntro: true },
@@ -168,6 +233,44 @@ const getCleanInitialName = (raw?: string): string => {
   return t;
 };
 
+const parse12hTo24h = (raw?: string): string | null => {
+  const clean = (raw || '').trim().toLowerCase();
+  if (!clean) return null;
+  const m12 = clean.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/);
+  if (m12) {
+    let h = parseInt(m12[1], 10);
+    const m = m12[2] ? parseInt(m12[2], 10) : 0;
+    if (m12[3] === 'pm' && h < 12) h += 12;
+    if (m12[3] === 'am' && h === 12) h = 0;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  const m24 = clean.match(/^(\d{1,2}):(\d{2})$/);
+  if (m24) return `${m24[1].padStart(2, '0')}:${m24[2]}`;
+  return null;
+};
+
+const ROUTINE_TITLES = new Set([
+  'daily meditation',
+  'workout session',
+  'deep focus session',
+  'family time',
+]);
+
+const isRoutineProtocolText = (text: string): boolean => {
+  const base = text.replace(/\s*\(\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*\)\s*$/i, '').trim().toLowerCase();
+  return base === 'daily meditation' || base === 'workout session' || base === 'family time';
+};
+
+const readStoredOnboardingDefaults = () => {
+  try {
+    const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+
 interface IntroCardProps {
   content: IntroContent;
   isLight: boolean;
@@ -249,6 +352,14 @@ const ItemPickerSection: React.FC<ItemPickerSectionProps> = ({
   isLight,
 }) => {
   const isAdded = (label: string) => items.some((x) => x.toLowerCase() === label.toLowerCase());
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 220);
+    return () => window.clearTimeout(id);
+  }, []);
 
   return (
     <div className="space-y-4">
@@ -264,19 +375,31 @@ const ItemPickerSection: React.FC<ItemPickerSectionProps> = ({
 
       <div className={`p-5 rounded-2xl border space-y-4 ${isLight ? 'bg-zinc-50 border-zinc-200' : 'bg-[#1a1613] border-white/10'}`}>
         {/* Custom input */}
-        <div className="flex gap-2">
+        <div
+          className="flex gap-2 relative z-10 pointer-events-auto"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
           <input
+            ref={inputRef}
             type="text"
             value={inputValue}
             onChange={(e) => onInputChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
+                e.stopPropagation();
                 onAdd(inputValue, true);
+              } else if (e.key !== 'Escape') {
+                e.stopPropagation();
               }
             }}
             placeholder={inputPlaceholder}
-            className={`flex-1 border rounded-xl px-3.5 py-2.5 text-sm outline-none ${
+            style={{
+              WebkitAppRegion: 'no-drag',
+              userSelect: 'text',
+              WebkitUserSelect: 'text',
+            } as React.CSSProperties}
+            className={`flex-1 relative z-10 pointer-events-auto select-text border rounded-xl px-3.5 py-2.5 text-sm outline-none ${
               isLight
                 ? 'bg-white border-zinc-300 text-zinc-900 placeholder:text-zinc-400 focus:border-[#FF5B1F]'
                 : 'bg-black/35 border-white/10 focus:border-[#FF5B1F]/60 text-white placeholder:text-zinc-500'
@@ -285,7 +408,8 @@ const ItemPickerSection: React.FC<ItemPickerSectionProps> = ({
           <button
             type="button"
             onClick={() => onAdd(inputValue, true)}
-            className="px-4 py-2.5 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-bold cursor-pointer transition-colors"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className="px-4 py-2.5 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-bold cursor-pointer transition-colors relative z-10 pointer-events-auto"
             aria-label={`Add ${title}`}
           >
             <Plus size={15} />
@@ -297,7 +421,7 @@ const ItemPickerSection: React.FC<ItemPickerSectionProps> = ({
           <div className={`text-[10px] font-mono uppercase tracking-wider ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
             Quick suggestions — tap to toggle
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto no-scrollbar pr-0.5">
             {suggestions.map((suggestion) => {
               const selected = isAdded(suggestion);
               return (
@@ -371,19 +495,108 @@ const ItemPickerSection: React.FC<ItemPickerSectionProps> = ({
   );
 };
 
-export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, onComplete, isLight = false }) => {
+export const OnboardingView: React.FC<OnboardingViewProps> = ({
+  currentStats,
+  onComplete,
+  isLight = false,
+  isReconfigure = false,
+  onCancel,
+}) => {
   const [screenIndex, setScreenIndex] = useState(0);
   const currentScreen = SCREENS[screenIndex];
   const chapter = currentScreen.chapter;
 
+  // Built-in card Narrator (default ON, persisted in localStorage)
+  const [narratorOn, setNarratorOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(NARRATOR_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const hasMountedNarratorRef = useRef(false);
+
+  useEffect(() => {
+    if (!narratorOn) {
+      stopZeincySpeech();
+      hasMountedNarratorRef.current = true;
+      return;
+    }
+    const script =
+      (isReconfigure && RECONFIGURE_NARRATION_SCRIPTS[currentScreen.id]) ||
+      NARRATION_SCRIPTS[currentScreen.id];
+    if (!script) return;
+    stopZeincySpeech();
+    const delayMs = hasMountedNarratorRef.current ? 200 : 350;
+    hasMountedNarratorRef.current = true;
+    const timer = window.setTimeout(() => {
+      speakZeincy(script);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [currentScreen.id, narratorOn, isReconfigure]);
+
+  useEffect(() => {
+    return () => {
+      stopZeincySpeech();
+    };
+  }, []);
+
+  const toggleNarrator = () => {
+    setNarratorOn((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NARRATOR_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      if (!next) {
+        stopZeincySpeech();
+      }
+      return next;
+    });
+  };
+
+  const existingPlanner = useMemo(() => (isReconfigure ? readStoredOnboardingDefaults() : null), [isReconfigure]);
+  const existingPlanArr: any[] = Array.isArray(existingPlanner?.plan) ? existingPlanner.plan : [];
+  const findRoutineTime = (title: string, fallback: string): { found: boolean; time: string } => {
+    const match = existingPlanArr.find((p) => String(p?.title || '').trim().toLowerCase() === title.toLowerCase());
+    if (!match) return { found: false, time: fallback };
+    return { found: true, time: parse12hTo24h(match.time) || fallback };
+  };
+  const existingAxesSet = useMemo(() => {
+    const arr = Array.isArray(existingPlanner?.lifeWheel) ? existingPlanner.lifeWheel : [];
+    return new Set(arr.map((a: any) => String(a?.id || '').toLowerCase()));
+  }, [existingPlanner]);
+
+  useEffect(() => {
+    if (!isReconfigure || !onCancel) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stopZeincySpeech();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isReconfigure, onCancel]);
+
   // User display name (for personal dashboard greeting)
   const [displayName, setDisplayName] = useState<string>(() =>
-    getCleanInitialName(currentStats.userProfile?.name)
+    getCleanInitialName(currentStats.userProfile?.name) || getCleanInitialName(existingPlanner?.name)
   );
 
   // Step 1: Focus (Deep focus time + starting daily goal + daily growth rate)
-  const [focusTime, setFocusTime] = useState<string>('09:00');
-  const [baseline, setBaseline] = useState<number>(75);
+  const [focusTime, setFocusTime] = useState<string>(() =>
+    isReconfigure ? findRoutineTime('Deep Focus Session', '09:00').time : '09:00'
+  );
+  const [baseline, setBaseline] = useState<number>(() => {
+    if (isReconfigure && currentStats.dailyGoalSeconds && currentStats.dailyGoalSeconds > 0) {
+      return Math.max(15, Math.round(currentStats.dailyGoalSeconds / 60));
+    }
+    return 75;
+  });
   const [growthRate, setGrowthRate] = useState<(typeof GROWTH_RATES)[number]>(
     GROWTH_RATES.includes(currentStats.growthRate) ? currentStats.growthRate : 0.01
   );
@@ -417,20 +630,51 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
   );
 
   // Step 2: Body (Workout) & Mind (Meditation)
-  const [wantsWorkout, setWantsWorkout] = useState<boolean>(true);
-  const [workoutTime, setWorkoutTime] = useState<string>('07:00');
-  const [wantsMeditate, setWantsMeditate] = useState<boolean>(true);
-  const [meditateTime, setMeditateTime] = useState<string>('06:30');
+  const [wantsWorkout, setWantsWorkout] = useState<boolean>(() =>
+    isReconfigure && existingAxesSet.size > 0
+      ? existingAxesSet.has('body') || findRoutineTime('Workout Session', '07:00').found
+      : true
+  );
+  const [workoutTime, setWorkoutTime] = useState<string>(() =>
+    isReconfigure ? findRoutineTime('Workout Session', '07:00').time : '07:00'
+  );
+  const [wantsMeditate, setWantsMeditate] = useState<boolean>(() =>
+    isReconfigure && existingAxesSet.size > 0
+      ? existingAxesSet.has('mind') || findRoutineTime('Daily Meditation', '06:30').found
+      : true
+  );
+  const [meditateTime, setMeditateTime] = useState<string>(() =>
+    isReconfigure ? findRoutineTime('Daily Meditation', '06:30').time : '06:30'
+  );
 
   // Step 3: Daily Protocols (Growth) + Step 4: Habits (linked to Habits section)
   const [protocolInput, setProtocolInput] = useState<string>('');
-  const [protocolsList, setProtocolsList] = useState<string[]>(['Read 20 pages', 'Drink 4L water']);
+  const [protocolsList, setProtocolsList] = useState<string[]>(() => {
+    if (isReconfigure && Array.isArray(existingPlanner?.theList)) {
+      const existing = existingPlanner.theList
+        .map((t: any) => String(t?.text || '').trim())
+        .filter((text: string) => text.length > 0 && !isRoutineProtocolText(text));
+      if (existing.length > 0) return existing;
+    }
+    return ['Read 20 pages', 'Drink 4L water'];
+  });
   const [habitInput, setHabitInput] = useState<string>('');
-  const [habitsList, setHabitsList] = useState<string[]>(['Walk 30 min', 'Journal 10 min']);
+  const [habitsList, setHabitsList] = useState<string[]>(() => {
+    if (isReconfigure && Array.isArray(currentStats.habits) && currentStats.habits.length > 0) {
+      return currentStats.habits.map((h) => h.name);
+    }
+    return ['Walk 30 min', 'Journal 10 min'];
+  });
 
   // Step 5: Family
-  const [hasFamily, setHasFamily] = useState<boolean>(true);
-  const [familyTime, setFamilyTime] = useState<string>('20:00');
+  const [hasFamily, setHasFamily] = useState<boolean>(() =>
+    isReconfigure && existingAxesSet.size > 0
+      ? existingAxesSet.has('family') || findRoutineTime('Family Time', '20:00').found
+      : true
+  );
+  const [familyTime, setFamilyTime] = useState<string>(() =>
+    isReconfigure ? findRoutineTime('Family Time', '20:00').time : '20:00'
+  );
 
   const addItem = (
     raw: string,
@@ -496,7 +740,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
   const polygonPoints = activePoints.map((p) => `${p.pt.x.toFixed(1)},${p.pt.y.toFixed(1)}`).join(' ');
 
   const handleFinish = () => {
-    const today = new Date().toISOString().split('T')[0];
+    stopZeincySpeech();
+    const today = getTodayDateString();
     const nowTs = Date.now();
     const finalName = displayName.trim();
 
@@ -563,20 +808,39 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
       const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : {};
       const existingPlan = parsed?.planDate === today && Array.isArray(parsed?.plan) ? parsed.plan : [];
-      const existingPlanTitles = new Set(existingPlan.map((p: any) => String(p.title || '').toLowerCase()));
-      const mergedPlan = [
-        ...existingPlan,
-        ...newPlanBlocks.filter((b) => !existingPlanTitles.has(b.title.toLowerCase())),
-      ];
+      // Non-destructive reconfigure: preserve all user-created plan blocks, cleanly replace previous onboarding/routine entries
+      const nonRoutinePlan = existingPlan.filter(
+        (p: any) =>
+          !String(p?.id || '').startsWith('onboard-plan-') &&
+          !ROUTINE_TITLES.has(String(p?.title || '').trim().toLowerCase())
+      );
+      const mergedPlan = [...nonRoutinePlan, ...newPlanBlocks].sort(
+        (a: any, b: any) => formatTo12h(parse12hTo24h(a.time) || '09:00').mins - formatTo12h(parse12hTo24h(b.time) || '09:00').mins
+      );
 
       const existingProtocols = Array.isArray(parsed?.theList) ? parsed.theList : [];
-      const existingProtocolKeys = new Set(existingProtocols.map((t: any) => String(t.text || '').toLowerCase()));
+      // Preserve completion state on kept custom protocols, replace previous routine protocol entries cleanly
+      const doneByText = new Map<string, boolean>(
+        existingProtocols.map((t: any) => [String(t?.text || '').toLowerCase(), Boolean(t?.done)])
+      );
+      const customKept = existingProtocols.filter(
+        (t: any) =>
+          !String(t?.id || '').startsWith('onboard-proto-') &&
+          !isRoutineProtocolText(String(t?.text || ''))
+      );
+      const customKeptKeys = new Set(customKept.map((t: any) => String(t?.text || '').toLowerCase()));
+      const seenAdded = new Set<string>();
       const addedProtocols = protocolItemsToAdd
-        .filter((name) => !existingProtocolKeys.has(name.toLowerCase()))
+        .filter((name) => {
+          const key = name.toLowerCase();
+          if (customKeptKeys.has(key) || seenAdded.has(key)) return false;
+          seenAdded.add(key);
+          return true;
+        })
         .map((name, idx) => ({
           id: `onboard-proto-${nowTs}-${idx}`,
           text: name,
-          done: false,
+          done: doneByText.get(name.toLowerCase()) || false,
         }));
 
       const nextPlannerState = {
@@ -584,7 +848,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
         name: finalName || getCleanInitialName(parsed?.name) || '',
         planDate: today,
         plan: mergedPlan,
-        theList: [...existingProtocols, ...addedProtocols],
+        theList: [...customKept, ...addedProtocols],
         lifeWheel: activeAxes.map((a) => ({
           id: a.id,
           label: a.label.charAt(0) + a.label.slice(1).toLowerCase(),
@@ -629,7 +893,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
       : currentScreen.isIntro
       ? 'Set It Up'
       : isLastScreen
-      ? 'Launch Zenith'
+      ? isReconfigure
+        ? 'Save Life Wheel'
+        : 'Launch Zenith'
       : 'Next';
 
   const wheelStatusText =
@@ -648,28 +914,70 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto animate-fadeIn font-sans preserve-case-scope transition-colors ${
+      style={{ WebkitAppRegion: 'no-drag', userSelect: 'text', WebkitUserSelect: 'text' } as React.CSSProperties}
+      className={`fixed inset-0 z-[9990] flex items-center justify-center p-4 pt-14 sm:p-6 sm:pt-14 overflow-y-auto animate-fadeIn font-sans preserve-case-scope transition-colors select-text ${
         isLight ? 'bg-[#FAF7F5] text-zinc-900' : 'bg-[#050505] text-white'
       }`}
     >
+      {/* Top-left Narrator ON/OFF toggle (positioned clear of WindowControls drag strip) */}
+      <button
+        type="button"
+        onClick={toggleNarrator}
+        aria-pressed={narratorOn}
+        aria-label={narratorOn ? 'Mute onboarding narrator' : 'Enable onboarding narrator'}
+        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        className={`fixed top-10 left-5 z-[9995] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer backdrop-blur-md ${
+          narratorOn
+            ? isLight
+              ? 'bg-orange-50/90 border-[#FF5B1F]/40 text-[#C2410C] hover:bg-orange-100'
+              : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/40 text-[#FF8A5B] hover:bg-[#FF5B1F]/25'
+            : isLight
+            ? 'bg-white/90 border-zinc-200 text-zinc-500 hover:bg-zinc-100'
+            : 'bg-[#1a1613]/90 border-white/10 text-zinc-400 hover:bg-[#241e1a]'
+        }`}
+      >
+        {narratorOn ? <Volume2 size={14} /> : <VolumeX size={14} />}
+        <span>{narratorOn ? 'Narrator' : 'Muted'}</span>
+      </button>
+
       <div className="max-w-5xl w-full my-auto">
         {/* 5-Chapter Progress Bar (half-filled on intro cards, full on setup cards) */}
-        <div className="flex items-center gap-2 mb-5">
-          {[1, 2, 3, 4, 5].map((s) => {
-            const fillWidth =
-              chapter > s ? '100%' : chapter === s ? (currentScreen.isIntro ? '50%' : '100%') : '0%';
-            return (
-              <div
-                key={s}
-                className={`h-1 flex-1 rounded-full overflow-hidden ${isLight ? 'bg-zinc-200' : 'bg-[#1a1a1a]'}`}
-              >
+        <div className="flex items-center gap-3 mb-5">
+          <div className="flex items-center gap-2 flex-1">
+            {[1, 2, 3, 4, 5].map((s) => {
+              const fillWidth =
+                chapter > s ? '100%' : chapter === s ? (currentScreen.isIntro ? '50%' : '100%') : '0%';
+              return (
                 <div
-                  className="h-full rounded-full bg-[#FF5B1F] shadow-[0_0_12px_rgba(255,91,31,0.55)] transition-all duration-500"
-                  style={{ width: fillWidth }}
-                />
-              </div>
-            );
-          })}
+                  key={s}
+                  className={`h-1 flex-1 rounded-full overflow-hidden ${isLight ? 'bg-zinc-200' : 'bg-[#1a1a1a]'}`}
+                >
+                  <div
+                    className="h-full rounded-full bg-[#FF5B1F] shadow-[0_0_12px_rgba(255,91,31,0.55)] transition-all duration-500"
+                    style={{ width: fillWidth }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          {isReconfigure && onCancel && (
+            <button
+              type="button"
+              onClick={() => {
+                stopZeincySpeech();
+                onCancel();
+              }}
+              aria-label="Cancel reconfigure"
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
+                isLight
+                  ? 'bg-white hover:bg-zinc-100 border-zinc-200 text-zinc-600'
+                  : 'bg-[#1a1613] hover:bg-[#241e1a] border-white/10 text-zinc-300'
+              }`}
+            >
+              <X size={13} />
+              <span>Cancel</span>
+            </button>
+          )}
         </div>
 
         <div
@@ -684,22 +992,25 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
             <AnimatePresence mode="wait">
               <motion.div
                 key={currentScreen.id}
-                initial={{ opacity: 0, y: 12 }}
+                className="pointer-events-auto relative z-10"
+                initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -12 }}
-                transition={{ duration: 0.25, ease: 'easeOut' }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18, ease: 'easeOut' }}
               >
                 {currentScreen.id === 'welcome' && (
                   <div className="space-y-4">
                     <div>
                       <span className={`text-[10px] font-mono uppercase tracking-[0.2em] ${eyebrowClass}`}>
-                        Welcome to Zenith Focus
+                        {isReconfigure ? 'Reconfigure Life Wheel' : 'Welcome to Zenith Focus'}
                       </span>
                       <h1 className={`text-2xl sm:text-3xl font-black tracking-tight mt-1 ${headingClass}`}>
-                        Build your daily growth system
+                        {isReconfigure ? 'Update your daily growth system' : 'Build your daily growth system'}
                       </h1>
                       <p className={`text-xs sm:text-sm mt-1.5 leading-relaxed ${bodyClass}`}>
-                        In 5 quick steps, we’ll explain how each part of the app helps you grow and build your personal Life Wheel.
+                        {isReconfigure
+                          ? 'Adjust your focus goal, routines, protocols, or habits — your progress stays safe.'
+                          : 'In 5 quick steps, we’ll explain how each part of the app helps you grow and build your personal Life Wheel.'}
                       </p>
                     </div>
 
@@ -712,8 +1023,16 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                         type="text"
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Escape') e.stopPropagation();
+                        }}
                         placeholder="What should we call you? (for greetings)"
-                        className={`flex-1 bg-transparent text-xs font-medium outline-none ${
+                        style={{
+                          WebkitAppRegion: 'no-drag',
+                          userSelect: 'text',
+                          WebkitUserSelect: 'text',
+                        } as React.CSSProperties}
+                        className={`flex-1 bg-transparent text-xs font-medium outline-none select-text pointer-events-auto relative z-10 ${
                           isLight ? 'text-zinc-900 placeholder:text-zinc-400' : 'text-white placeholder:text-zinc-500'
                         }`}
                       />
@@ -757,7 +1076,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                       </p>
                     </div>
 
-                    <div className={`p-4 rounded-2xl border flex items-center justify-between gap-4 ${panelClass}`}>
+                    <div className={`p-4 rounded-2xl border space-y-3 ${panelClass}`}>
                       <div className="min-w-0">
                         <div className={`text-sm font-bold flex items-center gap-2 ${headingClass}`}>
                           <span className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${isLight ? 'bg-orange-100 text-[#C2410C]' : 'bg-[#FF5B1F]/15 text-[#FF5B1F]'}`}>
@@ -769,16 +1088,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                           When are you sharpest to study or work?
                         </div>
                       </div>
-                      <input
-                        type="time"
-                        value={focusTime}
-                        onChange={(e) => setFocusTime(e.target.value)}
-                        className={`shrink-0 border rounded-xl px-3 py-2 font-mono text-sm font-bold outline-none cursor-pointer transition-colors ${
-                          isLight
-                            ? 'bg-white border-zinc-300 text-zinc-900 focus:border-[#FF5B1F]'
-                            : 'bg-[#120F0D] border-white/15 focus:border-[#FF5B1F]/60 text-white'
-                        }`}
-                      />
+                      <div className="pl-0 sm:pl-8">
+                        <Time12hPicker value={focusTime} onChange={setFocusTime} compact isLight={isLight} />
+                      </div>
                     </div>
 
                     <div className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${panelClass}`}>
@@ -948,16 +1260,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                         </div>
                       </div>
                       {wantsWorkout && (
-                        <div className={`flex items-center justify-between pt-2 border-t ${dividerClass}`}>
+                        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t ${dividerClass}`}>
                           <span className={`text-xs ${bodyClass}`}>Workout time</span>
-                          <input
-                            type="time"
-                            value={workoutTime}
-                            onChange={(e) => setWorkoutTime(e.target.value)}
-                            className={`shrink-0 border rounded-lg px-2.5 py-1 font-mono text-xs outline-none cursor-pointer ${
-                              isLight ? 'bg-white border-zinc-300 text-zinc-900' : 'bg-[#120F0D] border-white/10 text-white'
-                            }`}
-                          />
+                          <Time12hPicker value={workoutTime} onChange={setWorkoutTime} compact isLight={isLight} />
                         </div>
                       )}
                     </div>
@@ -987,16 +1292,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                         </div>
                       </div>
                       {wantsMeditate && (
-                        <div className={`flex items-center justify-between pt-2 border-t ${dividerClass}`}>
+                        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t ${dividerClass}`}>
                           <span className={`text-xs ${bodyClass}`}>Meditation time</span>
-                          <input
-                            type="time"
-                            value={meditateTime}
-                            onChange={(e) => setMeditateTime(e.target.value)}
-                            className={`shrink-0 border rounded-lg px-2.5 py-1 font-mono text-xs outline-none cursor-pointer ${
-                              isLight ? 'bg-white border-zinc-300 text-zinc-900' : 'bg-[#120F0D] border-white/10 text-white'
-                            }`}
-                          />
+                          <Time12hPicker value={meditateTime} onChange={setMeditateTime} compact isLight={isLight} />
                         </div>
                       )}
                     </div>
@@ -1075,16 +1373,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ currentStats, on
                         </div>
                       </div>
                       {hasFamily && (
-                        <div className={`flex items-center justify-between pt-3 border-t ${dividerClass}`}>
+                        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t ${dividerClass}`}>
                           <span className={`text-xs ${bodyClass}`}>Adds to Family wheel &amp; Protocols</span>
-                          <input
-                            type="time"
-                            value={familyTime}
-                            onChange={(e) => setFamilyTime(e.target.value)}
-                            className={`shrink-0 border rounded-lg px-3 py-1.5 font-mono text-sm outline-none cursor-pointer ${
-                              isLight ? 'bg-white border-zinc-300 text-zinc-900' : 'bg-[#120F0D] border-white/10 text-white'
-                            }`}
-                          />
+                          <Time12hPicker value={familyTime} onChange={setFamilyTime} compact isLight={isLight} />
                         </div>
                       )}
                     </div>

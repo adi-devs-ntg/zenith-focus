@@ -8,6 +8,7 @@ import {
   Flame,
   ListTodo,
   Plus,
+  Settings2,
   Target,
   Trash2,
   TrendingUp,
@@ -25,6 +26,7 @@ interface NotAnotherPlannerProps {
   onAddTask?: (task: Omit<Task, 'id' | 'totalTimeSpent' | 'completed'>) => void;
   onStartFocus?: () => void;
   onStreakChange?: (delta: 1 | -1) => void;
+  onReconfigureLifeWheel?: () => void;
   isBlackText?: boolean;
 }
 
@@ -106,6 +108,8 @@ interface PlannerState {
   theList: ListItem[];
   oneLine: string;
   lifeWheel: LifeArea[];
+  planByDate?: Record<string, PlanItem[]>;
+  updatedAt?: number;
 }
 
 const STORAGE_KEY = 'zenith_not_another_planner_v2';
@@ -182,12 +186,18 @@ const loadPlannerState = (): PlannerState => {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_STATE, planDate: today, plan: [] };
     const parsed = JSON.parse(raw);
-    const loadedPlan = getPlanForDate(parsed?.plan, parsed?.planDate, today);
+    const basePlan = getPlanForDate(parsed?.plan, parsed?.planDate, today);
+    const queuedForToday = Array.isArray(parsed?.planByDate?.[today]) ? parsed.planByDate[today] : [];
+    const seenKeys = new Set(basePlan.map((p: any) => `${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`));
+    const mergedPlan = [
+      ...basePlan,
+      ...queuedForToday.filter((p: any) => !seenKeys.has(`${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`)),
+    ];
     return {
       ...DEFAULT_STATE,
       ...parsed,
       planDate: today,
-      plan: Array.isArray(loadedPlan) ? loadedPlan : [],
+      plan: mergedPlan,
       theList: Array.isArray(parsed?.theList) ? parsed.theList : [],
       lifeWheel:
         Array.isArray(parsed?.lifeWheel) && parsed.lifeWheel.length >= 1
@@ -298,8 +308,9 @@ const parseTimeToMinutes = (timeStr: string): number => {
 const LifeWheelCard: React.FC<{
   areas: LifeArea[];
   onCycleScore: (id: string) => void;
+  onReconfigure?: () => void;
   isLight?: boolean;
-}> = ({ areas, onCycleScore, isLight = false }) => {
+}> = ({ areas, onCycleScore, onReconfigure, isLight = false }) => {
   const size = 280;
   const cx = size / 2;
   const cy = size / 2;
@@ -339,7 +350,24 @@ const LifeWheelCard: React.FC<{
             Life Wheel
           </h2>
         </div>
-        <span className={`text-[11px] font-mono tabular-nums ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>avg {avg}</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`text-[11px] font-mono tabular-nums ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>avg {avg}</span>
+          {onReconfigure && (
+            <button
+              type="button"
+              onClick={onReconfigure}
+              title="Reconfigure Life Wheel"
+              aria-label="Reconfigure Life Wheel"
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                isLight
+                  ? 'text-zinc-500 hover:text-[#FF5B1F] hover:bg-black/[0.05]'
+                  : 'text-zinc-400 hover:text-[#FF8A5B] hover:bg-white/[0.07]'
+              }`}
+            >
+              <Settings2 size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex-1 flex items-center justify-center min-h-0">
@@ -494,6 +522,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   onAddTask,
   onStartFocus,
   onStreakChange,
+  onReconfigureLifeWheel,
   isBlackText = false,
 }) => {
   const isLight = Boolean(isBlackText);
@@ -512,17 +541,36 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   const [state, setState] = useState<PlannerState>(loadPlannerState);
   const [entryModalMode, setEntryModalMode] = useState<PlannerEntryMode | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const didMountPersistRef = useRef(false);
+  const skipNextPersistEmitRef = useRef(false);
 
   useEffect(() => {
+    if (!didMountPersistRef.current) {
+      didMountPersistRef.current = true;
+      return;
+    }
+    const fromExternal = skipNextPersistEmitRef.current;
+    skipNextPersistEmitRef.current = false;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, planDate: getTodayDateString() }));
+      const payload = fromExternal
+        ? { ...state, planDate: getTodayDateString() }
+        : { ...state, planDate: getTodayDateString(), updatedAt: Date.now() };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage errors
+    }
+    if (!fromExternal) {
+      window.dispatchEvent(new CustomEvent('zenith-planner-updated', { detail: { fromPlanner: true } }));
     }
   }, [state]);
 
   useEffect(() => {
-    const syncFromStorage = () => setState(loadPlannerState());
+    const syncFromStorage = (e: Event) => {
+      if ((e as CustomEvent)?.detail?.fromPlanner) return;
+      skipNextPersistEmitRef.current = true;
+      setState(loadPlannerState());
+      setStreakDaysMap(readStreakDaysMap());
+    };
     window.addEventListener('zenith-planner-updated', syncFromStorage);
     return () => window.removeEventListener('zenith-planner-updated', syncFromStorage);
   }, []);
@@ -693,12 +741,14 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
       const nextMap = { ...map, [todayStr]: true };
       try { localStorage.setItem(STREAK_DAYS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
       setStreakDaysMap(nextMap);
+      window.dispatchEvent(new CustomEvent('zenith-planner-updated', { detail: { fromPlanner: true } }));
       onStreakChangeRef.current(1);
     } else if (!allStreakCriteriaMet && alreadyAwarded) {
       const nextMap = { ...map };
       delete nextMap[todayStr];
       try { localStorage.setItem(STREAK_DAYS_STORAGE_KEY, JSON.stringify(nextMap)); } catch {}
       setStreakDaysMap(nextMap);
+      window.dispatchEvent(new CustomEvent('zenith-planner-updated', { detail: { fromPlanner: true } }));
       onStreakChangeRef.current(-1);
     }
   }, [allStreakCriteriaMet, todayStr]);
@@ -816,9 +866,11 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   }, [validSessions]);
 
   const persistAndNotify = (nextState: PlannerState) => {
-    setState(nextState);
+    const stamped = { ...nextState, planDate: getTodayDateString(), updatedAt: Date.now() };
+    skipNextPersistEmitRef.current = true;
+    setState(stamped);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...nextState, planDate: getTodayDateString() }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stamped));
     } catch {
       // ignore storage errors
     }
@@ -1618,6 +1670,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
               <LifeWheelCard
                 areas={liveLifeWheel}
                 isLight={isLight}
+                onReconfigure={onReconfigureLifeWheel}
                 onCycleScore={(id) => {
                   // Auto-calculated live axes ignore manual override
                   if (id === 'focus' || id === 'work' || (id === 'habits' && realHabitsTotal > 0)) return;
