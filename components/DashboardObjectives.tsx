@@ -1,10 +1,18 @@
 import React, { useState } from 'react';
-import { Task } from '../types';
+import { Task, ScheduledItem } from '../types';
 import { Plus, Check, Play, X, GripVertical, Maximize2, Zap, Clock } from 'lucide-react';
 import { Reorder } from 'framer-motion';
 import { getGlassStyles } from '../utils/glass';
 import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
 import { NewObjectiveModal } from './NewObjectiveModal';
+
+export interface PlannedObjectiveItem {
+  id: string;
+  title: string;
+  time?: string;
+  meta?: string;
+  durationMinutes: number;
+}
 
 interface DashboardObjectivesProps {
   tasks: Task[];
@@ -18,6 +26,12 @@ interface DashboardObjectivesProps {
   onDeleteTask: (id: string) => void;
   onOpenCustomTimer: (taskId: string) => void; 
   isSessionActive?: boolean;
+  scheduledItems?: ScheduledItem[];
+  onUpdateSchedule?: (items: ScheduledItem[]) => void;
+  onStartScheduledItem?: (item: ScheduledItem) => void;
+  plannedObjectives?: PlannedObjectiveItem[];
+  onStartPlannedObjective?: (item: PlannedObjectiveItem) => void;
+  onCompletePlannedObjective?: (id: string) => void;
   onToggleHabitWidget?: () => void;
   isBlackText?: boolean;
   glassLevel?: number;
@@ -36,7 +50,7 @@ const getPriorityBadgeClass = (priority: Task['priority'], isBlackText?: boolean
 };
 
 const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
-  tasks, activeTaskId, onToggleTask, onAddTask, onStartFocus, isActive, onReorderTasks, onDeleteTask, isSessionActive, onToggleHabitWidget, isBlackText, glassLevel = 1, sessionContext
+  tasks, activeTaskId, onToggleTask, onAddTask, onStartFocus, isActive, onReorderTasks, onDeleteTask, isSessionActive, scheduledItems, onUpdateSchedule, onStartScheduledItem, plannedObjectives = [], onStartPlannedObjective, onCompletePlannedObjective, onToggleHabitWidget, isBlackText, glassLevel = 1, sessionContext
 }) => {
   const { cardStyle, activeCardStyle } = getGlassStyles(glassLevel, isBlackText);
   const [isAdding, setIsAdding] = useState(false);
@@ -44,6 +58,7 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
   // Preserve manual drag ordering while keeping active vs finished streams cleanly separated.
   const activeTasks = getPendingObjectives(tasks);
   const finishedTasks = getFinishedObjectives(tasks);
+  const totalActiveCount = activeTasks.length + plannedObjectives.length;
   const activeObjective = activeTaskId ? activeTasks.find(t => t.id === activeTaskId) : undefined;
   const isFocusingObjective = Boolean(isSessionActive && activeObjective);
 
@@ -138,7 +153,7 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
             <div className="flex items-center gap-2">
               <span className={`w-1.5 h-1.5 rounded-full ${!isBlackText ? 'bg-[#FF5B1F] shadow-[0_0_6px_rgba(255,91,31,0.75)]' : 'bg-orange-600'}`} />
               <span className={`font-heading text-[17px] leading-none uppercase ${!isBlackText ? 'text-zinc-100' : 'text-slate-900'}`}>
-                {activeTasks.length} Active {activeTasks.length === 1 ? 'Stream' : 'Streams'}
+                {totalActiveCount} Active {totalActiveCount === 1 ? 'Stream' : 'Streams'}
               </span>
             </div>
           )}
@@ -205,7 +220,82 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
               </Reorder.Group>
             )}
 
-            {activeTasks.length === 0 && (
+            {!isFocusingObjective && plannedObjectives.length > 0 && (
+              <div className={`space-y-2.5 ${activeTasks.length > 0 ? 'mt-2.5' : ''}`}>
+                {plannedObjectives.map(item => {
+                  const pillClass = !isBlackText
+                    ? 'bg-transparent border-white/10 text-zinc-300'
+                    : 'bg-black/[0.05] border-black/10 text-zinc-700';
+                  return (
+                    <div
+                      key={`plan:${item.id}`}
+                      style={cardStyle}
+                      className="relative border p-3.5 transition-all duration-150 select-none rounded-2xl group"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 flex-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => onCompletePlannedObjective?.(item.id)}
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              !isBlackText
+                                ? 'border-white/25 hover:border-[#FF5B1F] hover:bg-[#FF5B1F]/20 text-transparent hover:text-[#FF8A5B]'
+                                : 'border-black/25 hover:border-orange-500 hover:bg-orange-500/15 text-transparent hover:text-orange-600'
+                            }`}
+                            title="Mark done in Today's Plan"
+                            aria-label={`Mark ${item.title} done`}
+                          >
+                            <Check size={10} strokeWidth={3} />
+                          </button>
+
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <span
+                              className={`text-xs font-semibold truncate ${
+                                !isBlackText ? 'text-zinc-200' : 'text-zinc-800'
+                              }`}
+                            >
+                              {item.title}
+                            </span>
+                            <div className="flex items-center gap-1.5 mt-1 overflow-hidden flex-wrap">
+                              <span className="text-[10px] px-2 py-0.5 rounded-full border font-medium bg-[#FF5B1F]/12 border-[#FF5B1F]/30 text-[#FF8A5B]">
+                                From Plan
+                              </span>
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full border font-mono ${pillClass}`}>
+                                {item.durationMinutes || 45}m
+                              </span>
+                              {item.time && (
+                                <span
+                                  className={`text-[10px] font-mono tracking-wider uppercase whitespace-nowrap flex items-center gap-1 px-2 py-0.5 rounded-full border ${pillClass}`}
+                                >
+                                  <Clock size={10} />
+                                  <span>{item.time}</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onStartPlannedObjective?.(item)}
+                            disabled={isActive}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 bg-[#FF5B1F] text-white hover:bg-[#FF7138] shadow-[0_0_12px_rgba(255,91,31,0.35)] ${
+                              isActive ? 'opacity-30 cursor-not-allowed' : ''
+                            }`}
+                          >
+                            <Play size={11} fill="currentColor" />
+                            <span>Focus</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {totalActiveCount === 0 && (
               <div className="h-[80px] border border-dashed border-white/10 flex items-center justify-center mb-8">
                 <span className="text-[10px] text-gray-600 font-bold uppercase tracking-widest">No Active Streams</span>
               </div>
@@ -268,6 +358,9 @@ const DashboardObjectivesComponent: React.FC<DashboardObjectivesProps> = ({
         isOpen={Boolean(isAdding && !isFocusingObjective)}
         onClose={() => setIsAdding(false)}
         onAddTask={onAddTask}
+        scheduledItems={scheduledItems}
+        onUpdateSchedule={onUpdateSchedule}
+        onStartScheduledItem={onStartScheduledItem}
       />
     </div>
   );

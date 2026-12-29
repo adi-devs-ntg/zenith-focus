@@ -7,6 +7,7 @@ import {
   Compass,
   Flame,
   ListTodo,
+  Plus,
   Target,
   Trash2,
   TrendingUp,
@@ -15,6 +16,8 @@ import {
 import { Task, UserStats } from '../types';
 import { getTodayDateString } from '../utils/storage';
 import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
+import { format12h, formatCompact12h } from './Time12hPicker';
+import { PlannerEntryModal, type PlannerEntryMode, type PlannerEntrySubmitPayload } from './PlannerEntryModal';
 
 interface NotAnotherPlannerProps {
   stats?: UserStats;
@@ -507,8 +510,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     : 'bg-white/[0.04] border border-white/[0.07] focus:border-[#FF5B1F]/50 text-white placeholder:text-zinc-500';
 
   const [state, setState] = useState<PlannerState>(loadPlannerState);
-  const [planInput, setPlanInput] = useState('');
-  const [listInput, setListInput] = useState('');
+  const [entryModalMode, setEntryModalMode] = useState<PlannerEntryMode | null>(null);
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -703,10 +705,24 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
 
   const topObjectives = useMemo(() => {
     const weight: Record<string, number> = { high: 3, medium: 2, low: 1 };
-    return [...pendingObjs]
+    const existingNorm = new Set(pendingObjs.map((t) => t.title.toLowerCase().replace(/\s+/g, ' ').trim()));
+    const planObjs = state.plan
+      .filter((item) => !item.done && Boolean(item.isObjective) && item.title.trim().length > 0)
+      .filter((item) => !existingNorm.has(item.title.toLowerCase().replace(/\s+/g, ' ').trim()))
+      .map((item) => {
+        const durMatch = String(item.meta || '').match(/(\d+)\s*m\b/i);
+        return {
+          id: `plan:${item.id}`,
+          title: item.title,
+          completed: false,
+          priority: 'medium' as const,
+          defaultDuration: durMatch ? parseInt(durMatch[1], 10) : 45,
+        };
+      });
+    return [...pendingObjs, ...planObjs]
       .sort((a, b) => (weight[b.priority] || 2) - (weight[a.priority] || 2))
       .slice(0, 3);
-  }, [pendingObjs]);
+  }, [pendingObjs, state.plan]);
 
   const weeklyFocus = useMemo(() => {
     const days: { dateKey: string; label: string; secs: number; durationLabel: string; isToday: boolean; earnedStreak: boolean }[] = [];
@@ -799,21 +815,75 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     };
   }, [validSessions]);
 
-  const handleAddPlan = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!planInput.trim()) return;
-    const next = [...state.plan, { id: `p-${Date.now()}`, ...parseQuickLine(planInput), done: false }].sort(
-      (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
-    );
-    update({ plan: next });
-    setPlanInput('');
+  const persistAndNotify = (nextState: PlannerState) => {
+    setState(nextState);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...nextState, planDate: getTodayDateString() }));
+    } catch {
+      // ignore storage errors
+    }
+    window.dispatchEvent(new Event('zenith-planner-updated'));
   };
 
-  const handleAddList = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!listInput.trim()) return;
-    update({ theList: [...state.theList, { id: `l-${Date.now()}`, text: listInput.trim(), done: false }] });
-    setListInput('');
+  const handleSaveEntry = (payload: PlannerEntrySubmitPayload) => {
+    const title = payload.title.charAt(0).toUpperCase() + payload.title.slice(1);
+    const metaParts: string[] = [];
+    if (payload.isObjective) metaParts.push(`${payload.duration}m`);
+    if (payload.isRepeating) metaParts.push('repeats');
+    const meta = metaParts.join(' · ');
+
+    if (payload.mode === 'plan') {
+      const h24 = parseInt(payload.time24.split(':')[0], 10) || 0;
+      const period: DayPart = h24 < 12 ? 'MORNING' : h24 < 17 ? 'AFTERNOON' : 'EVENING';
+      const newItem: PlanItem = {
+        id: `p-${Date.now()}`,
+        time: formatCompact12h(payload.time24),
+        title,
+        meta,
+        period,
+        done: false,
+        isRepeating: payload.isRepeating || undefined,
+        isObjective: payload.isObjective || undefined,
+      };
+      const next = [...state.plan, newItem].sort(
+        (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
+      );
+      persistAndNotify({ ...state, plan: next });
+      return;
+    }
+
+    // Protocol mode
+    const hasTrailingTime = /\(\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*\)\s*$/i.test(title);
+    const text =
+      payload.hasTime && !hasTrailingTime
+        ? `${title} (${formatCompact12h(payload.time24)})`
+        : title;
+    persistAndNotify({
+      ...state,
+      theList: [...state.theList, { id: `l-${Date.now()}`, text, done: false }],
+    });
+
+    if (payload.isObjective && onAddTask) {
+      const norm = title.toLowerCase().replace(/\s+/g, ' ').trim();
+      const exists = (stats?.tasks || []).some(
+        (t) => !t.completed && t.title.toLowerCase().replace(/\s+/g, ' ').trim() === norm
+      );
+      if (!exists) {
+        onAddTask({
+          title,
+          priority: payload.priority,
+          category: 'objective',
+          defaultDuration: payload.duration,
+          isRepeating: payload.isRepeating,
+          color: '#FF5B1F',
+          status: 'todo',
+          subtasks: [],
+          tags: [],
+          scheduledTime: payload.hasTime ? format12h(payload.time24) : undefined,
+          scheduledAlertEnabled: payload.hasTime || undefined,
+        });
+      }
+    }
   };
 
   const greetingName = useMemo(() => {
@@ -1251,14 +1321,18 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
               )}
             </div>
 
-            <form onSubmit={handleAddPlan} className="mt-4 shrink-0">
-              <input
-                value={planInput}
-                onChange={(e) => setPlanInput(e.target.value)}
-                placeholder="Add to today: lunch with Sam 1pm"
-                className={`w-full rounded-xl px-3.5 py-2.5 text-xs outline-none ${inputClass}`}
-              />
-            </form>
+            <button
+              type="button"
+              onClick={() => setEntryModalMode('plan')}
+              className={`mt-4 shrink-0 w-full rounded-xl border border-dashed px-3.5 py-2.5 text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                isLight
+                  ? 'border-black/15 bg-black/[0.02] hover:bg-[#FF5B1F]/10 hover:border-[#FF5B1F]/40 text-zinc-600 hover:text-[#E0480D]'
+                  : 'border-white/15 bg-white/[0.02] hover:bg-[#FF5B1F]/10 hover:border-[#FF5B1F]/40 text-zinc-400 hover:text-[#FF8A5B]'
+              }`}
+            >
+              <Plus size={14} />
+              <span>Add to Today&apos;s Plan</span>
+            </button>
           </section>
 
           {/* RIGHT 8 COLS */}
@@ -1359,7 +1433,17 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                           checked={Boolean(obj.completed)}
                           isLight={isLight}
                           label={`Complete ${obj.title}`}
-                          onClick={() => onToggleTask?.(obj.id)}
+                          onClick={() => {
+                            if (obj.id.startsWith('plan:')) {
+                              const planId = obj.id.slice(5);
+                              persistAndNotify({
+                                ...state,
+                                plan: state.plan.map((p) => (p.id === planId ? { ...p, done: true } : p)),
+                              });
+                              return;
+                            }
+                            onToggleTask?.(obj.id);
+                          }}
                         />
                         <div className="min-w-0 flex-1">
                           <span className={`text-sm font-medium truncate block ${bodyTextClass}`}>
@@ -1517,14 +1601,18 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                   </div>
                 </div>
 
-                <form onSubmit={handleAddList} className="mt-3 shrink-0">
-                  <input
-                    value={listInput}
-                    onChange={(e) => setListInput(e.target.value)}
-                    placeholder="Add a task and press Enter..."
-                    className={`w-full rounded-xl px-3.5 py-2.5 text-xs outline-none ${inputClass}`}
-                  />
-                </form>
+                <button
+                  type="button"
+                  onClick={() => setEntryModalMode('protocol')}
+                  className={`mt-3 shrink-0 w-full rounded-xl border border-dashed px-3.5 py-2.5 text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    isLight
+                      ? 'border-black/15 bg-black/[0.02] hover:bg-[#FF5B1F]/10 hover:border-[#FF5B1F]/40 text-zinc-600 hover:text-[#E0480D]'
+                      : 'border-white/15 bg-white/[0.02] hover:bg-[#FF5B1F]/10 hover:border-[#FF5B1F]/40 text-zinc-400 hover:text-[#FF8A5B]'
+                  }`}
+                >
+                  <Plus size={14} />
+                  <span>Add Protocol</span>
+                </button>
               </section>
 
               <LifeWheelCard
@@ -1544,6 +1632,14 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
           </div>
         </div>
       </div>
+
+      <PlannerEntryModal
+        isOpen={entryModalMode !== null}
+        mode={entryModalMode || 'plan'}
+        isLight={isLight}
+        onClose={() => setEntryModalMode(null)}
+        onSubmit={handleSaveEntry}
+      />
     </div>
   );
 };

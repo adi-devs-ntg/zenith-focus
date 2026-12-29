@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { SHARED_DISTRACTION_LIMIT_MINUTES, isAdultContentDetected } from '../constants';
 import { UserStats, BlockedApp } from '../types';
 import { BlockingType } from '../components/BlockingOverlay';
-import { classifyWindowDistraction, classifyYouTubeVideo, extractSiteLabel, getUrlHostname, isBrowserApp, localClassifyDistraction, markYouTubeVideoAsUsual } from '../utils/gemini';
+import { classifyWindowDistraction, classifyYouTubeVideo, extractSiteLabel, extractYouTubeVideoId, fetchYouTubeOEmbedTitle, getUrlHostname, isBrowserApp, isSearchEnginePage, isYouTubeVideoUrl, localClassifyDistraction, markYouTubeVideoAsUsual } from '../utils/gemini';
 import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
 
 // Match desktop apps ONLY against owner process name (never against browser titles/URLs!)
@@ -37,7 +37,8 @@ const isStickyModal = (type?: BlockingType | null): boolean =>
     type === 'INTERROGATION' ||
     type === 'YOUTUBE_DISTRACTION' ||
     type === 'YOUTUBE_INSTRUCTION' ||
-    type === 'YOUTUBE_USUAL';
+    type === 'YOUTUBE_USUAL' ||
+    type === 'YOUTUBE_UNVERIFIED';
 
 const focusFallbackIfNoFloatingPopup = () => {
     if (!window.electronAPI?.showFloatingPopup) {
@@ -123,18 +124,31 @@ export const useGuardian = (
     const youtubeAcknowledgedRef = useRef<boolean>(false);
     const youtubeGraceRef = useRef<{ title: string; until: number } | null>(null);
     const youtubeDistractionRawTitleRef = useRef<string>('');
+    const youtubeCardUrlRef = useRef<string>('');
     const ytIsDistractionRef = useRef<boolean>(false);
     const usualYouTubeGrantRef = useRef<{ signature: string; until: number } | null>(null);
     const pendingUsualVideoKeyRef = useRef<string>('');
+    const lastYouTubeVideoRef = useRef<{ videoId: string; rawTitle: string } | null>(null);
+    const prevYouTubeRawTitleRef = useRef<string>('');
     const activeWindowRef = useRef<any>(null);
+
+    const getYouTubeVideoKey = (url: string, cleanTitle: string): string => {
+        const videoId = extractYouTubeVideoId(url);
+        return videoId ? `yt:id:${videoId}` : `${(url || '').toLowerCase()}|${cleanTitle.toLowerCase()}`;
+    };
     const handleWindowChangeRef = useRef<(win: any) => void>(() => {});
+    const recheckForegroundWindowRef = useRef<() => void>(() => {});
+    const windowGenRef = useRef<number>(0);
     const lastYouTubeOpenCheckRef = useRef<number>(0);
     const pendingExpiredRef = useRef<{ key: string; appName: string; processId?: number; isBrowser?: boolean } | null>(null);
     const dismissCooldownUntilRef = useRef<Record<string, number>>({});
     const globalDismissCooldownUntilRef = useRef<number>(0);
     const sharedPoolUsedSecondsRef = useRef<number>(Math.max(0, sharedPoolUsedSeconds || 0));
     const onCommitUsageRef = useRef(onCommitUsageSeconds);
-    const DISMISS_COOLDOWN_MS = 3500;
+    const lastDistractionKeyRef = useRef<string>('');
+    const interrogationTargetRef = useRef<{ key: string; host: string; appName: string; processId?: number; isBrowser: boolean } | null>(null);
+    const enforcementRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const DISMISS_COOLDOWN_MS = 1500;
 
     const closeDistractionTarget = (appName: string, processId?: number, isBrowser?: boolean) => {
         if (normalizeAppKey(appName) === 'youtube') {
@@ -208,23 +222,18 @@ export const useGuardian = (
         });
     };
 
-    // Auto-close distracting or expired tab/app if user doesn't respond within 15s (10s for YouTube distraction)
+    // Auto-close distracting or expired tab/app if user doesn't respond (10s for INTERROGATION / YOUTUBE_DISTRACTION, 15s for extendable LIMIT_REACHED)
     useEffect(() => {
+        const isInterrogation = blockingState?.type === 'INTERROGATION';
         const isYtDistraction = blockingState?.type === 'YOUTUBE_DISTRACTION';
         const isExpiredLimit = blockingState?.type === 'LIMIT_REACHED';
-        if (!isYtDistraction && !isExpiredLimit) return;
+        if (!isInterrogation && !isYtDistraction && !isExpiredLimit) return;
         const timeoutMs = isExpiredLimit && !blockingState?.isQuotaExhausted ? 15000 : 10000;
         const timer = setTimeout(() => {
             const current = blockingStateRef.current;
             if (!current) return;
-            if (current.type === 'YOUTUBE_DISTRACTION') {
-                setBlockingState(null);
-                window.electronAPI?.closeYouTubeTab?.();
-            } else if (current.type === 'LIMIT_REACHED') {
-                if (!closePendingExpired() && normalizeAppKey(current.appName) === 'youtube') {
-                    window.electronAPI?.closeYouTubeTab?.();
-                }
-                setBlockingState(null);
+            if (current.type === 'INTERROGATION' || current.type === 'YOUTUBE_DISTRACTION' || current.type === 'LIMIT_REACHED') {
+                handleIgnore();
             }
         }, timeoutMs);
         return () => clearTimeout(timer);
@@ -283,7 +292,7 @@ export const useGuardian = (
             youtubeDistractionRawTitleRef.current = '';
             inFlightSignatureRef.current = '';
             const overrideSig = current
-                ? `${(current.winUrl || '').toLowerCase()}|${(current.winTitle || '').toLowerCase()}`
+                ? getYouTubeVideoKey(current.winUrl || '', current.winTitle || '')
                 : pendingUsualVideoKeyRef.current;
             usualYouTubeGrantRef.current = {
                 signature: overrideSig,
@@ -344,6 +353,7 @@ export const useGuardian = (
         // Remove from lockout & clear any pending expiry close prompt
         delete lockedOutAppsRef.current[key];
         pendingExpiredRef.current = null;
+        interrogationTargetRef.current = null;
 
         setRewardAllowList(prev => [
             ...prev.filter(r => normalizeAppKey(r.appName) !== key),
@@ -355,29 +365,205 @@ export const useGuardian = (
     useEffect(() => {
         if (!window.electronAPI?.onWindowChanged) return;
 
-        const handleWindowChange = (win: any) => {
-            if (!win) return;
+        const isYouTubeModalType = (type?: BlockingType): boolean =>
+            type === 'YOUTUBE_DISTRACTION' ||
+            type === 'YOUTUBE_INSTRUCTION' ||
+            type === 'YOUTUBE_USUAL' ||
+            type === 'YOUTUBE_UNVERIFIED';
 
-            activeWindowRef.current = win;
-            setActiveWindow(win);
+        const isZenithWindow = (w: any): boolean => {
+            if (!w) return false;
+            const t = (w.title || '').toLowerCase();
+            const a = (w.owner?.name || '').toLowerCase();
+            const u = (w.url || '').toLowerCase();
+            const full = `${t} ${a} ${u}`;
+            return full.includes('zenith focus') || a.includes('electron') || t.includes('zenith');
+        };
+
+        const isDesktopOrShellWindow = (w: any): boolean => {
+            if (!w) return true;
+            const t = (w.title || '').trim().toLowerCase();
+            const a = (w.owner?.name || '').trim().toLowerCase();
+            const u = (w.url || '').trim();
+            if (!t && !u && (!a || a === 'explorer' || a === 'windows explorer' || a === 'explorer.exe')) {
+                return true;
+            }
+            return t === 'program manager' || t === 'task switching' || t === 'windows default lock screen';
+        };
+
+        const isSameWindowTarget = (a: any, b: any): boolean => {
+            if (!a || !b) return false;
+            if (a.id != null && b.id != null && a.id !== b.id) return false;
+            if ((a.owner?.processId ?? null) !== (b.owner?.processId ?? null)) return false;
+            if ((a.title || '') !== (b.title || '')) return false;
+            if ((a.url || '') !== (b.url || '')) return false;
+            return true;
+        };
+
+        const matchesActiveInterrogationTarget = (w: any): boolean => {
+            const target = interrogationTargetRef.current;
+            if (!target || !w) return false;
+            const winIsBrowser = isBrowserApp(w.owner?.name || '');
+            if (target.isBrowser || winIsBrowser) {
+                const winHost = getUrlHostname(w.url || '');
+                if (target.host && winHost) {
+                    return (
+                        winHost === target.host ||
+                        winHost.endsWith(`.${target.host}`) ||
+                        target.host.endsWith(`.${winHost}`)
+                    );
+                }
+                if (target.host && !winHost) {
+                    return (w.title || '').toLowerCase().includes(target.key);
+                }
+                return (
+                    (w.owner?.name || '').toLowerCase() === target.appName &&
+                    (w.title || '').toLowerCase().includes(target.key)
+                );
+            }
+            if (target.processId != null && w.owner?.processId != null) {
+                return target.processId === w.owner.processId;
+            }
+            return (w.owner?.name || '').toLowerCase() === target.appName;
+        };
+
+        const clearStaleWindowAndPopup = (clearPopup: boolean) => {
+            activeWindowRef.current = null;
+            setActiveWindow(null);
+            ytIsDistractionRef.current = false;
+            setIsProductiveYouTube(false);
+            inFlightSignatureRef.current = '';
+            windowGenRef.current += 1;
+            if (clearPopup) {
+                youtubeDistractionRawTitleRef.current = '';
+                youtubeCardUrlRef.current = '';
+                lastYouTubeVideoRef.current = null;
+                prevYouTubeRawTitleRef.current = '';
+                interrogationTargetRef.current = null;
+                setBlockingState(null);
+            }
+        };
+
+        const isStillActiveTarget = async (expectedWin: any, gen: number): Promise<boolean> => {
+            if (windowGenRef.current !== gen) return false;
+            try {
+                const freshWin = await window.electronAPI?.getActiveWindow?.();
+                if (windowGenRef.current !== gen) return false;
+                if (!freshWin || isZenithWindow(freshWin) || isDesktopOrShellWindow(freshWin)) {
+                    clearStaleWindowAndPopup(isYouTubeModalType(blockingStateRef.current?.type) || !isStickyModal(blockingStateRef.current?.type));
+                    return false;
+                }
+                if (!isSameWindowTarget(expectedWin, freshWin)) {
+                    return false;
+                }
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        const recheckForegroundWindow = () => {
+            if (Date.now() < globalDismissCooldownUntilRef.current) return;
+            window.electronAPI?.getActiveWindow?.().then((freshWin) => {
+                if (Date.now() < globalDismissCooldownUntilRef.current) return;
+                if (!freshWin || isDesktopOrShellWindow(freshWin)) {
+                    clearStaleWindowAndPopup(true);
+                    return;
+                }
+                if (isZenithWindow(freshWin)) {
+                    const currentType = blockingStateRef.current?.type;
+                    if (isYouTubeModalType(currentType)) {
+                        window.electronAPI?.isYouTubeOpen?.().then((stillOpen) => {
+                            if (!stillOpen) {
+                                youtubeAcknowledgedRef.current = false;
+                                clearStaleWindowAndPopup(true);
+                            }
+                        }).catch(() => {});
+                        return;
+                    }
+                    // Keep active INTERROGATION / LIMIT_REACHED open if user focused Zenith to answer it,
+                    // but never keep stale activeWindowRef around for closed tabs.
+                    const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD';
+                    clearStaleWindowAndPopup(!keepSticky);
+                    return;
+                }
+                const activeType = blockingStateRef.current?.type;
+                if (activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED') {
+                    if (matchesActiveInterrogationTarget(freshWin)) {
+                        return;
+                    }
+                    // Foreground moved away from the blocked site/app -> cancel its popup & 10s timer immediately
+                    interrogationTargetRef.current = null;
+                    windowGenRef.current += 1;
+                    inFlightSignatureRef.current = '';
+                    setBlockingState(null);
+                } else if (blockingStateRef.current !== null) {
+                    return;
+                }
+                if (inFlightSignatureRef.current) return;
+                handleWindowChangeRef.current(freshWin);
+            }).catch(() => {});
+        };
+        recheckForegroundWindowRef.current = recheckForegroundWindow;
+
+        const handleWindowChange = (win: any) => {
+            if (!win || isDesktopOrShellWindow(win)) {
+                clearStaleWindowAndPopup(true);
+                return;
+            }
             const title = (win.title || "").toLowerCase();
             const appName = (win.owner?.name || "").toLowerCase();
             const url = (win.url || "").toLowerCase();
-            const fullTargetString = `${title} ${appName} ${url}`;
 
-            // 0. If Zenith Focus itself is focused, do not dismiss an active interrogation!
-            const isZenithApp = fullTargetString.includes('zenith focus') || appName.includes('electron') || title.includes('zenith');
-            if (isZenithApp) {
+            // 0. If Zenith Focus itself is focused, keep active INTERROGATION / LIMIT_REACHED modals open,
+            // but clear stale activeWindowRef so enforcement never re-triggers on a closed tab.
+            if (isZenithWindow(win)) {
+                const currentType = blockingStateRef.current?.type;
+                if (isYouTubeModalType(currentType)) {
+                    window.electronAPI?.isYouTubeOpen?.().then((stillOpen) => {
+                        if (!stillOpen) {
+                            youtubeAcknowledgedRef.current = false;
+                            clearStaleWindowAndPopup(true);
+                        }
+                    }).catch(() => {});
+                    return;
+                }
+                const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD';
+                clearStaleWindowAndPopup(!keepSticky);
                 return;
             }
 
-            // 0.1 If an AI interrogation or YouTube card is currently active on screen, keep it until user interacts.
-            // For YOUTUBE_DISTRACTION, allow re-evaluation if the user switches away from the flagged video.
-            if (isStickyModal(blockingStateRef.current?.type)) {
-                const isSameYoutubeDistraction =
-                    blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' &&
-                    (win.title || '') === youtubeDistractionRawTitleRef.current;
-                if (blockingStateRef.current?.type !== 'YOUTUBE_DISTRACTION' || isSameYoutubeDistraction) {
+            if (!isSameWindowTarget(activeWindowRef.current, win)) {
+                windowGenRef.current += 1;
+            }
+            activeWindowRef.current = win;
+            setActiveWindow(win);
+
+            // 0.1 Keep sticky modals until interaction, EXCEPT:
+            // - re-evaluate immediately if the user switches to a different YouTube video
+            // - immediately dismiss INTERROGATION / LIMIT_REACHED when the user leaves that site/app
+            //   (cancels the old site's 10s auto-close timer so it never fires on the new tab!)
+            const activeType = blockingStateRef.current?.type;
+            if (isStickyModal(activeType)) {
+                const isDynamicYouTubeCard =
+                    activeType === 'YOUTUBE_DISTRACTION' ||
+                    activeType === 'YOUTUBE_USUAL' ||
+                    activeType === 'YOUTUBE_UNVERIFIED';
+                if (isDynamicYouTubeCard) {
+                    const sameTitle = (win.title || '') === youtubeDistractionRawTitleRef.current;
+                    const sameUrl = (win.url || '') === youtubeCardUrlRef.current;
+                    if (sameTitle && sameUrl) {
+                        return;
+                    }
+                } else if (activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED') {
+                    if (matchesActiveInterrogationTarget(win)) {
+                        return;
+                    }
+                    interrogationTargetRef.current = null;
+                    windowGenRef.current += 1;
+                    inFlightSignatureRef.current = '';
+                    setBlockingState(null);
+                } else {
                     return;
                 }
             }
@@ -399,13 +585,24 @@ export const useGuardian = (
             // 2. Strict Productivity Allowlist (never skip browsers; match desktop by process name, web by hostname)
             const isBrowser = isBrowserApp(win.owner?.name || '');
             const allowlistedDesktop = isAllowlistedDesktopApp(appName);
-            const isYouTube = !allowlistedDesktop && (title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be'));
+            const winHost = getUrlHostname(win.url || '');
+            const isYouTubeHost =
+                winHost === 'youtube.com' ||
+                winHost.endsWith('.youtube.com') ||
+                winHost === 'youtu.be' ||
+                winHost.endsWith('.youtu.be');
+            const isYouTube = !allowlistedDesktop && (
+                winHost
+                    ? isYouTubeHost
+                    : !isSearchEnginePage(win.url || '', win.title || '') && title.includes('youtube')
+            );
             if (!isYouTube) {
                 ytIsDistractionRef.current = false;
                 if (
                     blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' ||
                     blockingStateRef.current?.type === 'YOUTUBE_INSTRUCTION' ||
-                    blockingStateRef.current?.type === 'YOUTUBE_USUAL'
+                    blockingStateRef.current?.type === 'YOUTUBE_USUAL' ||
+                    blockingStateRef.current?.type === 'YOUTUBE_UNVERIFIED'
                 ) {
                     setBlockingState(null);
                 }
@@ -423,6 +620,13 @@ export const useGuardian = (
                 allowlistedDesktop || (isBrowser && isAllowlistedWebHost(url))
             );
             if (isProductive) {
+                // Switching to a productive app clears the previous distraction's cooldown
+                // so returning straight back to that distraction re-triggers immediately.
+                if (lastDistractionKeyRef.current) {
+                    delete dismissCooldownUntilRef.current[lastDistractionKeyRef.current];
+                    lastDistractionKeyRef.current = '';
+                }
+                globalDismissCooldownUntilRef.current = 0;
                 setIsProductiveYouTube(false);
                 setBlockingState(null);
                 return;
@@ -436,6 +640,12 @@ export const useGuardian = (
                 const { key, appLimit, appUsed, remainingQuota, isQuotaExhausted } = getAppQuota(detectedName);
                 const now = Date.now();
                 const { dailyGoalMet } = currentState.current;
+
+                // Moving to a different distraction clears the previous app's cooldown
+                if (lastDistractionKeyRef.current && lastDistractionKeyRef.current !== key) {
+                    delete dismissCooldownUntilRef.current[lastDistractionKeyRef.current];
+                }
+                lastDistractionKeyRef.current = key;
 
                 if (now < (dismissCooldownUntilRef.current[key] || 0)) {
                     return;
@@ -452,6 +662,13 @@ export const useGuardian = (
                         }
                     }
                     focusFallbackIfNoFloatingPopup();
+                    interrogationTargetRef.current = {
+                        key,
+                        host: getUrlHostname(win.url || ''),
+                        appName: (win.owner?.name || '').toLowerCase(),
+                        processId: win.owner?.processId,
+                        isBrowser: isBrowserApp(win.owner?.name || ''),
+                    };
                     setBlockingState({
                         type: 'LIMIT_REACHED',
                         appName: detectedName,
@@ -467,11 +684,19 @@ export const useGuardian = (
 
                 const activeGrant = activeGrantsRef.current[key];
                 if (activeGrant && activeGrant.elapsedSeconds < activeGrant.budgetSeconds) {
+                    interrogationTargetRef.current = null;
                     setBlockingState(null);
                     return;
                 }
 
                 focusFallbackIfNoFloatingPopup();
+                interrogationTargetRef.current = {
+                    key,
+                    host: getUrlHostname(win.url || ''),
+                    appName: (win.owner?.name || '').toLowerCase(),
+                    processId: win.owner?.processId,
+                    isBrowser: isBrowserApp(win.owner?.name || ''),
+                };
                 setBlockingState(prev => {
                     if (prev && prev.type === blockType && normalizeAppKey(prev.appName) === key) {
                         return prev;
@@ -500,6 +725,8 @@ export const useGuardian = (
             }
             inFlightSignatureRef.current = signature;
 
+            const requestGen = windowGenRef.current;
+
             if (isYouTube) {
                 if (!youtubeAcknowledgedRef.current) {
                     inFlightSignatureRef.current = '';
@@ -514,14 +741,109 @@ export const useGuardian = (
                     return;
                 }
 
-                classifyYouTubeVideo(win.title || '', activeObj, win.url || '')
-                    .then((ytResult) => {
-                        if (inFlightSignatureRef.current === signature) {
-                            inFlightSignatureRef.current = '';
+                // Stay quiet on search results, homepage, feeds, and channel pages so users can browse freely.
+                // Run usual/unusual pop-ups ONLY once a video page (/watch?v=, /shorts/, youtu.be/) is open.
+                if (!isYouTubeVideoUrl(win.url || '')) {
+                    inFlightSignatureRef.current = '';
+                    ytIsDistractionRef.current = false;
+                    setIsProductiveYouTube(false);
+                    youtubeDistractionRawTitleRef.current = '';
+                    youtubeCardUrlRef.current = '';
+                    lastYouTubeVideoRef.current = null;
+                    prevYouTubeRawTitleRef.current = '';
+                    if (
+                        blockingStateRef.current?.type === 'YOUTUBE_USUAL' ||
+                        blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' ||
+                        blockingStateRef.current?.type === 'YOUTUBE_UNVERIFIED'
+                    ) {
+                        setBlockingState(null);
+                    }
+                    return;
+                }
+
+                // YouTube SPA navigation updates the URL (v=NEW_ID) BEFORE the tab <title>.
+                // Dismiss the previous video's modal immediately on videoId change and resolve the
+                // authoritative title via oEmbed so Video A's title never flashes for Video B.
+                const incomingVideoId = extractYouTubeVideoId(win.url || '') || '';
+                const incomingRawTitle = (win.title || '').trim();
+                const prevVideo = lastYouTubeVideoRef.current;
+                const videoIdChanged = Boolean(incomingVideoId && prevVideo?.videoId && prevVideo.videoId !== incomingVideoId);
+                if (videoIdChanged) {
+                    prevYouTubeRawTitleRef.current = prevVideo!.rawTitle;
+                    lastYouTubeVideoRef.current = { videoId: incomingVideoId, rawTitle: '' };
+                    ytIsDistractionRef.current = false;
+                    setIsProductiveYouTube(false);
+                    youtubeDistractionRawTitleRef.current = '';
+                    youtubeCardUrlRef.current = '';
+                    if (
+                        blockingStateRef.current?.type === 'YOUTUBE_USUAL' ||
+                        blockingStateRef.current?.type === 'YOUTUBE_DISTRACTION' ||
+                        blockingStateRef.current?.type === 'YOUTUBE_UNVERIFIED'
+                    ) {
+                        setBlockingState(null);
+                    }
+                } else if (incomingVideoId && !prevVideo) {
+                    lastYouTubeVideoRef.current = { videoId: incomingVideoId, rawTitle: incomingRawTitle };
+                }
+
+                const strippedIncoming = incomingRawTitle.replace(/\s*-\s*youtube$/i, '').trim();
+                const isGenericTitle = !strippedIncoming || /^youtube$/i.test(strippedIncoming);
+                const isStalePrevTitle = Boolean(
+                    incomingVideoId &&
+                    prevYouTubeRawTitleRef.current &&
+                    incomingRawTitle === prevYouTubeRawTitleRef.current
+                );
+                if (incomingVideoId && !isStalePrevTitle && !isGenericTitle) {
+                    prevYouTubeRawTitleRef.current = '';
+                    lastYouTubeVideoRef.current = { videoId: incomingVideoId, rawTitle: incomingRawTitle };
+                }
+
+                const runYouTubeClassification = async () => {
+                    let effectiveTitle = win.title || '';
+                    let effectiveAuthor: string | undefined;
+                    if (incomingVideoId && (videoIdChanged || isStalePrevTitle || isGenericTitle)) {
+                        const oembed = await fetchYouTubeOEmbedTitle(incomingVideoId);
+                        if (windowGenRef.current !== requestGen || inFlightSignatureRef.current !== signature) {
+                            return null;
                         }
-                        if (isStickyModal(blockingStateRef.current?.type) && blockingStateRef.current?.type !== 'YOUTUBE_DISTRACTION') {
+                        if (oembed?.title) {
+                            effectiveTitle = oembed.title;
+                            effectiveAuthor = oembed.authorName;
+                        } else if (isStalePrevTitle || isGenericTitle) {
+                            // oEmbed unavailable AND tab title is still stale/blank -> wait for next poll
+                            return null;
+                        }
+                    }
+                    return classifyYouTubeVideo(effectiveTitle, activeObj, win.url || '', effectiveAuthor);
+                };
+
+                runYouTubeClassification()
+                    .then(async (ytResult) => {
+                        if (inFlightSignatureRef.current !== signature || windowGenRef.current !== requestGen) {
                             return;
                         }
+                        if (!ytResult) {
+                            inFlightSignatureRef.current = '';
+                            return;
+                        }
+                        if (!(await isStillActiveTarget(win, requestGen))) {
+                            if (inFlightSignatureRef.current === signature) {
+                                inFlightSignatureRef.current = '';
+                            }
+                            return;
+                        }
+                        inFlightSignatureRef.current = '';
+
+                        const currentModal = blockingStateRef.current?.type;
+                        if (
+                            isStickyModal(currentModal) &&
+                            currentModal !== 'YOUTUBE_DISTRACTION' &&
+                            currentModal !== 'YOUTUBE_USUAL' &&
+                            currentModal !== 'YOUTUBE_UNVERIFIED'
+                        ) {
+                            return;
+                        }
+
                         if (!ytResult.isDistraction) {
                             ytIsDistractionRef.current = false;
                             if (ytResult.verdict === 'NEUTRAL') {
@@ -529,9 +851,33 @@ export const useGuardian = (
                                 setBlockingState(null);
                                 return;
                             }
+                            if (ytResult.verdict === 'UNVERIFIED') {
+                                setIsProductiveYouTube(false);
+                                const activeGrant = activeGrantsRef.current['youtube'];
+                                if (activeGrant && activeGrant.elapsedSeconds < activeGrant.budgetSeconds) {
+                                    setBlockingState(null);
+                                    return;
+                                }
+                                youtubeDistractionRawTitleRef.current = win.title || '';
+                                youtubeCardUrlRef.current = win.url || '';
+                                focusFallbackIfNoFloatingPopup();
+                                setBlockingState({
+                                    type: 'YOUTUBE_UNVERIFIED',
+                                    appName: 'YouTube',
+                                    processId: win.owner?.processId,
+                                    winTitle: ytResult.cleanTitle,
+                                    winUrl: win.url || ytResult.url,
+                                    distractionReason: ytResult.reason,
+                                    objectiveTitle: activeObj,
+                                    remainingQuota: getAppQuota('YouTube').remainingQuota,
+                                    isQuotaExhausted: getAppQuota('YouTube').isQuotaExhausted,
+                                    dailyGoalMet: currentState.current.dailyGoalMet
+                                });
+                                return;
+                            }
                             setIsProductiveYouTube(true);
 
-                            const videoKey = `${(win.url || '').toLowerCase()}|${ytResult.cleanTitle.toLowerCase()}`;
+                            const videoKey = getYouTubeVideoKey(win.url || '', ytResult.cleanTitle);
                             const activeUsual = usualYouTubeGrantRef.current;
                             if (activeUsual && Date.now() < activeUsual.until && activeUsual.signature === videoKey) {
                                 setBlockingState(null);
@@ -544,6 +890,8 @@ export const useGuardian = (
                             }
 
                             pendingUsualVideoKeyRef.current = videoKey;
+                            youtubeDistractionRawTitleRef.current = win.title || '';
+                            youtubeCardUrlRef.current = win.url || '';
                             focusFallbackIfNoFloatingPopup();
                             setBlockingState({
                                 type: 'YOUTUBE_USUAL',
@@ -587,6 +935,7 @@ export const useGuardian = (
                             return;
                         }
                         youtubeDistractionRawTitleRef.current = win.title || '';
+                        youtubeCardUrlRef.current = win.url || '';
                         focusFallbackIfNoFloatingPopup();
                         setBlockingState({
                             type: 'YOUTUBE_DISTRACTION',
@@ -613,6 +962,13 @@ export const useGuardian = (
 
             setIsProductiveYouTube(false);
 
+            // Never trigger generic site blockers on search-engine result pages
+            if (isBrowser && isSearchEnginePage(win.url || '', win.title || '')) {
+                inFlightSignatureRef.current = '';
+                setBlockingState(null);
+                return;
+            }
+
             // 4. Instant-first local distraction check, then Gemini fallback for unknown sites/clones
             const instant = localClassifyDistraction(win.owner?.name || '', win.title || '', win.url || '');
             if (instant.isDistraction) {
@@ -628,9 +984,15 @@ export const useGuardian = (
             }
 
             classifyWindowDistraction(win.owner?.name || '', win.title || '', win.url || '')
-                .then((classification) => {
-                    // Ignore stale responses if the user already navigated to another tab/window
-                    if (inFlightSignatureRef.current !== signature) {
+                .then(async (classification) => {
+                    // Ignore stale responses if the user already closed/navigated away from this tab
+                    if (inFlightSignatureRef.current !== signature || windowGenRef.current !== requestGen) {
+                        return;
+                    }
+                    if (!(await isStillActiveTarget(win, requestGen))) {
+                        if (inFlightSignatureRef.current === signature) {
+                            inFlightSignatureRef.current = '';
+                        }
                         return;
                     }
                     inFlightSignatureRef.current = '';
@@ -753,15 +1115,35 @@ export const useGuardian = (
         const handleBeforeUnload = () => {
             flushAllActiveGrants(true);
         };
+        // Re-check immediately whenever Zenith Focus loses focus (catches pre-opened distractions)
+        const handleWindowBlur = () => {
+            inFlightSignatureRef.current = '';
+            window.electronAPI?.getActiveWindow?.().then((win) => {
+                if (win) handleWindowChangeRef.current(win);
+            }).catch(() => {});
+        };
+        // Always query the fresh OS foreground window (never reuse stale activeWindowRef.current).
+        const enforcementInterval = setInterval(() => {
+            if (Date.now() < globalDismissCooldownUntilRef.current) return;
+            recheckForegroundWindow();
+        }, 2000);
+
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('beforeunload', handleBeforeUnload);
         window.addEventListener('pagehide', handleBeforeUnload);
+        window.addEventListener('blur', handleWindowBlur);
 
         return () => {
             flushAllActiveGrants(true);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('beforeunload', handleBeforeUnload);
             window.removeEventListener('pagehide', handleBeforeUnload);
+            window.removeEventListener('blur', handleWindowBlur);
+            if (enforcementRetryTimerRef.current) {
+                clearTimeout(enforcementRetryTimerRef.current);
+                enforcementRetryTimerRef.current = null;
+            }
+            clearInterval(enforcementInterval);
             if (unsubscribe) unsubscribe();
             clearInterval(grantTimerInterval);
         };
@@ -769,11 +1151,27 @@ export const useGuardian = (
 
     const handleIgnore = () => {
         const current = blockingStateRef.current;
+        if (!current) return;
+        blockingStateRef.current = null;
         const now = Date.now();
+        windowGenRef.current += 1;
         inFlightSignatureRef.current = '';
+        ytIsDistractionRef.current = false;
+        youtubeDistractionRawTitleRef.current = '';
+        youtubeCardUrlRef.current = '';
+        interrogationTargetRef.current = null;
+        flushAllActiveGrants(true);
+
+        const activeWin = activeWindowRef.current;
+        // Clear cached window immediately so a closing tab/app can never re-trigger from stale state
+        activeWindowRef.current = null;
+        setActiveWindow(null);
+
         globalDismissCooldownUntilRef.current = now + DISMISS_COOLDOWN_MS;
         if (current?.appName) {
-            dismissCooldownUntilRef.current[normalizeAppKey(current.appName)] = now + DISMISS_COOLDOWN_MS;
+            const key = normalizeAppKey(current.appName);
+            dismissCooldownUntilRef.current[key] = now + DISMISS_COOLDOWN_MS;
+            lastDistractionKeyRef.current = key;
         }
         setBlockingState(null);
 
@@ -784,19 +1182,42 @@ export const useGuardian = (
 
         const isYouTubeBlock =
             current?.type === 'YOUTUBE_DISTRACTION' ||
+            current?.type === 'YOUTUBE_UNVERIFIED' ||
             (current?.type === 'LIMIT_REACHED' && normalizeAppKey(current?.appName || '') === 'youtube');
+        const targetIsBrowser =
+            isBrowserApp(activeWin?.owner?.name || '') ||
+            Boolean(current?.winUrl) ||
+            Boolean(activeWin?.url && /^https?:\/\//i.test(activeWin.url));
+
         if (isYouTubeBlock) {
             window.electronAPI?.closeYouTubeTab?.();
+        } else if (current?.type === 'INTERROGATION' || current?.type === 'LIMIT_REACHED') {
+            closeDistractionTarget(current.appName, current.processId || activeWin?.owner?.processId, targetIsBrowser);
         }
+
+        focusFallbackIfNoFloatingPopup();
+
+        // After the brief close grace, ask the OS for the REAL foreground window (never reuse stale ref).
+        // If the distraction tab refused to close and is still focused, re-show the popup.
+        if (enforcementRetryTimerRef.current) {
+            clearTimeout(enforcementRetryTimerRef.current);
+        }
+        enforcementRetryTimerRef.current = setTimeout(() => {
+            enforcementRetryTimerRef.current = null;
+            if (blockingStateRef.current === null) {
+                recheckForegroundWindowRef.current();
+            }
+        }, DISMISS_COOLDOWN_MS + 300);
     };
 
     const acknowledgeYouTube = () => {
         youtubeAcknowledgedRef.current = true;
+        windowGenRef.current += 1;
         inFlightSignatureRef.current = '';
         setBlockingState(null);
-        if (activeWindowRef.current) {
-            handleWindowChangeRef.current(activeWindowRef.current);
-        }
+        window.electronAPI?.getActiveWindow?.().then((freshWin) => {
+            if (freshWin) handleWindowChangeRef.current(freshWin);
+        }).catch(() => {});
     };
 
     return { 

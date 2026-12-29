@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ShieldAlert, Shield, Lock, Play, Youtube, Target, ExternalLink, AlertTriangle, Clock, CheckCircle2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { TypingChallenge } from './TypingChallenge';
@@ -7,7 +7,7 @@ import { PopupShell, PopupAccent, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES
 import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
-export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION' | 'YOUTUBE_DISTRACTION' | 'YOUTUBE_INSTRUCTION' | 'YOUTUBE_USUAL';
+export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION' | 'YOUTUBE_DISTRACTION' | 'YOUTUBE_INSTRUCTION' | 'YOUTUBE_USUAL' | 'YOUTUBE_UNVERIFIED';
 
 export interface BlockingOverlayProps {
     type: BlockingType;
@@ -63,6 +63,10 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = (props) => {
 
     if (props.type === 'YOUTUBE_DISTRACTION') {
         return <YouTubeDistractionCard {...props} />;
+    }
+
+    if (props.type === 'YOUTUBE_UNVERIFIED') {
+        return <YouTubeUnverifiedCard {...props} />;
     }
 
     if (props.type === 'YOUTUBE_USUAL') {
@@ -264,6 +268,124 @@ const getExtensionOffer = (
     return { canExtend, extMins, unit };
 };
 
+const YouTubeUnverifiedCard: React.FC<BlockingOverlayProps> = ({
+    winTitle,
+    winUrl,
+    distractionReason,
+    objectiveTitle,
+    remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
+    isQuotaExhausted = false,
+    onClose,
+    onGrantAccess
+}) => {
+    const effectiveExhausted = isQuotaExhausted || remainingQuota < 1;
+
+    return (
+        <PopupShell
+            size="lg"
+            accent="warning"
+            zIndexClass="z-[9999]"
+            onClose={onClose}
+            showCloseButton
+            className="max-w-[480px] font-sans select-none"
+        >
+            <div className="flex items-start justify-between gap-3 pb-4 mb-5 border-b border-white/10 pr-8">
+                <div className="flex items-center gap-3 min-w-0">
+                    <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${POPUP_BADGE_CLASSES.warning}`}>
+                        <Youtube size={19} />
+                    </div>
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[10px] font-mono font-bold tracking-wider uppercase text-amber-300">
+                                AI Offline · Manual Check
+                            </span>
+                            {objectiveTitle && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-[10px] font-mono text-zinc-200 truncate max-w-[200px]">
+                                    <Target size={10} className="text-[#a3e635] shrink-0" />
+                                    {objectiveTitle}
+                                </span>
+                            )}
+                        </div>
+                        <h2 className="text-base font-bold popup-title tracking-tight mt-0.5">
+                            Study or Break?
+                        </h2>
+                    </div>
+                </div>
+            </div>
+
+            <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+                    <p className="text-xs font-mono text-amber-200 uppercase tracking-wider">
+                        Is this video for study/research or a break?
+                    </p>
+                    <p className="text-sm font-semibold text-white leading-snug break-words">
+                        {winTitle || 'YouTube Video'}
+                    </p>
+                    {winUrl && (
+                        <p className="text-[11px] font-mono text-zinc-400 truncate">
+                            {winUrl}
+                        </p>
+                    )}
+                    {distractionReason && (
+                        <p className="text-[11px] text-zinc-400 leading-relaxed pt-1">
+                            {distractionReason}
+                        </p>
+                    )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                    {onGrantAccess && (
+                        <button
+                            type="button"
+                            onClick={() => onGrantAccess('YouTube Mark Usual', 0, 'Marked as usual')}
+                            className="flex-1 h-11 px-4 rounded-xl bg-[#a3e635]/15 hover:bg-[#a3e635]/25 border border-[#a3e635]/40 text-[#a3e635] font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                            <CheckCircle2 size={14} />
+                            Mark as Usual (Study)
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="h-11 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+                    >
+                        Treat as Break / Close
+                    </button>
+                </div>
+
+                {!effectiveExhausted && onGrantAccess && (
+                    <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
+                        <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
+                            <Clock size={12} className="text-zinc-500" />
+                            Take a short rest? ({remainingQuota}m left)
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                            {[2, 5, 10].map((mins) => {
+                                const disabled = mins > remainingQuota;
+                                return (
+                                    <button
+                                        key={mins}
+                                        type="button"
+                                        disabled={disabled}
+                                        onClick={() => onGrantAccess('YouTube', mins, `${mins}m YouTube rest`)}
+                                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition-colors ${
+                                            disabled
+                                                ? 'bg-white/[0.02] border-white/5 text-zinc-600 cursor-not-allowed'
+                                                : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/15 text-zinc-200 hover:text-white cursor-pointer'
+                                        }`}
+                                    >
+                                        Rest {mins}m
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+            </div>
+        </PopupShell>
+    );
+};
+
 const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     winTitle,
     winUrl,
@@ -275,7 +397,19 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     onGrantAccess
 }) => {
     const [markedUsual, setMarkedUsual] = useState(false);
-    const secondsLeft = useCountdown(10, !markedUsual, winTitle || '');
+    const [granting, setGranting] = useState(false);
+    const countdownActive = !markedUsual && !granting;
+    const secondsLeft = useCountdown(10, countdownActive, winTitle || '');
+    const onCloseRef = useRef(onClose);
+    useEffect(() => {
+        onCloseRef.current = onClose;
+    }, [onClose]);
+
+    useEffect(() => {
+        if (countdownActive && secondsLeft === 0) {
+            onCloseRef.current?.();
+        }
+    }, [countdownActive, secondsLeft]);
 
     usePopupSpeech(
         `Distraction detected on YouTube.${objectiveTitle ? ` Your objective is ${objectiveTitle}.` : ''} Return to productive content.`,
@@ -293,7 +427,13 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
         onGrantAccess?.('YouTube Mark Usual', 0, 'Marked as usual');
     };
 
+    const handleRest = (mins: number) => {
+        setGranting(true);
+        onGrantAccess?.('YouTube', mins, `${mins}m YouTube rest`);
+    };
+
     const effectiveExhausted = isQuotaExhausted || remainingQuota < 1;
+    const progressPct = Math.max(0, Math.min(100, (secondsLeft / 10) * 100));
 
     return (
         <PopupShell
@@ -301,11 +441,13 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
             accent="danger"
             zIndexClass="z-[9999]"
             onClose={onClose}
-            showCloseButton
+            showCloseButton={false}
+            closeOnBackdrop={false}
+            disableEscapeClose
             className="max-w-[480px] font-sans select-none"
         >
             {/* Header */}
-            <div className="flex items-start justify-between gap-3 pb-4 mb-5 border-b border-white/10 pr-8">
+            <div className="flex items-start justify-between gap-3 pb-4 mb-5 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${POPUP_BADGE_CLASSES.danger}`}>
                         <Youtube size={19} />
@@ -327,6 +469,14 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                         </h2>
                     </div>
                 </div>
+                {countdownActive && (
+                    <span
+                        aria-label={`Closing automatically in ${secondsLeft} seconds`}
+                        className="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-[11px] font-bold tabular-nums"
+                    >
+                        {secondsLeft}s
+                    </span>
+                )}
             </div>
 
             {/* Detected Video Info */}
@@ -355,9 +505,25 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                     )}
                 </div>
 
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
-                    <span>{markedUsual ? 'Auto-close cancelled — saving override' : 'Auto-closing unusual YouTube tab'}</span>
-                    {!markedUsual && <span className="font-bold text-rose-200">{secondsLeft}s</span>}
+                <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
+                        <span>
+                            {markedUsual
+                                ? 'Auto-close cancelled — saving override'
+                                : granting
+                                ? 'Auto-close cancelled — starting rest timer'
+                                : `Closing automatically in ${secondsLeft}s unless you pick a rest timer`}
+                        </span>
+                        {countdownActive && <span className="font-bold text-rose-200 tabular-nums">{secondsLeft}s</span>}
+                    </div>
+                    {countdownActive && (
+                        <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                            <div
+                                className="h-full bg-[#FF5B1F] transition-all duration-1000 linear"
+                                style={{ width: `${progressPct}%` }}
+                            />
+                        </div>
+                    )}
                 </div>
 
                 {/* Primary Actions */}
@@ -404,7 +570,7 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                                         key={mins}
                                         type="button"
                                         disabled={disabled}
-                                        onClick={() => onGrantAccess('YouTube', mins, `${mins}m YouTube rest`)}
+                                        onClick={() => handleRest(mins)}
                                         className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition-colors ${
                                             disabled
                                                 ? 'bg-white/[0.02] border-white/5 text-zinc-600 cursor-not-allowed'
@@ -639,6 +805,14 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
             icon: Youtube,
             title: 'Usual Video Verified',
             message: 'Allocate time for your productive YouTube video.',
+            action: null
+        },
+        YOUTUBE_UNVERIFIED: {
+            accent: 'warning',
+            color: 'text-amber-400',
+            icon: Youtube,
+            title: 'Study or Break?',
+            message: 'AI check unavailable — confirm whether this video is for study or a break.',
             action: null
         }
     };

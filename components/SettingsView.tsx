@@ -9,7 +9,7 @@ import { UserStats, BlockedApp } from '../types';
 import { saveStats, mergeUserStats, readSharedDistractionPool, mergeSharedDistractionPool } from '../utils/storage';
 import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { GROWTH_RATES, formatGoalDuration } from '../utils/growth';
-import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides } from '../utils/gemini';
+import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides, speakZeincy } from '../utils/gemini';
 import { useCapabilities } from '../hooks/useCapabilities';
 import { SectionHeader } from './SectionHeader';
 import minimalBg from '../public/minimal-bg.png';
@@ -1071,19 +1071,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     icon={<Volume2 size={15} />}
                                     isLight={isBlackText}
                                 >
-                                    <select
-                                        value={selectedVoice}
-                                        onChange={(e) => handleVoiceChange(e.target.value)}
-                                        className={`border text-xs font-content tabular-nums rounded-xl px-3 py-2 outline-none cursor-pointer max-w-[230px] ${
-                                            isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-zinc-200'
-                                        }`}
-                                    >
-                                        {availableVoices.map((voice) => (
-                                            <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white">
-                                                {voice.name}
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <div className="flex items-center gap-2">
+                                        <select
+                                            value={selectedVoice}
+                                            onChange={(e) => handleVoiceChange(e.target.value)}
+                                            className={`border text-xs font-content tabular-nums rounded-xl px-3 py-2 outline-none cursor-pointer max-w-[200px] ${
+                                                isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-zinc-200'
+                                            }`}
+                                        >
+                                            {availableVoices.map((voice) => (
+                                                <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white">
+                                                    {voice.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <button
+                                            type="button"
+                                            onClick={() => speakZeincy('Voice check complete. Zeincy is online and ready.', selectedVoice)}
+                                            className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                            title="Play test voice"
+                                        >
+                                            <Volume2 size={13} /> Test
+                                        </button>
+                                    </div>
                                 </SettingsRow>
 
                                 <SettingsRow

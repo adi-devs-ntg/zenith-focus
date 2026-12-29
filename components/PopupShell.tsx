@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 
 export type PopupAccent = 'neon' | 'danger' | 'warning' | 'info' | 'neutral';
@@ -11,6 +11,7 @@ interface PopupShellProps {
   zIndexClass?: string;
   onClose?: () => void;
   closeOnBackdrop?: boolean;
+  disableEscapeClose?: boolean;
   showCloseButton?: boolean;
   className?: string;
 }
@@ -53,9 +54,19 @@ export const PopupShell: React.FC<PopupShellProps> = ({
   zIndexClass = 'z-[100]',
   onClose,
   closeOnBackdrop = true,
+  disableEscapeClose = false,
   showCloseButton = false,
   className = '',
 }) => {
+  useEffect(() => {
+    if (!onClose || !closeOnBackdrop || disableEscapeClose) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, closeOnBackdrop, disableEscapeClose]);
+
   return (
     <div
       className={`fixed inset-0 ${zIndexClass} popup-backdrop flex items-center justify-center p-4 sm:p-6 animate-fadeIn`}

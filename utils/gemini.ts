@@ -7,9 +7,10 @@ import {
     StoredConversationSession
 } from './objectives';
 
-const GEMINI_API_KEY_DEFAULT = 'AQ.Ab8RN6KK0kE1Xp6WfGWS8MpRJfZIYbwuzbad1GVtgBXZ5JyAHQ';
+const REVOKED_KEY_PREFIX = 'AQ.Ab8RN6KK0k';
 const GEMINI_CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
 const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-3.5-flash-lite'];
+let warnedMissingGeminiKey = false;
 
 const normalizeApiKey = (raw: unknown): string => {
     const key = typeof raw === 'string' ? raw.trim() : '';
@@ -19,10 +20,20 @@ const normalizeApiKey = (raw: unknown): string => {
 
 const readStoredKey = (): string => {
     const envKey = typeof import.meta !== 'undefined' ? normalizeApiKey((import.meta as any).env?.VITE_GEMINI_API_KEY) : '';
-    if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-        return envKey || GEMINI_API_KEY_DEFAULT;
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+        const storedRaw = normalizeApiKey(localStorage.getItem('zenith_gemini_key'));
+        if (storedRaw && storedRaw.startsWith(REVOKED_KEY_PREFIX)) {
+            console.warn('[Gemini] Cleared revoked API key from localStorage; falling back to VITE_GEMINI_API_KEY.');
+            try { localStorage.removeItem('zenith_gemini_key'); } catch {}
+        } else if (storedRaw) {
+            return storedRaw;
+        }
     }
-    return normalizeApiKey(localStorage.getItem('zenith_gemini_key')) || envKey || GEMINI_API_KEY_DEFAULT;
+    if (!envKey && !warnedMissingGeminiKey) {
+        warnedMissingGeminiKey = true;
+        console.warn('[Gemini] No API key configured. Set VITE_GEMINI_API_KEY in .env.local or paste one in Settings → AI & System.');
+    }
+    return envKey;
 };
 
 export const getGeminiApiKey = (): string => readStoredKey();
@@ -446,17 +457,36 @@ export const getAvailableVoices = (): { id: string; name: string; isGoogle?: boo
     return [...googleVoices, ...systemVoices];
 };
 
-const speakWithNativeFallback = (text: string, preferBritish: boolean, speechId: number, onEnd?: () => void) => {
+const speakWithNativeFallback = (
+    text: string,
+    preferBritish: boolean,
+    speechId: number,
+    onEnd?: () => void,
+    onNativeFailure?: () => void
+) => {
     if (speechId !== activeSpeechId) return;
     if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
         window.electronAPI.speakNative(text, preferBritish)
-            .catch(() => {})
-            .finally(() => {
-                if (speechId === activeSpeechId) onEnd?.();
+            .then((res) => {
+                if (speechId !== activeSpeechId) return;
+                if (res?.success) {
+                    onEnd?.();
+                } else {
+                    console.warn('[Zeincy TTS] Native SAPI failed:', res?.error || 'unknown error');
+                    if (onNativeFailure) onNativeFailure();
+                    else onEnd?.();
+                }
+            })
+            .catch((err) => {
+                if (speechId !== activeSpeechId) return;
+                console.warn('[Zeincy TTS] Native SAPI IPC error:', err?.message || err);
+                if (onNativeFailure) onNativeFailure();
+                else onEnd?.();
             });
         return;
     }
-    onEnd?.();
+    if (onNativeFailure) onNativeFailure();
+    else onEnd?.();
 };
 
 export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () => void): void => {
@@ -476,20 +506,25 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
         return;
     }
 
-    const fallbackSpeak = () => {
+    const webSpeechFallback = () => {
         if (thisSpeechId !== activeSpeechId) return;
-        // On Electron Windows, native SAPI is far more reliable than Chromium speechSynthesis
-        if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
-            speakWithNativeFallback(cleanText, preferBritish, thisSpeechId, onEnd);
-            return;
-        }
         speakWithWebSpeech(
             cleanText,
-            preferBritish ? 'Microsoft Hazel Desktop' : 'Microsoft Zira - English (United States)',
+            preferBritish ? 'Microsoft Hazel Desktop' : 'Microsoft Zira Desktop',
             thisSpeechId,
             preferBritish,
             onEnd
         );
+    };
+
+    // Fallback order: Google TTS -> Native Windows SAPI -> Web Speech API
+    const fallbackSpeak = () => {
+        if (thisSpeechId !== activeSpeechId) return;
+        if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
+            speakWithNativeFallback(cleanText, preferBritish, thisSpeechId, onEnd, webSpeechFallback);
+            return;
+        }
+        webSpeechFallback();
     };
 
     // Handle Fluent Google Voices
@@ -517,9 +552,13 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
                     }
                     playAudioChunks(urls, thisSpeechId, onEnd, fallbackSpeak);
                 } else {
+                    console.warn('[Zeincy TTS] Google TTS returned no audio:', res?.error || 'unknown error');
                     fallbackSpeak();
                 }
-            }).catch(fallbackSpeak);
+            }).catch((err) => {
+                console.warn('[Zeincy TTS] Google TTS IPC failed:', err?.message || err);
+                fallbackSpeak();
+            });
             return;
         }
 
@@ -528,7 +567,7 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
         return;
     }
 
-    // Handle System SAPI5 Voices
+    // Handle System SAPI5 Voices (with Web Speech -> Native fallback)
     speakWithWebSpeech(cleanText, targetVoice, thisSpeechId, preferBritish, onEnd);
 };
 
@@ -677,10 +716,10 @@ const SUBSTRING_DISTRACTION_TOKENS: { token: string; label: string }[] = [
 ];
 
 // Shorter tokens that require word boundaries to avoid false hits
+// Note: YouTube is intentionally excluded here so it is handled ONLY by the video-level YouTube classifier.
 const BOUNDARY_DISTRACTION_TOKENS: { token: string; label: string }[] = [
     { token: 'twitter', label: 'Twitter' },
     { token: 'threads', label: 'Threads' },
-    { token: 'youtube', label: 'YouTube' },
     { token: 'hulu', label: 'Hulu' },
     { token: 'twitch', label: 'Twitch' },
     { token: 'hbo', label: 'HBO' },
@@ -704,36 +743,116 @@ export const getUrlHostname = (url: string): string => {
     }
 };
 
-export const localClassifyDistraction = (appName: string, title: string, url: string): DistractionClassification => {
-    const app = (appName || '').toLowerCase();
-    const rawTitle = (title || '').toLowerCase();
-    const rawUrl = (url || '').toLowerCase();
-    const host = getUrlHostname(rawUrl);
-    const target = `${app} ${rawTitle} ${rawUrl}`;
+const SEARCH_ENGINE_HOSTS = [
+    'search.brave.com',
+    'duckduckgo.com',
+    'search.yahoo.com',
+    'startpage.com',
+    'ecosia.org',
+    'kagi.com',
+    'perplexity.ai',
+];
 
+const SEARCH_ENGINE_TITLE_REGEX = /\s[-–—]\s*(brave\s+search|google\s+search|bing|duckduckgo|yahoo\s+search|startpage|ecosia|kagi|perplexity)\s*$/i;
+
+export const isSearchEnginePage = (url: string, title: string = ''): boolean => {
+    const host = getUrlHostname(url);
+    if (host) {
+        if (SEARCH_ENGINE_HOSTS.some(d => host === d || host.endsWith(`.${d}`))) {
+            return true;
+        }
+        const getPath = (): string => {
+            try {
+                return new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).pathname.toLowerCase();
+            } catch {
+                return '';
+            }
+        };
+        if (/(^|\.)google\.[a-z.]{2,}$/i.test(host)) {
+            const pathname = getPath();
+            if (pathname === '/search' || pathname.startsWith('/search/') || pathname === '/webhp') {
+                return true;
+            }
+        }
+        if (host === 'bing.com' || host.endsWith('.bing.com')) {
+            const pathname = getPath();
+            if (pathname === '/search' || pathname.startsWith('/search/')) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return SEARCH_ENGINE_TITLE_REGEX.test((title || '').trim());
+};
+
+const matchDistractionToken = (text: string): DistractionClassification | null => {
+    const target = (text || '').toLowerCase();
+    if (!target) return null;
     const subHit = SUBSTRING_DISTRACTION_TOKENS.find(({ token }) => target.includes(token));
     if (subHit) {
         return { isDistraction: true, label: subHit.label, confidence: 'high' };
     }
-
     const boundHit = BOUNDARY_DISTRACTION_TOKENS.find(({ token }) =>
         new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(target)
     );
     if (boundHit) {
         return { isDistraction: true, label: boundHit.label, confidence: 'high' };
     }
+    return null;
+};
 
-    // Catch unknown/clone streaming sites by obvious player/movie clues in browser tabs
-    if (isBrowserApp(appName) && STREAMING_CLUE_REGEX.test(`${rawTitle} ${rawUrl}`)) {
+export const localClassifyDistraction = (appName: string, title: string, url: string): DistractionClassification => {
+    const app = (appName || '').toLowerCase();
+    const rawTitle = (title || '').toLowerCase();
+    const rawUrl = (url || '').toLowerCase();
+    const host = getUrlHostname(rawUrl);
+
+    // Never treat YouTube itself as a generic site distraction — handled by classifyYouTubeVideo().
+    if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be')) {
+        return { isDistraction: false, label: '' };
+    }
+
+    // 1. Desktop / non-browser apps: match against process name or window title.
+    if (!isBrowserApp(appName)) {
+        return matchDistractionToken(app) || matchDistractionToken(rawTitle) || { isDistraction: false, label: '' };
+    }
+
+    // 2. Search-engine pages: never block searches for "instagram", "netflix", etc.
+    if (isSearchEnginePage(url, title)) {
+        return { isDistraction: false, label: '' };
+    }
+
+    // 3. Browser tab with a real hostname: match tokens strictly against hostname (never query strings or article titles).
+    if (host) {
+        const hostHit = matchDistractionToken(host);
+        if (hostHit) return hostHit;
+        if (STREAMING_CLUE_REGEX.test(`${rawTitle} ${rawUrl}`)) {
+            return {
+                isDistraction: true,
+                label: extractSiteLabel(url, title),
+                confidence: 'high'
+            };
+        }
+        return { isDistraction: false, label: '' };
+    }
+
+    // 4. Browser tab with NO hostname (URL lookup unavailable / standalone PWA window):
+    // cautiously match cleaned window title (search-engine titles were already skipped above).
+    const cleanedTitle = (title || '')
+        .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+        .replace(BROWSER_SUFFIX_REGEX, '')
+        .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+        .trim();
+    const titleHit = matchDistractionToken(cleanedTitle);
+    if (titleHit) return titleHit;
+    if (STREAMING_CLUE_REGEX.test(cleanedTitle)) {
         return {
             isDistraction: true,
-            label: extractSiteLabel(url, title),
+            label: extractSiteLabel('', cleanedTitle),
             confidence: 'high'
         };
     }
 
-    // Note: keep host accessible for future heuristics without false-matching non-browsers
-    void host;
     return { isDistraction: false, label: '' };
 };
 
@@ -776,8 +895,17 @@ export const classifyWindowDistraction = async (
         return localHit;
     }
 
+    // Never ask Gemini to block search-engine result pages
+    if (isBrowserApp(appName) && isSearchEnginePage(url, title)) {
+        return { isDistraction: false, label: '' };
+    }
+
     const host = getUrlHostname(url);
-    const cleanedTitle = (title || '').replace(BROWSER_SUFFIX_REGEX, '').trim();
+    const cleanedTitle = (title || '')
+        .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+        .replace(BROWSER_SUFFIX_REGEX, '')
+        .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+        .trim();
     const isTransientTitle = LOADING_TITLE_REGEX.test(cleanedTitle);
     const cacheKey = `${appName.trim().toLowerCase()}|${host}|${cleanedTitle.toLowerCase()}`;
 
@@ -797,6 +925,7 @@ export const classifyWindowDistraction = async (
         'Return ONLY valid JSON: {"isDistraction": boolean, "label": "ShortSiteOrAppName", "confidence": "high"|"low"}. ' +
         'NEVER return a browser name (Brave, Chrome, Edge, Firefox, Safari, Opera, Arc, Vivaldi, Zen) as label — return the real site/app name (e.g. JioHotstar, Net11, CrazyGames, Instagram). ' +
         'Mark isDistraction=true for ALL entertainment, OTT, anime, live sports, movie/TV streaming — including Indian OTT rebrands (JioHotstar, JioCinema, Zee5, SonyLIV, MX Player, SunNXT, aha, Hoichoi, etc.) and pirated/mirror/clone domains (like net11.cc, netmirror, or random .cc/.to/.is/.lol/.vip/.buzz/.site streaming clones and movie/series player pages). ' +
+        'EXCLUDE youtube.com and youtu.be (return isDistraction=false for YouTube — handled by the dedicated video classifier). ' +
         'Also mark isDistraction=true for social media, short-form video, forums, memes, music/video streaming, web games, betting/fantasy apps, and shopping rabbit holes (unless clearly work-related). ' +
         'Mark isDistraction=false for research, documentation, GitHub, Google Docs/Sheets/Slides, academic/study sites, coding, dev tools, and productive web apps.';
 
@@ -806,7 +935,7 @@ export const classifyWindowDistraction = async (
         const res = await callGeminiText({
             message: prompt,
             systemInstruction,
-            maxOutputTokens: 70,
+            maxOutputTokens: 120,
             temperature: 0,
             responseMimeType: 'application/json'
         });
@@ -842,7 +971,7 @@ export const classifyWindowDistraction = async (
     return { isDistraction: false, label: '' };
 };
 
-export type YouTubeVerdict = 'PRODUCTIVE_MATCH' | 'PRODUCTIVE_OTHER' | 'DISTRACTION' | 'NEUTRAL';
+export type YouTubeVerdict = 'PRODUCTIVE_MATCH' | 'PRODUCTIVE_OTHER' | 'DISTRACTION' | 'NEUTRAL' | 'UNVERIFIED';
 
 export interface YouTubeClassification {
     isDistraction: boolean;
@@ -856,12 +985,15 @@ export interface YouTubeClassification {
 const youtubeVideoCache = new Map<string, { result: YouTubeClassification; ts: number }>();
 const YT_CACHE_TTL_MS = 5 * 60 * 1000;
 
-const BROWSER_SUFFIX_REGEX = /\s*[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc|vivaldi|chromium|safari)\s*$/i;
+const BROWSER_SUFFIX_REGEX = /\s*[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc|vivaldi|chromium|safari|waterfox|librewolf|thorium|zen)(?:\s*\((?:incognito|inprivate|private)\))?\s*$/i;
+const PRIVATE_WINDOW_SUFFIX_REGEX = /\s*(?:[-—|]\s*)?(?:\(?(?:incognito|inprivate|private\s+browsing)\)?)\s*$/i;
 const YOUTUBE_SUFFIX_REGEX = /\s*[-—|]\s*youtube\s*$/i;
 
 export const extractYouTubeTitle = (rawTitle: string): string => {
     let cleaned = (rawTitle || '').trim();
+    cleaned = cleaned.replace(PRIVATE_WINDOW_SUFFIX_REGEX, '').trim();
     cleaned = cleaned.replace(BROWSER_SUFFIX_REGEX, '').trim();
+    cleaned = cleaned.replace(PRIVATE_WINDOW_SUFFIX_REGEX, '').trim();
     cleaned = cleaned.replace(YOUTUBE_SUFFIX_REGEX, '').trim();
     // Strip leading notification count like "(3) React Tutorial"
     cleaned = cleaned.replace(/^\(\d+\)\s*/, '').trim();
@@ -999,7 +1131,7 @@ const getCustomStudyTopics = (): string[] => {
 const YT_DISTRACTION_PATTERNS: RegExp[] = [
     /\/shorts\//i,
     /#shorts\b/i,
-    /\bshorts?\b(?!\s*[-–—]?\s*(circuit|circuits|wave|answer|answers|note|notes|trick|tricks|cut|method|path|form|description|summary|lecture|explanation))/i,
+    /\byoutube\s+shorts\b/i,
     /\b(twitch|kick\.com|streamer)\b/i,
     /\b(gaming|gamer|esports|let'?s\s*play|speedrun|montage|clutch)\b/i,
     /\bmovie\s*review\b/i,
@@ -1010,13 +1142,20 @@ const YT_DISTRACTION_PATTERNS: RegExp[] = [
     /\b(roast|reaction|prank|vlog|unboxing|gossip|meme|memes|funny|comedy|stand-?up|drama|compilation)\b/i,
     /\b(gameplay|playthrough|valorant|gta\s*v?|minecraft|roblox|pubg|bgmi|fortnite|free\s*fire)\b/i,
     /\b(game|gaming|mission|boss|level|chapter|quest|campaign|story)\s+walkthrough\b/i,
-    /\b(full\s*movie|web\s*series|episode\s*\d+|bigg\s*boss|kapil\s*sharma|shark\s*tank)\b/i,
+    /\b(full\s*movie|full\s*episode|web\s*series|episode\s*\d+|bigg\s*boss|kapil\s*sharma|shark\s*tank)\b/i,
     /\b(official\s*(music\s*)?video|lyrical\s*video|video\s*song|jukebox)\b/i,
     /\b(ipl|cricket\s*highlights|football\s*highlights|match\s*highlights)\b/i,
-    /\b(bollywood|hollywood|tollywood|kollywood|celebrity|paparazzi)\b/i,
-    /\b(deleted\s*scenes?|leaked|marvel|avengers|dc\s*comics|spoiler|ending\s*explained|easter\s*eggs|cameo|parody|scene\s*explained)\b/i,
+    /\b(bollywood|hollywood|tollywood|kollywood|celebrity|celebrities|paparazzi)\b/i,
+    /\b(deleted\s*scenes?|leaked|marvel|avengers|dc\s*comics|spoiler|ending\s*explained|easter\s*eggs|cameo|parody|scene\s*explained|movie\s*scenes?)\b/i,
     /\b(trailer|movie|film|scene|ending|teaser|episode|plot|lore|marvel|dc)\s+breakdown\b/i,
+    /\b(mrbeast|spent\s+\d+\s+(hours?|days?)|try\s+not\s+to\s+laugh|last\s+to\s+leave|private\s+jet|storytime|mukbang)\b/i,
+    /\b(travel|food|college|daily|lifestyle|family|mini)\s*vlog\b/i,
+    /\btop\s*\d+\s+(movie|movies|film|films|scene|scenes|funny|fails?|goals?|moments?|songs?|celebrity|celebrities|actors?|best\s+of)\b/i,
 ];
+
+// Soft ambiguous terms (e.g. "challenge", "podcast"): if paired with a strong productive
+// signal on a watch page, defer to Gemini AI instead of blindly regex-blocking.
+const YT_SOFT_DISTRACTION_PATTERN = /\b(podcast|challenge)\b/i;
 
 const YT_LIVE_STREAM_PATTERN = /\b(live\s*stream|livestream|streaming)\b/i;
 const YT_EDUCATIONAL_LIVE_PATTERN = /\b(lecture|class|classes|session|workshop|seminar|webinar|revision|solving|marathon|course|tutorial|lab|gate|jee|neet|upsc|exam|engineering)\b/i;
@@ -1039,7 +1178,7 @@ const YT_PRODUCTIVE_PATTERNS: RegExp[] = [
     /\b(digital\s*logic|boolean\s*algebra|flip[- ]?flop|karnaugh|k[- ]?map|multiplexer|adc|dac|pcb\s*design|schematic|soldering|oscilloscope|multimeter|matlab|simulink|ltspice|pspice|proteus|cadence|keil)\b/i,
     /\b(mechanical\s*engineering|thermodynamics|fluid\s*mechanics|strength\s*of\s*materials|kinematics|autocad|solidworks|ansys|robotics)\b/i,
     /\b(civil\s*engineering|structural\s*analysis|surveying|geotechnical|medical\s*lecture|anatomy|physiology|pharmacology|pathology|biochemistry|mbbs|nursing)\b/i,
-    /\b(lab\s*(walkthrough|experiment|manual|demo)|circuit\s*breakdown|live\s*(lecture|class|session)|problem\s*solving|numericals?|derivations?|theorems?)\b/i,
+    /\b(lab\s*(walkthrough|experiment|manual|demo)|research\s*paper|paper\s*walkthrough|circuit\s*breakdown|live\s*(lecture|class|session)|problem\s*solving|numericals?|derivations?|theorems?)\b/i,
     /\b(study\s*with\s*me|pomodoro|lofi\s*(hip\s*hop|beats|study)|focus\s*music)\b/i,
 ];
 
@@ -1066,8 +1205,84 @@ const matchesCustomStudyTopics = (cleanTitle: string): string | null => {
     return topics.find(topic => lowerTitle.includes(topic)) || null;
 };
 
+const YT_HOME_TITLES = new Set(['', 'youtube', 'home', 'subscriptions', 'feed', 'history', 'watch later', 'liked videos', 'library', 'you']);
+
+export const extractYouTubeVideoId = (url: string): string | null => {
+    if (!url) return null;
+    try {
+        const parsed = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+        const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+        if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
+            const id = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+            return id || null;
+        }
+        if (host.includes('youtube.com')) {
+            const v = parsed.searchParams.get('v');
+            if (v) return v;
+            const shortsMatch = parsed.pathname.match(/^\/shorts\/([^/?#]+)/i);
+            if (shortsMatch?.[1]) return shortsMatch[1];
+        }
+    } catch {
+        const vMatch = url.match(/[?&]v=([^&#]+)/i);
+        if (vMatch?.[1]) return vMatch[1];
+        const shortsMatch = url.match(/\/shorts\/([^/?#]+)/i);
+        if (shortsMatch?.[1]) return shortsMatch[1];
+        const shortHostMatch = url.match(/youtu\.be\/([^/?#]+)/i);
+        if (shortHostMatch?.[1]) return shortHostMatch[1];
+    }
+    return null;
+};
+
+const ytOEmbedCache = new Map<string, { title: string; authorName?: string }>();
+
+/**
+ * Resolves the authoritative video title (and channel name) for a YouTube videoId via oEmbed.
+ * Uses a 2s timeout and caches successful lookups by videoId in memory.
+ */
+export const fetchYouTubeOEmbedTitle = async (
+    videoId: string
+): Promise<{ title: string; authorName?: string } | null> => {
+    const id = (videoId || '').trim();
+    if (!id) return null;
+    const cached = ytOEmbedCache.get(id);
+    if (cached) return cached;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+        const endpoint = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`;
+        const res = await fetch(endpoint, { signal: controller.signal });
+        if (!res.ok) return null;
+        const data = await res.json();
+        const title = typeof data?.title === 'string' ? data.title.trim() : '';
+        if (!title) return null;
+        const authorName = typeof data?.author_name === 'string' && data.author_name.trim()
+            ? data.author_name.trim()
+            : undefined;
+        const entry = { title, authorName };
+        if (ytOEmbedCache.size > 200) ytOEmbedCache.clear();
+        ytOEmbedCache.set(id, entry);
+        return entry;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+export const isYouTubeVideoUrl = (url: string): boolean => {
+    if (!url) return false;
+    return /[?&]v=[^&]+/i.test(url) || /\/shorts\//i.test(url) || /youtu\.be\/[^/?#]+/i.test(url);
+};
+
+const isYouTubeWatchUrl = (url: string): boolean => {
+    if (!url) return false;
+    return /[?&]v=[^&]+/i.test(url) || /youtu\.be\/[^/?#]+/i.test(url);
+};
+
 const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: string = ''): YouTubeClassification => {
     const combined = `${cleanTitle} ${url}`;
+    const lower = cleanTitle.toLowerCase().trim();
 
     // 0. User explicitly marked this video as usual previously
     if (isYouTubeVideoMarkedUsual(cleanTitle, url)) {
@@ -1081,9 +1296,15 @@ const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: 
         };
     }
 
-    // 1. Explicit distractions (Shorts, movie reviews, trailers, gaming, vlogs, etc.)
+    // 1. Explicit distractions (Shorts, movie reviews, trailers, gaming, long entertainment, etc.)
+    const hasProductiveSignal =
+        YT_PRODUCTIVE_PATTERNS.some(rx => rx.test(combined)) ||
+        matchesObjective(cleanTitle, objectiveTitle) ||
+        Boolean(matchesCustomStudyTopics(cleanTitle));
     const isNonEduLiveStream = YT_LIVE_STREAM_PATTERN.test(combined) && !YT_EDUCATIONAL_LIVE_PATTERN.test(combined);
-    if (isNonEduLiveStream || YT_DISTRACTION_PATTERNS.some(rx => rx.test(combined))) {
+    const isHardDistraction = isNonEduLiveStream || YT_DISTRACTION_PATTERNS.some(rx => rx.test(combined));
+    const isUnqualifiedSoftDistraction = YT_SOFT_DISTRACTION_PATTERN.test(combined) && !hasProductiveSignal;
+    if (isHardDistraction || isUnqualifiedSoftDistraction) {
         return {
             isDistraction: true,
             verdict: 'DISTRACTION',
@@ -1096,9 +1317,20 @@ const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: 
         };
     }
 
-    // 2. Neutral YouTube homepage / blank tab
-    const lower = cleanTitle.toLowerCase();
-    if (!lower || lower === 'youtube' || lower === 'home' || lower === 'subscriptions') {
+    // 1.5 Ambiguous soft term + productive signal on a watch page -> let Gemini AI decide
+    if (YT_SOFT_DISTRACTION_PATTERN.test(combined) && hasProductiveSignal && isYouTubeWatchUrl(url)) {
+        return {
+            isDistraction: false,
+            verdict: 'NEUTRAL',
+            category: 'NEUTRAL',
+            cleanTitle,
+            reason: 'Contains both study and ambiguous terms — deferring to AI check.',
+            url
+        };
+    }
+
+    // 2. HOME / feed / blank "YouTube" loading title (never block, never cache permanently)
+    if (YT_HOME_TITLES.has(lower) && !/\/shorts\//i.test(url)) {
         return {
             isDistraction: false,
             verdict: 'NEUTRAL',
@@ -1166,13 +1398,28 @@ const localClassifyYouTube = (cleanTitle: string, objectiveTitle?: string, url: 
 export const classifyYouTubeVideo = async (
     rawTitle: string,
     objectiveTitle?: string,
-    url: string = ''
+    url: string = '',
+    authorName?: string
 ): Promise<YouTubeClassification> => {
     const searchQuery = extractYouTubeSearchQuery(url);
     const cleanTitle = extractYouTubeTitle(rawTitle) || searchQuery;
     const subject = searchQuery && (!cleanTitle || cleanTitle.toLowerCase() === 'youtube')
         ? searchQuery
         : cleanTitle;
+
+    // Browse / search / homepage / channel pages stay quiet so users can pick a video freely.
+    if (!isYouTubeVideoUrl(url)) {
+        return {
+            isDistraction: false,
+            verdict: 'NEUTRAL',
+            category: 'NEUTRAL',
+            cleanTitle: subject || 'YouTube',
+            reason: searchQuery
+                ? 'YouTube search results — pick a usual work/study video.'
+                : 'YouTube browse page — open a video to classify.',
+            url
+        };
+    }
 
     // Always honor user overrides immediately before cache or AI
     if (isYouTubeVideoMarkedUsual(subject, url)) {
@@ -1196,30 +1443,43 @@ export const classifyYouTubeVideo = async (
     }
 
     const local = localClassifyYouTube(subject, objectiveTitle, url);
-    if (local.verdict !== 'NEUTRAL' || !subject || subject.toLowerCase() === 'youtube') {
+    const isHomePage = local.verdict === 'NEUTRAL' && YT_HOME_TITLES.has(subject.toLowerCase().trim());
+    if (isHomePage) {
+        // Never cache HOME / loading titles permanently
+        return local;
+    }
+    if (local.verdict !== 'NEUTRAL') {
         if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
         youtubeVideoCache.set(cacheKey, { result: local, ts: Date.now() });
         return local;
     }
 
     // Ambiguous video title or search query -> ask Gemini AI
+    let lastAiError = '';
     if (getGeminiApiKey()) {
         try {
+            const customTopics = getCustomStudyTopics();
             const systemInstruction =
-                'You evaluate whether a YouTube video or search query is productive/educational or a distraction. ' +
+                'You evaluate whether a YouTube video or search query is USUAL (study/work) or UNUSUAL (distraction). ' +
                 'Return ONLY valid JSON: {"verdict":"PRODUCTIVE_MATCH"|"PRODUCTIVE_OTHER"|"DISTRACTION","reason":"1 short sentence"}. ' +
-                'Rules: ' +
-                '- PRODUCTIVE_MATCH: educational, tutorial, coding, engineering, academic, study, lecture, or skill-building content aligned with the user objective. ' +
-                '- PRODUCTIVE_OTHER: genuinely educational, technical, engineering (ECE, EEE, mechanical, civil, CS), medical, academic, or skill-building content on another productive topic (ALLOWED). ' +
-                '- DISTRACTION: YouTube Shorts, entertainment livestreams, gaming streams/gameplay/esports, movie reviews, trailers, vlogs, comedy, reactions, gossip, sports highlights, music/entertainment, or anything off-goal when the user goal is study/work.';
+                'USUAL (allowed): ' +
+                '- PRODUCTIVE_MATCH: study, research, tutorials, lectures, engineering, coding, academic deep-dives, exam prep, skill building, or how-to work skills aligned with the active objective or custom study topics. ' +
+                '- PRODUCTIVE_OTHER: genuine educational/academic/engineering/CS/ECE/math/science/research content on another productive topic. ' +
+                'UNUSUAL (blocked): ' +
+                '- DISTRACTION: ALL entertainment including LONG videos — YouTube Shorts, vlogs, comedy, roasts, reactions, challenges, pranks, entertainment podcasts/interviews, movie/TV clips & reviews, anime, gaming, sports highlights, music videos, celebrity gossip, travel/food vlogs, clickbait, or random storytime/lifestyle unrelated to the objective.';
 
             const kind = searchQuery ? 'Search Query' : 'Video Title';
-            const prompt = `${kind}: "${subject}"\nUser Goal/Objective: "${objectiveTitle || 'Study / Productive Work'}"\nURL: "${url || 'none'}"`;
+            const prompt =
+                `${kind}: "${subject}"\n` +
+                (authorName ? `Channel: "${authorName}"\n` : '') +
+                `URL: "${url || 'none'}"\n` +
+                `Active Objective: "${objectiveTitle || 'Study / Productive Work'}"\n` +
+                `Custom Study Topics: "${customTopics.length > 0 ? customTopics.join(', ') : 'none'}"`;
 
             const res = await callGeminiText({
                 message: prompt,
                 systemInstruction,
-                maxOutputTokens: 90,
+                maxOutputTokens: 160,
                 temperature: 0,
                 responseMimeType: 'application/json'
             });
@@ -1232,40 +1492,57 @@ export const classifyYouTubeVideo = async (
                     parsed?.verdict === 'PRODUCTIVE_OTHER' ||
                     parsed?.verdict === 'DISTRACTION'
                         ? parsed.verdict
-                        : 'NEUTRAL';
+                        : 'UNVERIFIED';
                 const result: YouTubeClassification = {
                     isDistraction: verdict === 'DISTRACTION',
                     verdict,
-                    category: verdict === 'DISTRACTION' ? 'UNUSUAL' : verdict === 'NEUTRAL' ? 'NEUTRAL' : 'USUAL',
+                    category: verdict === 'DISTRACTION' ? 'UNUSUAL' : verdict === 'UNVERIFIED' ? 'NEUTRAL' : 'USUAL',
                     cleanTitle: subject,
                     reason: typeof parsed?.reason === 'string' && parsed.reason.trim()
                         ? parsed.reason.trim()
                         : (verdict === 'DISTRACTION'
-                            ? 'Unusual or off-goal content detected (entertainment, stream, or Shorts).'
-                            : verdict === 'NEUTRAL'
-                                ? 'Could not classify confidently — allowing video.'
+                            ? 'Unusual entertainment or off-goal video detected.'
+                            : verdict === 'UNVERIFIED'
+                                ? 'AI returned an unclear verdict — please verify.'
                                 : 'Usual productive educational content verified.'),
                     url
                 };
-                if (result.verdict !== 'NEUTRAL') {
+                if (result.verdict !== 'UNVERIFIED') {
                     if (youtubeVideoCache.size > 200) youtubeVideoCache.clear();
                     youtubeVideoCache.set(cacheKey, { result, ts: Date.now() });
                 }
                 return result;
             }
-            console.warn('[YouTube AI Classify Error]', res.error || 'Empty response from Gemini.');
+            lastAiError = res.error || 'Empty response from Gemini.';
+            console.warn('[YouTube AI Classify Error]', lastAiError);
         } catch (err: any) {
-            console.warn('[YouTube AI Classify Error]', err?.message || err);
+            lastAiError = err?.message || String(err);
+            console.warn('[YouTube AI Classify Error]', lastAiError);
         }
+    } else {
+        lastAiError = 'Missing Gemini API key.';
     }
 
-    // Safe fallback if AI is unavailable/times out: default to NEUTRAL (do not auto-close the tab)
+    // Never silently allow AND never auto-close a real watch page when AI fails -> UNVERIFIED
+    if (isYouTubeWatchUrl(url) && subject && !YT_HOME_TITLES.has(subject.toLowerCase().trim())) {
+        const shortErr = lastAiError.length > 72 ? `${lastAiError.slice(0, 72)}…` : lastAiError;
+        return {
+            isDistraction: false,
+            verdict: 'UNVERIFIED',
+            category: 'NEUTRAL',
+            cleanTitle: subject,
+            reason: `AI check unavailable (${shortErr || 'offline'}). Verify before continuing.`,
+            url
+        };
+    }
+
+    // Search results / non-watch pages stay NEUTRAL when AI is unavailable (never cached)
     return {
         isDistraction: false,
         verdict: 'NEUTRAL',
         category: 'NEUTRAL',
         cleanTitle: subject,
-        reason: 'AI check unavailable — allowing video without closing tab.',
+        reason: 'AI check unavailable — browse to a study video.',
         url
     };
 };

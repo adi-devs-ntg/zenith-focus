@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Shield, AlertTriangle, Clock, ArrowRight } from 'lucide-react';
 import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { usePopupSpeech } from '../hooks/usePopupSpeech';
@@ -20,9 +20,11 @@ interface GuardianInterrogationModalProps {
 }
 
 const TIMER_OPTIONS = [1, 2, 3, 4, 5];
+const AUTO_CLOSE_SECONDS = 10;
 
 export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProps> = ({
     appName,
+    winTitle,
     remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
     appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
     appUsed = 0,
@@ -35,6 +37,12 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
     const [selectedDuration, setSelectedDuration] = useState<number>(() =>
         safeRemaining >= 2 ? 2 : Math.max(1, safeRemaining)
     );
+    const [secondsLeft, setSecondsLeft] = useState<number>(AUTO_CLOSE_SECONDS);
+    const [granting, setGranting] = useState<boolean>(false);
+    const onCloseRef = useRef(onClose);
+    useEffect(() => {
+        onCloseRef.current = onClose;
+    }, [onClose]);
     const effectiveExhausted = isQuotaExhausted || safeRemaining < 1;
     const effectiveSelectedDuration = Math.min(selectedDuration, Math.max(1, safeRemaining));
     const promptText = effectiveExhausted
@@ -43,11 +51,33 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
 
     usePopupSpeech(promptText, true, `${appName}|${effectiveExhausted}|${safeRemaining}`);
 
+    // Reset visible 10-second auto-close countdown whenever a new distraction triggers the modal.
+    // Uses onCloseRef so parent re-renders (e.g., active timer tick) never reset the countdown!
+    useEffect(() => {
+        if (granting) return;
+        setSecondsLeft(AUTO_CLOSE_SECONDS);
+        const interval = setInterval(() => {
+            setSecondsLeft((prev) => {
+                if (prev <= 1) {
+                    clearInterval(interval);
+                    onCloseRef.current?.();
+                    return 0;
+                }
+                return prev - 1;
+            });
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [appName, winTitle, effectiveExhausted, granting]);
+
     const handleAllow = (minutes: number) => {
         if (effectiveExhausted) return;
+        setGranting(true);
+        // Do NOT call onClose() here — onClose() closes the distracting tab/app.
+        // grantAccess() closes the modal and starts presence-aware active-second tracking.
         onGrantAccess?.(appName, Math.min(minutes, safeRemaining), `${minutes}m timer`);
-        onClose?.();
     };
+
+    const progressPct = Math.max(0, Math.min(100, (secondsLeft / AUTO_CLOSE_SECONDS) * 100));
 
     return (
         <PopupShell
@@ -55,11 +85,13 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
             accent="danger"
             zIndexClass="z-[9999]"
             onClose={onClose}
-            showCloseButton
+            showCloseButton={false}
+            closeOnBackdrop={false}
+            disableEscapeClose
             className="max-w-[460px] font-sans select-none"
         >
             {/* Header */}
-            <div className="flex items-start justify-between gap-4 pb-4 mb-5 border-b border-white/10 pr-8">
+            <div className="flex items-start justify-between gap-4 pb-4 mb-5 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${POPUP_BADGE_CLASSES.danger}`}>
                         <Shield size={17} />
@@ -80,6 +112,12 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                         </h2>
                     </div>
                 </div>
+                <span
+                    aria-label={`Auto-closing in ${secondsLeft} seconds`}
+                    className="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-[11px] font-bold tabular-nums"
+                >
+                    {secondsLeft}s
+                </span>
             </div>
 
             {effectiveExhausted ? (
@@ -90,8 +128,14 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                             Shared Daily Limit Reached ({appUsed}/{appLimit}m)
                         </h3>
                         <p className="text-xs text-zinc-400">
-                            All distraction apps are locked for today. Return to focus.
+                            All distraction apps are locked for today. Closing in {secondsLeft}s.
                         </p>
+                    </div>
+                    <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                            className="h-full bg-rose-500 transition-all duration-1000 linear"
+                            style={{ width: `${progressPct}%` }}
+                        />
                     </div>
                     <div className="pt-1 flex items-center justify-center">
                         <button
@@ -114,6 +158,20 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                             <Clock size={12} className="text-zinc-500 shrink-0" />
                             <span>Pick a quick timer ({safeRemaining}m shared rest left today) — locked after time is up.</span>
                         </p>
+                    </div>
+
+                    {/* Auto-close countdown bar */}
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
+                            <span>Closing automatically in {secondsLeft}s unless you pick a rest timer</span>
+                            <span className="font-bold text-rose-200 tabular-nums">{secondsLeft}s</span>
+                        </div>
+                        <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                            <div
+                                className="h-full bg-[#FF5B1F] transition-all duration-1000 linear"
+                                style={{ width: `${progressPct}%` }}
+                            />
+                        </div>
                     </div>
 
                     {/* Fixed 5-block Timer Selector (1m..5m); disables blocks above remaining shared pool */}

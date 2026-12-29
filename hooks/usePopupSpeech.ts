@@ -23,6 +23,7 @@ export const usePopupSpeech = (
     const key = `${speechKey || ''}|${clean}`;
     if (lastSpokenRef.current === key) return;
     if (typeof localStorage !== 'undefined' && localStorage.getItem('zenith_zeincy_voice_enabled') === 'false') {
+      console.warn('[PopupSpeech] Skipped speech because zenith_zeincy_voice_enabled is false.');
       return;
     }
 

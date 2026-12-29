@@ -474,7 +474,9 @@ async function enrichActiveWindowWithUrl(result) {
     const title = result.title || '';
     const cacheKey = `${result.owner?.processId || 0}|${result.id || 0}|${title}`;
     const cached = browserUrlCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < 3000) {
+    // Cache real URLs for 3s, but only cache empty '' for 500ms so loading tabs re-check immediately.
+    const ttl = cached?.url ? 3000 : 500;
+    if (cached && Date.now() - cached.ts < ttl) {
         return cached.url ? { ...result, url: cached.url } : result;
     }
     const url = await getBrowserUrlFromHwnd(result.id, title);
@@ -658,7 +660,11 @@ function createWindow() {
     });
 
     mainWindow.on('resize', saveWindowState);
-    mainWindow.on('blur', saveWindowState);
+    mainWindow.on('blur', () => {
+        saveWindowState();
+        // Reset dedup so switching straight to a pre-opened distracting window always emits immediately.
+        lastActiveWindow = null;
+    });
 
     mainWindow.on('minimize', () => {
         console.log('[Main] Main window minimized - showing mini timer');

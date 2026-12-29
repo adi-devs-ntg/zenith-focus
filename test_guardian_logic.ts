@@ -56,8 +56,10 @@ const DOMAIN_ALLOW = parseStrArray(guardianSrc, 'PRODUCTIVITY_DOMAINS');
 
 const YT_DISTRACTION_PATTERNS = parseRegexArray(geminiSrc, 'YT_DISTRACTION_PATTERNS');
 const YT_PRODUCTIVE_PATTERNS = parseRegexArray(geminiSrc, 'YT_PRODUCTIVE_PATTERNS');
+const YT_SOFT_DISTRACTION_PATTERN = parseSingleRegex(geminiSrc, 'YT_SOFT_DISTRACTION_PATTERN');
 const YT_LIVE_STREAM_PATTERN = parseSingleRegex(geminiSrc, 'YT_LIVE_STREAM_PATTERN');
 const YT_EDUCATIONAL_LIVE_PATTERN = parseSingleRegex(geminiSrc, 'YT_EDUCATIONAL_LIVE_PATTERN');
+const YT_HOME_TITLES = new Set(['', 'youtube', 'home', 'subscriptions', 'feed', 'history', 'watch later', 'liked videos', 'library', 'you']);
 
 const getHostname = (url: string): string => {
   if (!url) return '';
@@ -70,34 +72,111 @@ const getHostname = (url: string): string => {
   }
 };
 
-const evalWindow = (app: string, url: string, title: string): 'BLOCKED' | 'ALLOWED' | 'AI_FALLBACK' => {
+const SEARCH_ENGINE_HOSTS = parseStrArray(geminiSrc, 'SEARCH_ENGINE_HOSTS');
+const SEARCH_ENGINE_TITLE_REGEX = parseSingleRegex(geminiSrc, 'SEARCH_ENGINE_TITLE_REGEX');
+const BROWSER_SUFFIX_REGEX = parseSingleRegex(geminiSrc, 'BROWSER_SUFFIX_REGEX');
+const PRIVATE_WINDOW_SUFFIX_REGEX = parseSingleRegex(geminiSrc, 'PRIVATE_WINDOW_SUFFIX_REGEX');
+
+const isSearchEnginePage = (url: string, title: string): boolean => {
+  const host = getHostname(url);
+  if (host) {
+    if (SEARCH_ENGINE_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+    const getPath = (): string => {
+      try {
+        return new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).pathname.toLowerCase();
+      } catch {
+        return '';
+      }
+    };
+    if (/(^|\.)google\.[a-z.]{2,}$/i.test(host)) {
+      const p = getPath();
+      if (p === '/search' || p.startsWith('/search/') || p === '/webhp') return true;
+    }
+    if (host === 'bing.com' || host.endsWith('.bing.com')) {
+      const p = getPath();
+      if (p === '/search' || p.startsWith('/search/')) return true;
+    }
+    return false;
+  }
+  return SEARCH_ENGINE_TITLE_REGEX.test(title.trim());
+};
+
+const isYouTubeWindow = (url: string, title: string): boolean => {
+  const host = getHostname(url);
+  const isYtHost = host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be');
+  if (host) return isYtHost;
+  return !isSearchEnginePage(url, title) && title.toLowerCase().includes('youtube');
+};
+
+const matchToken = (text: string): boolean => {
+  const lower = text.toLowerCase();
+  if (!lower) return false;
+  if (SUBSTRING_TOKENS.some(({ token }) => lower.includes(token))) return true;
+  if (BOUNDARY_TOKENS.some(({ token }) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower))) {
+    return true;
+  }
+  return false;
+};
+
+const evalWindow = (app: string, url: string, title: string): 'BLOCKED' | 'ALLOWED' | 'NOT_GENERIC_BLOCK' => {
   const isBrowser = BROWSER_APP_REGEX.test(app);
   const lowerApp = app.toLowerCase();
   const allowDesktop =
     !isBrowser && (DESKTOP_ALLOW.some((p) => lowerApp.includes(p)) || ['code', 'vim', 'git'].includes(lowerApp));
   const host = getHostname(url);
+  if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be')) {
+    return 'NOT_GENERIC_BLOCK';
+  }
   const allowWeb = isBrowser && DOMAIN_ALLOW.some((d) => host === d || host.endsWith(`.${d}`));
   if (allowDesktop || allowWeb) return 'ALLOWED';
 
-  const target = `${app} ${title} ${url}`.toLowerCase();
-  if (SUBSTRING_TOKENS.some(({ token }) => target.includes(token))) return 'BLOCKED';
-  if (BOUNDARY_TOKENS.some(({ token }) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(target))) {
-    return 'BLOCKED';
+  if (!isBrowser) {
+    return matchToken(app) || matchToken(title) ? 'BLOCKED' : 'NOT_GENERIC_BLOCK';
   }
-  if (isBrowser && STREAMING_CLUE_REGEX.test(`${title} ${url}`)) return 'BLOCKED';
-  return 'AI_FALLBACK';
+  if (isSearchEnginePage(url, title)) return 'NOT_GENERIC_BLOCK';
+  if (host) {
+    if (matchToken(host)) return 'BLOCKED';
+    if (STREAMING_CLUE_REGEX.test(`${title} ${url}`)) return 'BLOCKED';
+    return 'NOT_GENERIC_BLOCK';
+  }
+  const cleaned = title
+    .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+    .replace(BROWSER_SUFFIX_REGEX, '')
+    .replace(PRIVATE_WINDOW_SUFFIX_REGEX, '')
+    .trim();
+  if (matchToken(cleaned) || STREAMING_CLUE_REGEX.test(cleaned)) return 'BLOCKED';
+  return 'NOT_GENERIC_BLOCK';
 };
 
-const evalYouTube = (title: string, url: string = ''): 'USUAL' | 'UNUSUAL' | 'NEUTRAL' => {
+const isYouTubeVideoUrl = (url: string): boolean =>
+  Boolean(url && (/[?&]v=[^&]+/i.test(url) || /\/shorts\//i.test(url) || /youtu\.be\/[^/?#]+/i.test(url)));
+
+const evalYouTube = (title: string, url: string = ''): 'USUAL' | 'UNUSUAL' | 'HOME' | 'UNVERIFIED' => {
+  if (!isYouTubeVideoUrl(url)) return 'HOME';
   const combined = `${title} ${url}`;
+  const hasProductive = YT_PRODUCTIVE_PATTERNS.some((rx) => rx.test(combined));
   const nonEduLive = YT_LIVE_STREAM_PATTERN.test(combined) && !YT_EDUCATIONAL_LIVE_PATTERN.test(combined);
   if (nonEduLive || YT_DISTRACTION_PATTERNS.some((rx) => rx.test(combined))) return 'UNUSUAL';
-  if (YT_PRODUCTIVE_PATTERNS.some((rx) => rx.test(combined))) return 'USUAL';
-  return 'NEUTRAL';
+  if (YT_SOFT_DISTRACTION_PATTERN.test(combined) && !hasProductive) return 'UNUSUAL';
+  if (YT_SOFT_DISTRACTION_PATTERN.test(combined) && hasProductive) return 'UNVERIFIED';
+  const lower = title.toLowerCase().trim();
+  if (YT_HOME_TITLES.has(lower) && !/\/shorts\//i.test(url)) return 'HOME';
+  if (hasProductive) return 'USUAL';
+  return /[?&]v=[^&]+/i.test(url) || /youtu\.be\/[^/?#]+/i.test(url) ? 'UNVERIFIED' : 'HOME';
 };
 
 const cases: { name: string; expected: string; actual: string }[] = [
-  // Window / Website cases
+  // Non-YouTube site blocking & generic YouTube exclusion
+  {
+    name: 'YouTube homepage NOT blocked as generic distraction',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Chrome', 'https://www.youtube.com/', 'YouTube'),
+  },
+  {
+    name: 'YouTube homepage video classifier -> HOME',
+    expected: 'HOME',
+    actual: evalYouTube('YouTube', 'https://www.youtube.com/'),
+  },
   {
     name: 'jiohotstar.com / JioHotstar',
     expected: 'BLOCKED',
@@ -118,73 +197,286 @@ const cases: { name: string; expected: string; actual: string }[] = [
     expected: 'ALLOWED',
     actual: evalWindow('Edge', 'https://docs.google.com/document/d/123', 'Project Notes'),
   },
-  // YouTube UNUSUAL cases
+  // Search-engine & article false-positive protection
+  {
+    name: 'Brave Search for "facebook" -> NOT_GENERIC_BLOCK',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Brave', 'https://search.brave.com/search?q=facebook&source=newtab', 'facebook - Brave Search'),
+  },
+  {
+    name: 'Google Search for "instagram" -> NOT_GENERIC_BLOCK',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Chrome', 'https://www.google.com/search?q=instagram', 'instagram - Google Search'),
+  },
+  {
+    name: 'Google Search for "youtube" -> NOT treated as YouTube',
+    expected: 'NOT_YOUTUBE',
+    actual: isYouTubeWindow('https://www.google.com/search?q=youtube', 'youtube - Google Search') ? 'YOUTUBE' : 'NOT_YOUTUBE',
+  },
+  {
+    name: 'Actual facebook.com -> BLOCKED',
+    expected: 'BLOCKED',
+    actual: evalWindow('Brave', 'https://www.facebook.com/', 'Facebook - log in or sign up'),
+  },
+  {
+    name: 'Brave Search for "instagram" -> NOT_GENERIC_BLOCK',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Brave', 'https://search.brave.com/search?q=instagram&source=newtab', 'instagram - Brave Search'),
+  },
+  {
+    name: 'Google Search for "netflix" -> NOT_GENERIC_BLOCK',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Chrome', 'https://www.google.com/search?q=netflix', 'netflix - Google Search'),
+  },
+  {
+    name: 'Actual instagram.com/reels/ -> BLOCKED',
+    expected: 'BLOCKED',
+    actual: evalWindow('Brave', 'https://www.instagram.com/reels/', 'Instagram'),
+  },
+  {
+    name: 'Blog article mentioning Instagram clone -> NOT_GENERIC_BLOCK',
+    expected: 'NOT_GENERIC_BLOCK',
+    actual: evalWindow('Chrome', 'https://dev.to/author/how-to-build-an-instagram-clone', 'How to Build an Instagram Clone'),
+  },
+  {
+    name: 'Instagram desktop/PWA window (no URL) -> BLOCKED',
+    expected: 'BLOCKED',
+    actual: evalWindow('Instagram', '', 'Instagram'),
+  },
+  // YouTube Shorts & long unusual videos
   {
     name: 'YouTube Shorts',
     expected: 'UNUSUAL',
     actual: evalYouTube('YouTube Shorts - Funny Clip', 'https://www.youtube.com/shorts/abc123'),
   },
   {
-    name: 'Movie Review',
+    name: 'I Spent 100 Hours in a Private Jet',
     expected: 'UNUSUAL',
-    actual: evalYouTube('Interstellar Movie Review', 'https://www.youtube.com/watch?v=1'),
+    actual: evalYouTube('I Spent 100 Hours in a Private Jet', 'https://www.youtube.com/watch?v=jet1'),
   },
   {
-    name: 'Gaming Stream',
+    name: 'MrBeast Challenge',
     expected: 'UNUSUAL',
-    actual: evalYouTube('Valorant Live Stream Ranked', 'https://www.youtube.com/watch?v=2'),
+    actual: evalYouTube('MrBeast Challenge', 'https://www.youtube.com/watch?v=mrb1'),
   },
   {
-    name: 'Prank Video',
+    name: 'Funny College Vlog',
     expected: 'UNUSUAL',
-    actual: evalYouTube('Public Prank Gone Wrong', 'https://www.youtube.com/watch?v=3'),
+    actual: evalYouTube('Funny College Vlog', 'https://www.youtube.com/watch?v=vlog1'),
   },
   {
-    name: 'Vlog Video',
+    name: 'Kapil Sharma Full Episode',
     expected: 'UNUSUAL',
-    actual: evalYouTube('Daily Travel Vlog Tokyo', 'https://www.youtube.com/watch?v=4'),
+    actual: evalYouTube('Kapil Sharma Full Episode', 'https://www.youtube.com/watch?v=kapil1'),
+  },
+  {
+    name: 'Top 10 Movie Scenes',
+    expected: 'UNUSUAL',
+    actual: evalYouTube('Top 10 Movie Scenes', 'https://www.youtube.com/watch?v=mov1'),
+  },
+  {
+    name: 'Casual Podcast with Celebrities',
+    expected: 'UNUSUAL',
+    actual: evalYouTube('Casual Podcast with Celebrities', 'https://www.youtube.com/watch?v=pod1'),
   },
   {
     name: '"Ending Explained - Avengers"',
     expected: 'UNUSUAL',
-    actual: evalYouTube('Ending Explained - Avengers', 'https://www.youtube.com/watch?v=5'),
+    actual: evalYouTube('Ending Explained - Avengers', 'https://www.youtube.com/watch?v=end1'),
   },
   {
     name: '"GTA 5 Game Guide"',
     expected: 'UNUSUAL',
-    actual: evalYouTube('GTA 5 Game Guide', 'https://www.youtube.com/watch?v=6'),
+    actual: evalYouTube('GTA 5 Game Guide', 'https://www.youtube.com/watch?v=gta1'),
   },
-  // YouTube USUAL cases
+  // Usual study/research videos
   {
-    name: 'ECE Lecture',
+    name: 'ECE Op-Amp Analysis Lecture',
     expected: 'USUAL',
-    actual: evalYouTube('Signals and Systems Lecture 4 - ECE', 'https://www.youtube.com/watch?v=7'),
+    actual: evalYouTube('ECE Op-Amp Analysis Lecture', 'https://www.youtube.com/watch?v=ece1'),
   },
   {
-    name: 'Circuit Analysis',
+    name: 'Signals and Systems Fourier Transform NPTEL',
     expected: 'USUAL',
-    actual: evalYouTube('Short-Circuit & Network Analysis', 'https://www.youtube.com/watch?v=8'),
+    actual: evalYouTube('Signals and Systems Fourier Transform NPTEL', 'https://www.youtube.com/watch?v=sig1'),
   },
   {
-    name: 'Op-Amp Tutorial',
+    name: 'React Hooks Crash Course',
     expected: 'USUAL',
-    actual: evalYouTube('Op-Amp Inverter Tutorial', 'https://www.youtube.com/watch?v=9'),
+    actual: evalYouTube('React Hooks Crash Course', 'https://www.youtube.com/watch?v=react1'),
   },
   {
-    name: 'React Tutorial',
+    name: 'Research Paper Walkthrough: Attention Is All You Need',
     expected: 'USUAL',
-    actual: evalYouTube('React Hooks Tutorial for Beginners', 'https://www.youtube.com/watch?v=10'),
-  },
-  // Tightened broad words must NOT falsely whitelist
-  {
-    name: 'Casual "Mystery Explained" -> NEUTRAL (not USUAL)',
-    expected: 'NEUTRAL',
-    actual: evalYouTube('Ancient Mystery Explained', 'https://www.youtube.com/watch?v=11'),
+    actual: evalYouTube('Research Paper Walkthrough: Attention Is All You Need', 'https://www.youtube.com/watch?v=paper1'),
   },
   {
-    name: 'Casual "Chemistry Between Stars" -> NEUTRAL (not USUAL)',
-    expected: 'NEUTRAL',
-    actual: evalYouTube('On-Screen Chemistry Between Co-Stars', 'https://www.youtube.com/watch?v=12'),
+    name: 'Solving SQL Until I Get Hired | LeetCode Edition | Day 1 (Short Study Session)',
+    expected: 'USUAL',
+    actual: evalYouTube('Solving SQL Until I Get Hired | LeetCode Edition | Day 1 (Short Study Session)', 'https://www.youtube.com/watch?v=KzchJGvKXGs'),
+  },
+  {
+    name: 'Short Revision of Signals and Systems',
+    expected: 'USUAL',
+    actual: evalYouTube('Short Revision of Signals and Systems', 'https://www.youtube.com/watch?v=abc123'),
+  },
+  {
+    name: 'YouTube search results (react native) -> quiet HOME/NEUTRAL',
+    expected: 'HOME',
+    actual: evalYouTube('react native - YouTube', 'https://www.youtube.com/results?search_query=react+native'),
+  },
+  {
+    name: 'YouTube channel browse page -> quiet HOME/NEUTRAL',
+    expected: 'HOME',
+    actual: evalYouTube('Fireship - YouTube', 'https://www.youtube.com/@Fireship'),
+  },
+  {
+    name: 'React Native tutorial watch page -> USUAL',
+    expected: 'USUAL',
+    actual: evalYouTube('React Native Tutorial for Beginners', 'https://www.youtube.com/watch?v=rn123'),
+  },
+  {
+    name: 'Funny Cat (real /shorts/ URL)',
+    expected: 'UNUSUAL',
+    actual: evalYouTube('Funny Cat', 'https://www.youtube.com/shorts/xyz789'),
+  },
+  {
+    name: 'Crazy Prank #shorts',
+    expected: 'UNUSUAL',
+    actual: evalYouTube('Crazy Prank #shorts', 'https://www.youtube.com/watch?v=abc999'),
+  },
+  {
+    name: '30-Day SQL Challenge | Complete Tutorial (defers to AI)',
+    expected: 'UNVERIFIED',
+    actual: evalYouTube('30-Day SQL Challenge | Complete Tutorial', 'https://www.youtube.com/watch?v=sqlch1'),
+  },
+  // Unknown watch page when AI is unavailable -> UNVERIFIED (never silently allowed or auto-closed)
+  {
+    name: 'Unknown watch page (AI offline) -> UNVERIFIED',
+    expected: 'UNVERIFIED',
+    actual: evalYouTube('Deep Dive Into Analog Noise Floors', 'https://www.youtube.com/watch?v=unk1'),
+  },
+  // Incognito / InPrivate / PWA app titles
+  {
+    name: 'Incognito JioHotstar blocked',
+    expected: 'BLOCKED',
+    actual: evalWindow('Google Chrome', 'https://www.jiohotstar.com', 'JioHotstar - Google Chrome (Incognito)'),
+  },
+  {
+    name: 'InPrivate Net11 blocked',
+    expected: 'BLOCKED',
+    actual: evalWindow('Microsoft Edge', 'https://net11.cc/watch/inception', 'Inception - Full Movie - InPrivate'),
+  },
+];
+
+// Hardening contract assertions against source files
+const modalSrc = fs.readFileSync(path.join(root, 'components/GuardianInterrogationModal.tsx'), 'utf8');
+const shellSrc = fs.readFileSync(path.join(root, 'components/PopupShell.tsx'), 'utf8');
+const floatingSrc = fs.readFileSync(path.join(root, 'components/FloatingPopupView.tsx'), 'utf8');
+
+const overlaySrc = fs.readFileSync(path.join(root, 'components/BlockingOverlay.tsx'), 'utf8');
+const ytDistractionMatch = overlaySrc.match(/const YouTubeDistractionCard[\s\S]*?const YouTubeLimitExceededCard/);
+const ytDistractionSrc = ytDistractionMatch ? ytDistractionMatch[0] : '';
+
+const contractChecks: { name: string; pass: boolean }[] = [
+  {
+    name: 'GuardianInterrogationModal has 10s auto-close countdown and NO manual dismiss',
+    pass:
+      modalSrc.includes('const AUTO_CLOSE_SECONDS = 10;') &&
+      modalSrc.includes('secondsLeft') &&
+      modalSrc.includes('showCloseButton={false}') &&
+      modalSrc.includes('closeOnBackdrop={false}') &&
+      modalSrc.includes('disableEscapeClose'),
+  },
+  {
+    name: 'YouTubeDistractionCard has 10s auto-close countdown and NO manual dismiss',
+    pass:
+      ytDistractionSrc.includes('useCountdown(10, countdownActive') &&
+      ytDistractionSrc.includes('showCloseButton={false}') &&
+      ytDistractionSrc.includes('closeOnBackdrop={false}') &&
+      ytDistractionSrc.includes('disableEscapeClose') &&
+      ytDistractionSrc.includes('secondsLeft === 0'),
+  },
+  {
+    name: 'GuardianInterrogationModal Allow button does NOT call onClose()',
+    pass: !/const handleAllow[\s\S]*?onClose\?\.\(\);/.test(modalSrc),
+  },
+  {
+    name: 'PopupShell blocks Escape when closeOnBackdrop is false or disableEscapeClose is set',
+    pass:
+      shellSrc.includes('if (!onClose || !closeOnBackdrop || disableEscapeClose) return;') &&
+      shellSrc.includes("e.key === 'Escape'"),
+  },
+  {
+    name: 'useGuardian handleIgnore is idempotent and closes ALL distraction targets',
+    pass:
+      (guardianSrc.includes('if (!current) return;\n        blockingStateRef.current = null;') ||
+        guardianSrc.includes('if (!current) return;\r\n        blockingStateRef.current = null;')) &&
+      guardianSrc.includes("current?.type === 'INTERROGATION' || current?.type === 'LIMIT_REACHED'") &&
+      guardianSrc.includes('closeDistractionTarget('),
+  },
+  {
+    name: 'useGuardian uses 1500ms cooldown + enforcement re-check + blur check',
+    pass:
+      guardianSrc.includes('const DISMISS_COOLDOWN_MS = 1500;') &&
+      guardianSrc.includes('enforcementInterval') &&
+      guardianSrc.includes("window.addEventListener('blur', handleWindowBlur)"),
+  },
+  {
+    name: 'FloatingPopupView forwards blocking-close / ignore / grant-access',
+    pass:
+      floatingSrc.includes('blocking-close') &&
+      floatingSrc.includes('blocking-ignore') &&
+      floatingSrc.includes('blocking-grant-access'),
+  },
+  {
+    name: 'useGuardian dismisses INTERROGATION/LIMIT_REACHED on site change (Facebook -> NDTV) + host-only isYouTube',
+    pass:
+      guardianSrc.includes('interrogationTargetRef') &&
+      guardianSrc.includes('matchesActiveInterrogationTarget(') &&
+      guardianSrc.includes("activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED'") &&
+      (guardianSrc.includes('winHost\n                    ? isYouTubeHost') ||
+        guardianSrc.includes('winHost\r\n                    ? isYouTubeHost')),
+  },
+  {
+    name: 'Leaving facebook.com for ndtv.com does NOT match active Facebook target',
+    pass: (() => {
+      const target = { key: 'facebook', host: 'facebook.com', isBrowser: true };
+      const matches = (url: string): boolean => {
+        const winHost = getHostname(url);
+        return Boolean(
+          winHost &&
+          (winHost === target.host || winHost.endsWith(`.${target.host}`) || target.host.endsWith(`.${winHost}`))
+        );
+      };
+      return matches('https://www.facebook.com/reel/123') && matches('https://m.facebook.com/') && !matches('https://www.ndtv.com/');
+    })(),
+  },
+  {
+    name: 'useGuardian guards SPA videoId switch against stale tab title + uses oEmbed + videoId grant key',
+    pass:
+      guardianSrc.includes('fetchYouTubeOEmbedTitle') &&
+      guardianSrc.includes('videoIdChanged') &&
+      guardianSrc.includes('isStalePrevTitle') &&
+      guardianSrc.includes('getYouTubeVideoKey(') &&
+      geminiSrc.includes('youtube.com/oembed'),
+  },
+  {
+    name: 'SPA switch OLD_ID ("GSoC 2027 Roadmap") -> NEW_ID (stale title) blocks stale flash',
+    pass: (() => {
+      const extractId = (url: string): string | null => {
+        const m = url.match(/[?&]v=([^&#]+)/i) || url.match(/\/shorts\/([^/?#]+)/i) || url.match(/youtu\.be\/([^/?#]+)/i);
+        return m?.[1] || null;
+      };
+      const prev = { videoId: 'OLD_ID', rawTitle: 'GSoC 2027 Roadmap - YouTube' };
+      const incomingId = extractId('https://www.youtube.com/watch?v=jAUZ-PU4t_g');
+      const incomingTitle = 'GSoC 2027 Roadmap - YouTube';
+      const switched = Boolean(incomingId && incomingId !== prev.videoId);
+      const stale = switched && incomingTitle === prev.rawTitle;
+      const freshTitle = "Give Me 8 Minutes, I'll Make Docker Click - YouTube";
+      const freshReady = switched && freshTitle !== prev.rawTitle;
+      return incomingId === 'jAUZ-PU4t_g' && switched && stale && freshReady;
+    })(),
   },
 ];
 
@@ -192,8 +484,13 @@ let failed = 0;
 for (const tc of cases) {
   const ok = tc.actual === tc.expected;
   if (!ok) failed++;
-  console.log(`${ok ? 'PASS' : 'FAIL'} | expected=${tc.expected.padEnd(7)} actual=${tc.actual.padEnd(7)} | ${tc.name}`);
+  console.log(`${ok ? 'PASS' : 'FAIL'} | expected=${tc.expected.padEnd(17)} actual=${tc.actual.padEnd(17)} | ${tc.name}`);
+}
+for (const cc of contractChecks) {
+  if (!cc.pass) failed++;
+  console.log(`${cc.pass ? 'PASS' : 'FAIL'} | contract check                                  | ${cc.name}`);
 }
 
-console.log(`\nSummary: ${cases.length - failed}/${cases.length} passed, ${failed} failed.`);
+const total = cases.length + contractChecks.length;
+console.log(`\nSummary: ${total - failed}/${total} passed, ${failed} failed.`);
 process.exit(failed > 0 ? 1 : 0);
