@@ -74,6 +74,7 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
+      "artifactName": "Zenith-Focus-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
