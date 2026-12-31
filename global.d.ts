@@ -48,7 +48,7 @@ declare global {
                 apiKey?: string;
             }) => Promise<{ success: boolean; transcript?: string; model?: string; usage?: any; error?: string }>;
             getGoogleTTS: (text: string, lang?: string) => Promise<{ success: boolean; audioUrls?: string[]; audioDataUrl?: string; error?: string }>;
-            speakNative?: (text: string, preferBritish?: boolean) => Promise<{ success: boolean; error?: string }>;
+            speakNative?: (text: string, preferBritish?: boolean, voiceName?: string) => Promise<{ success: boolean; error?: string }>;
             stopNativeSpeech?: () => Promise<boolean>;
             speechRecognize: (audioBase64: string, mimeType?: string) => Promise<{ success: boolean; transcript?: string; error?: string }>;
             startVoiceInput?: () => Promise<{ success: boolean; error?: string }>;
@@ -66,7 +66,7 @@ declare global {
             getFloatingPopupData?: () => Promise<any>;
             closeFloatingPopup?: () => Promise<boolean>;
             closeYouTubeTab?: () => Promise<boolean>;
-            closeBrowserTab?: (matchTerm?: string) => Promise<boolean>;
+            closeBrowserTab?: (matchTerm?: string, winUrl?: string, winTitle?: string) => Promise<boolean>;
             isYouTubeOpen?: () => Promise<boolean>;
             onFloatingPopupData?: (callback: (payload: any) => void) => (() => void);
             sendFloatingPopupAction?: (action: any) => Promise<boolean>;

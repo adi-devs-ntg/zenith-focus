@@ -21,11 +21,17 @@ export interface BlockingOverlayProps {
     appLimit?: number;
     appUsed?: number;
     isQuotaExhausted?: boolean;
+    canExtend?: boolean;
     hasCompletedAllObjectives?: boolean;
     dailyGoalMet?: boolean;
+    isFocusSessionActive?: boolean;
+    isRestLockedByPomodoro?: boolean;
     onIgnore?: () => void;
     onStartFocus?: () => void;
+    onGoToFocusTimer?: () => void;
     onClose?: () => void;
+    onAutoTimeout?: () => void;
+    onSpeechDone?: () => void;
     onAcknowledge?: () => void;
     onGrantAccess?: (appName: string, reminderMinutes?: number, reason?: string) => void;
     onNavigateSafeViewer?: () => void;
@@ -54,7 +60,12 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = (props) => {
                 isQuotaExhausted={props.isQuotaExhausted}
                 hasCompletedAllObjectives={props.hasCompletedAllObjectives}
                 dailyGoalMet={props.dailyGoalMet}
+                isFocusSessionActive={props.isFocusSessionActive}
+                isRestLockedByPomodoro={props.isRestLockedByPomodoro}
                 onClose={props.onClose}
+                onAutoTimeout={props.onAutoTimeout}
+                onSpeechDone={props.onSpeechDone}
+                onGoToFocusTimer={props.onGoToFocusTimer}
                 onGrantAccess={props.onGrantAccess}
                 onNavigateSafeViewer={props.onNavigateSafeViewer}
             />
@@ -254,9 +265,11 @@ const useCountdown = (initialSeconds: number, active: boolean, resetKey: string)
 const getExtensionOffer = (
     isQuotaExhausted: boolean,
     remainingQuota: number,
-    onGrantAccess?: BlockingOverlayProps['onGrantAccess']
+    onGrantAccess?: BlockingOverlayProps['onGrantAccess'],
+    explicitCanExtend?: boolean
 ) => {
-    const canExtend = !isQuotaExhausted && remainingQuota >= 1 && Boolean(onGrantAccess);
+    const allowedByCap = explicitCanExtend !== undefined ? explicitCanExtend : true;
+    const canExtend = allowedByCap && !isQuotaExhausted && remainingQuota >= 1 && Boolean(onGrantAccess);
     const extMins = Math.min(2, Math.max(0, remainingQuota));
     const unit = extMins === 1 ? 'minute' : 'minutes';
     return { canExtend, extMins, unit };
@@ -269,6 +282,7 @@ const YouTubeUnverifiedCard: React.FC<BlockingOverlayProps> = ({
     objectiveTitle,
     remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
     isQuotaExhausted = false,
+    isFocusSessionActive = false,
     onClose,
     onGrantAccess
 }) => {
@@ -347,7 +361,7 @@ const YouTubeUnverifiedCard: React.FC<BlockingOverlayProps> = ({
                     </button>
                 </div>
 
-                {!effectiveExhausted && onGrantAccess && (
+                {!isFocusSessionActive && !effectiveExhausted && onGrantAccess && (
                     <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
                         <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
                             <Clock size={12} className="text-zinc-500" />
@@ -387,28 +401,43 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     objectiveTitle,
     remainingQuota = SHARED_DISTRACTION_LIMIT_MINUTES,
     isQuotaExhausted = false,
+    isFocusSessionActive = false,
+    isRestLockedByPomodoro = false,
     onClose,
+    onAutoTimeout,
+    onSpeechDone,
+    onGoToFocusTimer,
     onGrantAccess
 }) => {
     const [markedUsual, setMarkedUsual] = useState(false);
     const [granting, setGranting] = useState(false);
-    const countdownActive = !markedUsual && !granting;
-    const secondsLeft = useCountdown(10, countdownActive, winTitle || '');
-    const onCloseRef = useRef(onClose);
+    const effectiveExhausted = isRestLockedByPomodoro || isQuotaExhausted || remainingQuota < 1;
+    const waitForSpeech = !isFocusSessionActive && (isRestLockedByPomodoro || effectiveExhausted);
+    const totalSeconds = isFocusSessionActive ? 3 : 10;
+    const countdownActive = !markedUsual && !granting && !waitForSpeech;
+    const secondsLeft = useCountdown(totalSeconds, countdownActive, `${winTitle || ''}|${isFocusSessionActive}|${isRestLockedByPomodoro}`);
+    const onAutoTimeoutRef = useRef(onAutoTimeout || onClose);
     useEffect(() => {
-        onCloseRef.current = onClose;
-    }, [onClose]);
+        onAutoTimeoutRef.current = onAutoTimeout || onClose;
+    }, [onAutoTimeout, onClose]);
 
     useEffect(() => {
         if (countdownActive && secondsLeft === 0) {
-            onCloseRef.current?.();
+            onAutoTimeoutRef.current?.();
         }
     }, [countdownActive, secondsLeft]);
 
     usePopupSpeech(
-        `Distraction detected on YouTube.${objectiveTitle ? ` Your objective is ${objectiveTitle}.` : ''} Return to productive content.`,
+        isFocusSessionActive
+            ? 'Focus session active. Closing unusual YouTube tab.'
+            : isRestLockedByPomodoro
+            ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+            : effectiveExhausted
+            ? 'Daily shared rest limit reached. Closing YouTube tab.'
+            : `Distraction detected on YouTube.${objectiveTitle ? ` Your objective is ${objectiveTitle}.` : ''} Return to productive content.`,
         true,
-        `yt-dist|${winTitle || ''}|${objectiveTitle || ''}`
+        `yt-dist|${winTitle || ''}|${objectiveTitle || ''}|${isFocusSessionActive}|${isRestLockedByPomodoro}|${effectiveExhausted}`,
+        waitForSpeech ? onSpeechDone : undefined
     );
 
     const handleSearchObjective = () => {
@@ -422,12 +451,12 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     };
 
     const handleRest = (mins: number) => {
+        if (isFocusSessionActive || isRestLockedByPomodoro) return;
         setGranting(true);
         onGrantAccess?.('YouTube', mins, `${mins}m YouTube rest`);
     };
 
-    const effectiveExhausted = isQuotaExhausted || remainingQuota < 1;
-    const progressPct = Math.max(0, Math.min(100, (secondsLeft / 10) * 100));
+    const progressPct = Math.max(0, Math.min(100, (secondsLeft / totalSeconds) * 100));
 
     return (
         <PopupShell
@@ -506,6 +535,10 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                                 ? 'Saved as usual'
                                 : granting
                                 ? 'Starting rest timer'
+                                : waitForSpeech
+                                ? (isRestLockedByPomodoro ? 'Returning to Focus Timer…' : 'Closing after notice…')
+                                : isFocusSessionActive
+                                ? `Focus session active — closing tab in ${secondsLeft}s`
                                 : `Auto-closing in ${secondsLeft}s`}
                         </span>
                         {countdownActive && <span className="font-bold text-rose-200 tabular-nums">{secondsLeft}s</span>}
@@ -522,15 +555,27 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
 
                 {/* Primary Actions */}
                 <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                    <button
-                        type="button"
-                        onClick={handleSearchObjective}
-                        style={{ color: '#ffffff' }}
-                        className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
-                    >
-                        <ExternalLink size={14} />
-                        {objectiveTitle ? `Search "${objectiveTitle}"` : 'Search Productive Video'}
-                    </button>
+                    {isRestLockedByPomodoro ? (
+                        <button
+                            type="button"
+                            onClick={() => (onGoToFocusTimer ? onGoToFocusTimer() : onClose?.())}
+                            style={{ color: '#ffffff' }}
+                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                        >
+                            <Target size={14} />
+                            Go to Focus Timer
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={handleSearchObjective}
+                            style={{ color: '#ffffff' }}
+                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                        >
+                            <ExternalLink size={14} />
+                            {objectiveTitle ? `Search "${objectiveTitle}"` : 'Search Productive Video'}
+                        </button>
+                    )}
                     {onGrantAccess && (
                         <button
                             type="button"
@@ -546,11 +591,17 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                         onClick={onClose}
                         className="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
                     >
-                        Close Tab
+                        Return to Focus
                     </button>
                 </div>
 
-                {!effectiveExhausted && onGrantAccess && (
+                {isRestLockedByPomodoro && (
+                    <p className="text-[11px] font-mono text-center popup-muted pt-1">
+                        Complete at least one Pomodoro session (25m) to have a rest.
+                    </p>
+                )}
+
+                {!isFocusSessionActive && !effectiveExhausted && onGrantAccess && (
                     <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
                         <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
                             <Clock size={12} className="text-zinc-500" />
@@ -590,18 +641,43 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
     remainingQuota = 0,
     appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
     isQuotaExhausted = false,
+    isRestLockedByPomodoro = false,
+    canExtend: explicitCanExtend,
     onGrantAccess,
+    onStartFocus,
+    onGoToFocusTimer,
+    onAutoTimeout,
+    onSpeechDone,
     onClose
 }) => {
-    const { canExtend, extMins, unit } = getExtensionOffer(isQuotaExhausted, remainingQuota, onGrantAccess);
-    const secondsLeft = useCountdown(canExtend ? 15 : 10, true, `${winTitle || ''}|${winUrl || ''}|${canExtend}`);
+    const { canExtend, extMins, unit } = getExtensionOffer(
+        isRestLockedByPomodoro || isQuotaExhausted,
+        remainingQuota,
+        onGrantAccess,
+        isRestLockedByPomodoro ? false : explicitCanExtend
+    );
+    const waitForSpeech = !canExtend;
+    const secondsLeft = useCountdown(canExtend ? 15 : 10, canExtend, `${winTitle || ''}|${winUrl || ''}|${canExtend}|${isRestLockedByPomodoro}`);
+    const onAutoTimeoutRef = useRef(onAutoTimeout || onClose);
+    useEffect(() => {
+        onAutoTimeoutRef.current = onAutoTimeout || onClose;
+    }, [onAutoTimeout, onClose]);
+
+    useEffect(() => {
+        if (canExtend && secondsLeft === 0) {
+            onAutoTimeoutRef.current?.();
+        }
+    }, [canExtend, secondsLeft]);
 
     usePopupSpeech(
         canExtend
             ? `Time is up for YouTube. Want ${extMins} more ${unit}? You have ${remainingQuota} minutes of shared rest left today.`
-            : 'Time limit exceeded for YouTube. Return to focus now.',
+            : isRestLockedByPomodoro
+            ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+            : 'You have reached your rest time. Focus on your objectives.',
         true,
-        `yt-limit|${winTitle || ''}|${winUrl || ''}|${canExtend}|${remainingQuota}`
+        `yt-limit|${winTitle || ''}|${winUrl || ''}|${canExtend}|${isRestLockedByPomodoro}|${remainingQuota}`,
+        waitForSpeech ? onSpeechDone : undefined
     );
 
     const handleExtend = () => {
@@ -609,9 +685,17 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
         onGrantAccess('YouTube', extMins, `+${extMins}m extension`);
     };
 
-    const handleStartUsual = () => {
-        onClose?.();
-        setTimeout(() => openYouTubeUsualSearch(objectiveTitle), 350);
+    const handleFocusObjectives = () => {
+        if (isRestLockedByPomodoro && onGoToFocusTimer) {
+            onGoToFocusTimer();
+            return;
+        }
+        if (onStartFocus) {
+            onStartFocus();
+        } else {
+            onClose?.();
+        }
+        window.electronAPI?.focusApp?.();
     };
 
     return (
@@ -621,12 +705,13 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
             zIndexClass="z-[9999]"
             closeOnBackdrop={false}
             showCloseButton={false}
+            disableEscapeClose
             className="max-w-[460px] font-sans select-none"
         >
-            {/* Top-Right Auto-Close Timer */}
+            {/* Top-Right Auto-Close Timer (or calm notice while speaking) */}
             <div className="absolute top-4 right-4 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-xs font-mono font-bold text-rose-300">
                 <Clock size={12} className="text-rose-400" />
-                <span>{secondsLeft}s</span>
+                <span>{waitForSpeech ? 'Speaking…' : `${secondsLeft}s`}</span>
             </div>
 
             <div className="flex items-start gap-3 pb-4 mb-4 border-b border-white/10 pr-20">
@@ -635,20 +720,22 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
                 </div>
                 <div className="min-w-0">
                     <span className="text-[10px] font-mono font-bold tracking-wider uppercase text-rose-400">
-                        YouTube • Time Has Exceeded
+                        {canExtend ? 'YouTube • Time Has Exceeded' : 'YouTube • Locked'}
                     </span>
                     <h2 className="text-base font-bold popup-title tracking-tight mt-0.5">
-                        Time Limit Exceeded
+                        {canExtend ? 'Time Limit Exceeded' : 'Rest Time Reached'}
                     </h2>
                 </div>
             </div>
 
             <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
-                    <p className="text-sm font-semibold text-white leading-snug">
+                    <p className="text-sm font-semibold popup-title leading-snug">
                         {canExtend
                             ? `Need +${extMins} more ${unit}? (${remainingQuota}m / ${appLimit}m left)`
-                            : 'Daily rest limit reached. Close this tab.'}
+                            : isRestLockedByPomodoro
+                            ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                            : 'Your rest time is over. Focus on your objectives.'}
                     </p>
                     {winTitle && (
                         <p className="text-xs text-zinc-300 truncate">
@@ -664,33 +751,35 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
 
                 <div className="flex flex-col sm:flex-row gap-2.5">
                     {canExtend ? (
-                        <button
-                            type="button"
-                            onClick={handleExtend}
-                            style={{ color: '#ffffff' }}
-                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
-                        >
-                            <Clock size={14} />
-                            +{extMins} More Minutes
-                        </button>
+                        <>
+                            <button
+                                type="button"
+                                onClick={handleExtend}
+                                style={{ color: '#ffffff' }}
+                                className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                            >
+                                <Clock size={14} />
+                                +{extMins} More Minutes
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+                            >
+                                Close Tab
+                            </button>
+                        </>
                     ) : (
                         <button
                             type="button"
-                            onClick={handleStartUsual}
+                            onClick={handleFocusObjectives}
                             style={{ color: '#ffffff' }}
-                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                            className="w-full h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
                         >
-                            <ExternalLink size={14} />
-                            Start a Usual Video
+                            <Target size={14} />
+                            {isRestLockedByPomodoro ? 'Go to Focus Timer' : 'Focus on Objectives'}
                         </button>
                     )}
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
-                    >
-                        {canExtend ? 'Close Tab' : 'Close This Tab'}
-                    </button>
                 </div>
             </div>
         </PopupShell>
@@ -704,18 +793,34 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
     remainingQuota = 0,
     appLimit = SHARED_DISTRACTION_LIMIT_MINUTES,
     isQuotaExhausted = false,
+    isRestLockedByPomodoro = false,
+    canExtend: explicitCanExtend,
     onIgnore, 
     onStartFocus, 
+    onGoToFocusTimer,
     onGrantAccess,
+    onAutoTimeout,
+    onSpeechDone,
     onClose 
 }) => {
     const [showChallenge, setShowChallenge] = useState(false);
     const { canExtend: canExtendLimit, extMins, unit } = getExtensionOffer(
-        type !== 'LIMIT_REACHED' || isQuotaExhausted,
+        type !== 'LIMIT_REACHED' || isQuotaExhausted || isRestLockedByPomodoro,
         remainingQuota,
-        onGrantAccess
+        onGrantAccess,
+        isRestLockedByPomodoro ? false : explicitCanExtend
     );
-    const secondsLeft = useCountdown(15, canExtendLimit, `${appName}|${remainingQuota}`);
+    const waitForSpeech = type === 'LIMIT_REACHED' && !canExtendLimit;
+    const secondsLeft = useCountdown(15, type === 'LIMIT_REACHED' && canExtendLimit, `${appName}|${remainingQuota}|${isRestLockedByPomodoro}`);
+    const onAutoTimeoutRef = useRef(onAutoTimeout || onClose);
+    useEffect(() => {
+        onAutoTimeoutRef.current = onAutoTimeout || onClose;
+    }, [onAutoTimeout, onClose]);
+    useEffect(() => {
+        if (type === 'LIMIT_REACHED' && canExtendLimit && secondsLeft === 0) {
+            onAutoTimeoutRef.current?.();
+        }
+    }, [type, canExtendLimit, secondsLeft]);
 
     const content: Record<BlockingType, {
         accent: PopupAccent;
@@ -755,10 +860,12 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
             accent: canExtendLimit ? 'warning' : 'danger',
             color: canExtendLimit ? 'text-amber-500' : 'text-rose-500',
             icon: canExtendLimit ? Clock : Lock,
-            title: canExtendLimit ? "Time's Up" : 'Time Limit Exceeded',
+            title: canExtendLimit ? "Time's Up" : 'Rest Time Reached',
             message: canExtendLimit
                 ? `Need +${extMins} more ${unit} on ${appName}? (${remainingQuota}m / ${appLimit}m shared rest left)`
-                : `Shared ${appLimit}m daily rest limit used for ${appName}.`,
+                : isRestLockedByPomodoro
+                ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                : 'Your rest time is over. Focus on your objectives.',
             action: null
         },
         SOFT_MET: {
@@ -814,7 +921,16 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
     const config = content[type] || content.HARD;
     const Icon = config.icon;
 
-    usePopupSpeech(`${config.title}. ${config.message}`, true, `${type}|${appName}|${canExtendLimit}|${remainingQuota}`);
+    usePopupSpeech(
+        type === 'LIMIT_REACHED' && !canExtendLimit
+            ? (isRestLockedByPomodoro
+                ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+                : 'You have reached your rest time. Focus on your objectives.')
+            : `${config.title}. ${config.message}`,
+        true,
+        `${type}|${appName}|${canExtendLimit}|${isRestLockedByPomodoro}|${remainingQuota}`,
+        waitForSpeech ? onSpeechDone : undefined
+    );
 
     const handleActionSuccess = () => {
         setShowChallenge(false);
@@ -896,10 +1012,28 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
                         {!config.action && type !== 'HARD' && onClose && (
                             <button
                                 type="button"
-                                onClick={onClose}
-                                className="w-full py-3.5 rounded-2xl popup-surface popup-surface-hover text-xs font-bold uppercase tracking-[0.16em] transition-all cursor-pointer"
+                                onClick={() => {
+                                    if (type === 'LIMIT_REACHED' && isRestLockedByPomodoro && onGoToFocusTimer) {
+                                        onGoToFocusTimer();
+                                    } else if (type === 'LIMIT_REACHED' && !canExtendLimit && onStartFocus) {
+                                        onStartFocus();
+                                        window.electronAPI?.focusApp?.();
+                                    } else {
+                                        onClose();
+                                    }
+                                }}
+                                style={type === 'LIMIT_REACHED' && !canExtendLimit ? { color: '#ffffff' } : undefined}
+                                className={`w-full py-3.5 rounded-2xl text-xs font-bold uppercase tracking-[0.16em] transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                                    type === 'LIMIT_REACHED' && !canExtendLimit
+                                        ? 'bg-[#FF5B1F] hover:bg-[#FF7138] text-white shadow-[0_0_20px_rgba(255,91,31,0.35)]'
+                                        : 'popup-surface popup-surface-hover'
+                                }`}
                             >
-                                {canExtendLimit ? `Close & Refocus (${secondsLeft}s)` : 'Dismiss'}
+                                {canExtendLimit ? `Close & Refocus (${secondsLeft}s)` : type === 'LIMIT_REACHED' ? (
+                                    <>
+                                        <Target size={14} /> {isRestLockedByPomodoro ? 'Go to Focus Timer' : 'Focus on Objectives'}
+                                    </>
+                                ) : 'Dismiss'}
                             </button>
                         )}
                     </div>

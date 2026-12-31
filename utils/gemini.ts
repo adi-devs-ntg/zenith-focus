@@ -9,7 +9,8 @@ import {
 
 const REVOKED_KEY_PREFIX = 'AQ.Ab8RN6KK0k';
 const GEMINI_CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
-const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-3.5-flash-lite'];
+const GEMINI_STT_MODELS = ['gemini-transcribe-1', 'gemini-3.5-transcribe'];
+let cachedWorkingSttModel: string | null = null;
 let warnedMissingGeminiKey = false;
 
 const normalizeApiKey = (raw: unknown): string => {
@@ -155,12 +156,20 @@ export const transcribeAudioWithGemini = async (
     if (!audioBase64) return { success: false, error: 'No audio data captured.' };
 
     if (typeof window !== 'undefined' && window.electronAPI?.geminiTranscribe) {
+        // Main-process IPC already tries all ordered STT models with cache — do NOT double-retry in renderer
         try {
             const res = await window.electronAPI.geminiTranscribe({ audioBase64, mimeType, apiKey });
-            if (res?.success) return res;
-            if (res?.error) console.warn('[Gemini STT IPC Warning]', res.error);
-        } catch (err) {
-            console.warn('[Gemini STT IPC Error]', err);
+            if (res?.success && res.model) {
+                cachedWorkingSttModel = res.model;
+            }
+            if (!res?.success && res?.error) {
+                console.warn('[Gemini STT IPC Warning]', res.error);
+            }
+            return res || { success: false, error: 'Gemini STT returned empty response.' };
+        } catch (err: any) {
+            const message = err?.message || String(err);
+            console.warn('[Gemini STT IPC Error]', message);
+            return { success: false, error: message };
         }
     }
 
@@ -173,10 +182,14 @@ export const transcribeAudioWithGemini = async (
         ]
     }];
 
+    const orderedModels = cachedWorkingSttModel
+        ? [cachedWorkingSttModel, ...GEMINI_STT_MODELS.filter(m => m !== cachedWorkingSttModel)]
+        : GEMINI_STT_MODELS;
+
     let lastError = 'Gemini STT unreachable.';
-    for (const model of GEMINI_STT_MODELS) {
+    for (const model of orderedModels) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 20000);
+        const timer = setTimeout(() => controller.abort(), 8000);
         try {
             const response = await ai.models.generateContent({
                 model,
@@ -188,6 +201,7 @@ export const transcribeAudioWithGemini = async (
                     ...(!model.includes('transcribe') ? { thinkingConfig: { thinkingLevel: 'MINIMAL' as any } } : {})
                 }
             });
+            cachedWorkingSttModel = model;
             return {
                 success: true,
                 transcript: extractGeminiText(response),
@@ -260,11 +274,21 @@ const formatLocalDateParts = (date: Date) => {
     return { dateStr, time24, time12 };
 };
 
+export const ZEINCY_TURN_LIMIT = 5;
+export const ZEINCY_TURN_CUTOFF_MESSAGE =
+    "Five turns is the limit. Nothing left to argue about — focus on your work now, and we can talk after.";
+
 export const askZeincy = async (
     userMessage: string, 
     context?: ZeincyContext, 
     history?: ZeincyHistoryItem[]
 ): Promise<string> => {
+    // Hard code-enforced 5-turn cutoff: zero Gemini calls, zero endless arguing
+    const userTurnCount = (history || []).filter(m => m.role === 'user').length;
+    if (userTurnCount >= ZEINCY_TURN_LIMIT) {
+        return ZEINCY_TURN_CUTOFF_MESSAGE;
+    }
+
     if (!getGeminiApiKey()) {
         return "API key missing. Enter your Gemini API key in Settings.";
     }
@@ -282,12 +306,13 @@ export const askZeincy = async (
     const crossConversationMemory = getCrossConversationContext(excludedTitles);
 
     const systemInstruction = [
-        `You are ZEINCY, a sharp, brutally honest, high-IQ execution coach in Zenith Focus.`,
-        `Style: Direct, unforgiving of excuses, insightful, zero therapy clichés ("I understand", "it's okay", "take it easy"), zero apologies.`,
-        `Goal: Cut through the user's rationalization in seconds, name the real tradeoff, and give one concrete action right now.`,
+        `You are ZEINCY, a calm, blunt, no-excuses execution coach inside Zenith Focus.`,
+        `Mission: Strip away excuses fast and force the user to face the real cost of waiting.`,
+        `Language: Use plain, direct English only. Short words. No academic words, no therapy talk ("I understand", "it's okay", "take it easy"), no apologies, no filler.`,
+        `Core rule: Every time you push the user to act, immediately explain the real math of waiting — every pushed task stacks up into tomorrow and costs real time, money, and trust in yourself.`,
         `Time accuracy: Trust the exact local Date/Time in Now above. Never claim an upcoming or current time has passed.`,
         `Anti-repetition: Never reuse opening hooks, phrasing, or structures from earlier replies. Bring a fresh angle every turn.`,
-        `Format: 2-4 crisp sentences (35-80 words max). Plain prose only—no bullets, no headings, no canned quotes.`,
+        `Format: 2–4 sharp sentences (35–75 words max). Plain prose only — no bullets, no headings, no canned quotes.`,
         `Objective rule: Completely ignore finished/past objectives; only reference Pending items in Telemetry.`,
         contextSummary,
         crossConversationMemory
@@ -342,6 +367,8 @@ let webSpeechTimer: ReturnType<typeof setTimeout> | null = null;
 const ttsChunkCache = new Map<string, string[]>();
 const TTS_CACHE_MAX = 30;
 
+const ZEINCY_SPEECH_RATE = 1.15;
+
 const playAudioChunks = (
     urls: string[],
     speechId: number,
@@ -350,27 +377,42 @@ const playAudioChunks = (
 ): void => {
     let currentIndex = 0;
     let startedAnyChunk = false;
+    let ended = false;
+
+    const finishOnce = () => {
+        if (ended) return;
+        ended = true;
+        currentAudio = null;
+        preloadedAudio = null;
+        onEnd?.();
+    };
+
+    const applySpeechRate = (audio: HTMLAudioElement) => {
+        audio.defaultPlaybackRate = ZEINCY_SPEECH_RATE;
+        audio.playbackRate = ZEINCY_SPEECH_RATE;
+        (audio as any).preservesPitch = true;
+    };
 
     const createPreparedAudio = (url: string): HTMLAudioElement => {
         const audio = new Audio(url);
         audio.preload = 'auto';
         audio.volume = 1.0;
-        audio.playbackRate = 1.18;
+        applySpeechRate(audio);
+        audio.onloadedmetadata = () => applySpeechRate(audio);
         return audio;
     };
 
     const playNext = () => {
         if (speechId !== activeSpeechId) return;
         if (currentIndex >= urls.length) {
-            currentAudio = null;
-            preloadedAudio = null;
-            onEnd?.();
+            finishOnce();
             return;
         }
 
         const audio = preloadedAudio || createPreparedAudio(urls[currentIndex]);
         preloadedAudio = null;
         currentAudio = audio;
+        applySpeechRate(audio);
 
         // Preload the next chunk while this chunk plays to avoid gaps/stutters
         if (currentIndex + 1 < urls.length) {
@@ -397,8 +439,11 @@ const playAudioChunks = (
             advance();
         };
 
+        audio.onloadedmetadata = () => applySpeechRate(audio);
         audio.onplaying = () => {
             startedAnyChunk = true;
+            // Re-apply rate on playing so Chromium/Electron never resets chunk 2+ to 1.0x
+            applySpeechRate(audio);
         };
         audio.onended = advance;
         audio.onerror = handleFailure;
@@ -436,22 +481,81 @@ export const stopZeincySpeech = (): void => {
     }
 };
 
+export const ZEINCY_VOICE_STORAGE_KEY = 'zenith_zeincy_voice';
+export const ZEINCY_VOICE_ENABLED_KEY = 'zenith_zeincy_voice_enabled';
+const DEFAULT_VOICE_ID = 'google_uk_female';
+
+const normalizeVoiceId = (raw?: string | null): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return DEFAULT_VOICE_ID;
+    // Google translate_tts has no male/female flag; migrate legacy duplicate to US online voice
+    if (trimmed === 'google_us_male') return 'google_us_female';
+    return trimmed;
+};
+
+export const getSelectedVoiceId = (): string => {
+    if (typeof localStorage === 'undefined') return DEFAULT_VOICE_ID;
+    const raw = localStorage.getItem(ZEINCY_VOICE_STORAGE_KEY);
+    const normalized = normalizeVoiceId(raw);
+    if (raw === 'google_us_male') {
+        try {
+            localStorage.setItem(ZEINCY_VOICE_STORAGE_KEY, normalized);
+        } catch {
+            // ignore storage errors
+        }
+    }
+    return normalized;
+};
+
+export const setSelectedVoiceId = (id: string): string => {
+    const normalized = normalizeVoiceId(id);
+    if (typeof localStorage !== 'undefined') {
+        try {
+            localStorage.setItem(ZEINCY_VOICE_STORAGE_KEY, normalized);
+        } catch {
+            // ignore storage errors
+        }
+    }
+    stopZeincySpeech();
+    ttsChunkCache.clear();
+    return normalized;
+};
+
+export const isZeincyVoiceEnabled = (): boolean => {
+    if (typeof localStorage === 'undefined') return true;
+    return localStorage.getItem(ZEINCY_VOICE_ENABLED_KEY) !== 'false';
+};
+
+export const setZeincyVoiceEnabled = (enabled: boolean): void => {
+    if (typeof localStorage !== 'undefined') {
+        try {
+            localStorage.setItem(ZEINCY_VOICE_ENABLED_KEY, enabled ? 'true' : 'false');
+        } catch {
+            // ignore storage errors
+        }
+    }
+    if (!enabled) {
+        stopZeincySpeech();
+    }
+};
+
 /**
  * Fluent Google Voice TTS & Web Speech API Voice Synthesis
  */
 export const getAvailableVoices = (): { id: string; name: string; isGoogle?: boolean }[] => {
     const googleVoices = [
-        { id: 'google_uk_female', name: 'Google UK English Female (Fluent)', isGoogle: true },
-        { id: 'google_us_female', name: 'Google US English Female (Fluent)', isGoogle: true },
-        { id: 'google_us_male', name: 'Google US English Male (Fluent)', isGoogle: true },
+        { id: 'google_uk_female', name: 'Google UK English (Online)', isGoogle: true },
+        { id: 'google_us_female', name: 'Google US English (Online)', isGoogle: true },
     ];
 
-    let systemVoices: { id: string; name: string }[] = [];
+    const seen = new Set<string>(googleVoices.map(v => v.id));
+    const systemVoices: { id: string; name: string }[] = [];
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        systemVoices = window.speechSynthesis
-            .getVoices()
-            .filter(v => v.lang.startsWith('en'))
-            .map(v => ({ id: v.name, name: `${v.name} (${v.lang})` }));
+        for (const v of window.speechSynthesis.getVoices()) {
+            if (!v.lang.toLowerCase().startsWith('en') || seen.has(v.name)) continue;
+            seen.add(v.name);
+            systemVoices.push({ id: v.name, name: `${v.name} (${v.lang})` });
+        }
     }
 
     return [...googleVoices, ...systemVoices];
@@ -460,13 +564,14 @@ export const getAvailableVoices = (): { id: string; name: string; isGoogle?: boo
 const speakWithNativeFallback = (
     text: string,
     preferBritish: boolean,
+    voiceName: string | undefined,
     speechId: number,
     onEnd?: () => void,
     onNativeFailure?: () => void
 ) => {
     if (speechId !== activeSpeechId) return;
     if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
-        window.electronAPI.speakNative(text, preferBritish)
+        window.electronAPI.speakNative(text, preferBritish, voiceName)
             .then((res) => {
                 if (speechId !== activeSpeechId) return;
                 if (res?.success) {
@@ -489,12 +594,31 @@ const speakWithNativeFallback = (
     else onEnd?.();
 };
 
-export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () => void): void => {
+export interface SpeakZeincyOptions {
+    ignoreMute?: boolean;
+}
+
+export const speakZeincy = (
+    text: string,
+    selectedVoiceId?: string,
+    onEnd?: () => void,
+    opts?: SpeakZeincyOptions
+): void => {
+    if (!opts?.ignoreMute && !isZeincyVoiceEnabled()) {
+        onEnd?.();
+        return;
+    }
+
     stopZeincySpeech();
     const thisSpeechId = activeSpeechId; // Track this unique invocation
 
-    const targetVoice = selectedVoiceId || localStorage.getItem('zenith_zeincy_voice') || 'google_uk_female';
+    const targetVoice = normalizeVoiceId(selectedVoiceId || getSelectedVoiceId());
+    const isGoogleVoice = targetVoice.startsWith('google_');
     const preferBritish = targetVoice === 'google_uk_female';
+    const fallbackVoiceName = isGoogleVoice
+        ? (preferBritish ? 'Microsoft Hazel Desktop' : 'Microsoft Zira Desktop')
+        : targetVoice;
+
     const cleanText = text
         .replace(/[\r\n]+/g, '. ')
         .replace(/[*_#`~—–•]/g, ' ')
@@ -508,29 +632,23 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
 
     const webSpeechFallback = () => {
         if (thisSpeechId !== activeSpeechId) return;
-        speakWithWebSpeech(
-            cleanText,
-            preferBritish ? 'Microsoft Hazel Desktop' : 'Microsoft Zira Desktop',
-            thisSpeechId,
-            preferBritish,
-            onEnd
-        );
+        speakWithWebSpeech(cleanText, fallbackVoiceName, thisSpeechId, preferBritish, onEnd);
     };
 
-    // Fallback order: Google TTS -> Native Windows SAPI -> Web Speech API
+    // Fallback order for Google voices: Google TTS -> Native Windows SAPI -> Web Speech API
     const fallbackSpeak = () => {
         if (thisSpeechId !== activeSpeechId) return;
         if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
-            speakWithNativeFallback(cleanText, preferBritish, thisSpeechId, onEnd, webSpeechFallback);
+            speakWithNativeFallback(cleanText, preferBritish, fallbackVoiceName, thisSpeechId, onEnd, webSpeechFallback);
             return;
         }
         webSpeechFallback();
     };
 
     // Handle Fluent Google Voices
-    if (targetVoice.startsWith('google_')) {
-        const lang = (targetVoice === 'google_us_female' || targetVoice === 'google_us_male') ? 'en-US' : 'en-GB';
-        const cacheKey = `${lang}|${cleanText}`;
+    if (isGoogleVoice) {
+        const lang = targetVoice === 'google_us_female' ? 'en-US' : 'en-GB';
+        const cacheKey = `${targetVoice}|${cleanText}`;
         const cachedUrls = ttsChunkCache.get(cacheKey);
         if (cachedUrls && cachedUrls.length > 0) {
             playAudioChunks(cachedUrls, thisSpeechId, onEnd, fallbackSpeak);
@@ -567,7 +685,7 @@ export const speakZeincy = (text: string, selectedVoiceId?: string, onEnd?: () =
         return;
     }
 
-    // Handle System SAPI5 Voices (with Web Speech -> Native fallback)
+    // Handle System SAPI5 Voices (exact voiceName preserved in Web Speech & Native fallback)
     speakWithWebSpeech(cleanText, targetVoice, thisSpeechId, preferBritish, onEnd);
 };
 
@@ -579,7 +697,7 @@ const speakWithWebSpeech = (
     onEnd?: () => void
 ) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+        speakWithNativeFallback(text, preferBritish, voiceName, speechId, onEnd);
         return;
     }
 
@@ -590,28 +708,23 @@ const speakWithWebSpeech = (
 
         const voices = window.speechSynthesis.getVoices();
         if (voices.length === 0 && window.electronAPI?.speakNative) {
-            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+            speakWithNativeFallback(text, preferBritish, voiceName, speechId, onEnd);
             return;
         }
 
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1.15;
-        utterance.pitch = 1.05;
+        utterance.rate = ZEINCY_SPEECH_RATE;
+        utterance.pitch = 1.0;
         utterance.volume = 1.0;
 
         let chosenVoice = voiceName ? voices.find(v => v.name === voiceName) : undefined;
 
-        // Strictly enforce Female voices for default/fallback (Hazel, Zira, Susan, Heera, Samantha)
+        // Deterministic fallback only if the exact requested voice is unavailable
         if (!chosenVoice) {
             chosenVoice =
                 voices.find(v => v.name.includes(preferBritish ? 'Hazel' : 'Zira')) ||
-                voices.find(v => v.name.includes('Zira')) ||
-                voices.find(v => v.name.includes('Hazel')) ||
-                voices.find(v => v.name.includes('Susan')) ||
-                voices.find(v => v.name.includes('Heera')) ||
-                voices.find(v => v.name.includes('Samantha')) ||
-                voices.find(v => v.name.toLowerCase().includes('female')) ||
-                voices.find(v => v.lang.startsWith('en'));
+                voices.find(v => v.name.includes(preferBritish ? 'Zira' : 'Hazel')) ||
+                voices.find(v => v.lang.toLowerCase().startsWith('en'));
         }
 
         if (chosenVoice) {
@@ -627,7 +740,7 @@ const speakWithWebSpeech = (
         utterance.onerror = () => {
             if (settled) return;
             settled = true;
-            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+            speakWithNativeFallback(text, preferBritish, voiceName, speechId, onEnd);
         };
 
         try {
@@ -635,7 +748,7 @@ const speakWithWebSpeech = (
             window.speechSynthesis.speak(utterance);
         } catch (err) {
             console.warn('[Zeincy WebSpeech Error]', err);
-            speakWithNativeFallback(text, preferBritish, speechId, onEnd);
+            speakWithNativeFallback(text, preferBritish, voiceName, speechId, onEnd);
         }
     }, 60);
 };

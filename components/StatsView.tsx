@@ -96,16 +96,16 @@ export const StatsView: React.FC<{ stats: UserStats; todayFocusSeconds: number }
             <svg viewBox="0 0 600 250" className="absolute inset-0 w-full h-full overflow-visible pointer-events-none">
               <defs>
                 <linearGradient id="grad" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" style={{ stopColor: '#a3e635', stopOpacity: 0.2 }} />
+                  <stop offset="0%" style={{ stopColor: 'var(--accent)', stopOpacity: 0.2 }} />
                   <stop offset="100%" style={{ stopColor: '#000', stopOpacity: 0 }} />
                 </linearGradient>
               </defs>
               <path d={areaPath} fill="url(#grad)" />
-              <path d={curvePath} fill="none" stroke="#a3e635" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d={curvePath} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
 
               {/* Points */}
               {graphPoints.map((p, i) => (
-                <circle key={i} cx={p.x} cy={p.y} r="3" fill="#a3e635" className={i === 6 ? 'animate-pulse' : ''} />
+                <circle key={i} cx={p.x} cy={p.y} r="3" fill="var(--accent)" className={i === 6 ? 'animate-pulse' : ''} />
               ))}
             </svg>
             <div className="absolute inset-x-0 bottom-0 flex justify-between px-0 translate-y-6">

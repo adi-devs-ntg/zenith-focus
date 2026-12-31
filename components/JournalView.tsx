@@ -74,10 +74,10 @@ interface MoodConfig {
 }
 
 const CARD_DARK_CLASS =
-  'rounded-[22px] border border-white/[0.1] hover:border-[#FF5B1F]/28 bg-[#120F0D]/55 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_44px_rgba(0,0,0,0.38)]';
+  'glass-panel rounded-[22px] border hover:border-[#FF5B1F]/28 transition-colors duration-200';
 
 const CARD_LIGHT_CLASS =
-  'rounded-[22px] border border-black/[0.08] hover:border-[#FF5B1F]/35 bg-white/75 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_10px_28px_rgba(15,12,10,0.06)]';
+  'glass-panel rounded-[22px] border hover:border-[#FF5B1F]/35 transition-colors duration-200';
 
 const CONDENSED_FONT: React.CSSProperties = {
   fontFamily: '"Barlow Condensed", "Outfit", sans-serif',

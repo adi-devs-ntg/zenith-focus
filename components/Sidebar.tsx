@@ -65,13 +65,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className={`w-20 h-full flex flex-col items-center py-8 z-50 transition-all duration-300 ${
-      isGlassmorphism 
-        ? (isBlackText 
-            ? 'bg-white/15 backdrop-blur-2xl border-r border-white/30 shadow-[4px_0_24px_rgba(0,0,0,0.04)]' 
-            : 'bg-black/35 backdrop-blur-2xl border-r border-white/10 shadow-[4px_0_24px_rgba(0,0,0,0.4)]')
-        : (isBlackText
-            ? 'bg-white/80 backdrop-blur-md border-r border-black/10'
-            : 'bg-black border-r border-[#1a1a1a]')
+      isGlassmorphism
+        ? 'glass-panel border-r'
+        : isBlackText
+        ? 'bg-white border-r border-black/10'
+        : 'bg-[#09090b] border-r border-white/[0.08]'
     }`}>
       <div className="mb-12">
         <span className={`text-xl font-black tracking-tighter italic leading-none transition-colors ${
@@ -102,8 +100,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <item.icon size={20} strokeWidth={isActive ? 2.5 : 2} />
               {isActive && (
-                <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-6 rounded-r-full ${
-                  isBlackText ? 'bg-[#FF5B1F]' : 'bg-[#FF5B1F] shadow-[0_0_10px_rgba(255,91,31,0.75)]'
+                <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-6 rounded-r-full bg-[#FF5B1F] ${
+                  isBlackText ? '' : 'shadow-[0_0_10px_rgba(255,91,31,0.75)]'
                 }`} />
               )}
             </button>

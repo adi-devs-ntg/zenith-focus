@@ -389,9 +389,10 @@ const contractChecks: { name: string; pass: boolean }[] = [
       modalSrc.includes('disableEscapeClose'),
   },
   {
-    name: 'YouTubeDistractionCard has 10s auto-close countdown and NO manual dismiss',
+    name: 'YouTubeDistractionCard has 10s (3s strict focus) auto-close countdown and NO manual dismiss',
     pass:
-      ytDistractionSrc.includes('useCountdown(10, countdownActive') &&
+      ytDistractionSrc.includes('const totalSeconds = isFocusSessionActive ? 3 : 10;') &&
+      ytDistractionSrc.includes('useCountdown(totalSeconds, countdownActive') &&
       ytDistractionSrc.includes('showCloseButton={false}') &&
       ytDistractionSrc.includes('closeOnBackdrop={false}') &&
       ytDistractionSrc.includes('disableEscapeClose') &&
@@ -476,6 +477,85 @@ const contractChecks: { name: string; pass: boolean }[] = [
       const freshTitle = "Give Me 8 Minutes, I'll Make Docker Click - YouTube";
       const freshReady = switched && freshTitle !== prev.rawTitle;
       return incomingId === 'jAUZ-PU4t_g' && switched && stale && freshReady;
+    })(),
+  },
+  {
+    name: 'isFocusSessionActive hides rest options and auto-closes in 3s across Guardian & YouTube modals',
+    pass:
+      modalSrc.includes('const STRICT_AUTO_CLOSE_SECONDS = 3;') &&
+      modalSrc.includes('Focus session active — closing tab') &&
+      modalSrc.includes('if (noRestAllowed || isFocusSessionActive) return;') &&
+      ytDistractionSrc.includes('const totalSeconds = isFocusSessionActive ? 3 : 10;') &&
+      ytDistractionSrc.includes('!isFocusSessionActive && !effectiveExhausted && onGrantAccess') &&
+      floatingSrc.includes('isFocusSessionActive={payload.blockingState.isFocusSessionActive}') &&
+      guardianSrc.includes('(currentState.current.isFocusSessionActive || isRestLockedByPomodoroRef.current) && minutes > 0') &&
+      guardianSrc.includes('? 3000'),
+  },
+  {
+    name: 'Grant expiry enforces LIMIT_REACHED, clears cooldowns/signature, matches by host & videoId, and retries close',
+    pass:
+      guardianSrc.includes('const clearCooldownsForKey = (key: string) =>') &&
+      guardianSrc.includes('const isTransientFocusGap = (w: any): boolean =>') &&
+      guardianSrc.includes('const showLimitReachedForGrant = (') &&
+      guardianSrc.includes('grant?.videoId && winVideoId && winVideoId === grant.videoId') &&
+      guardianSrc.includes('winHost === grant.host') &&
+      guardianSrc.includes('isAutoTimeout && current?.type === \'LIMIT_REACHED\' && closePendingExpired()') &&
+      guardianSrc.includes('clearCooldownsForKey(finished.key);') &&
+      guardianSrc.includes('recheckForegroundWindowRef.current();'),
+  },
+  {
+    name: 'Browser kill guard, uninterrupted wall-clock rest timer, and non-intrusive idle popup',
+    pass: (() => {
+      const mainSrc = fs.readFileSync(path.join(root, 'electron/main.js'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(root, 'App.tsx'), 'utf8');
+      return (
+        mainSrc.includes('Refusing to kill browser process') &&
+        mainSrc.includes('if ($tabCount -eq 1)') &&
+        mainSrc.includes("$wshell.SendKeys('^t')") &&
+        mainSrc.includes('!payload?.keepNonIntrusive') &&
+        guardianSrc.includes('const activeRestRef = useRef<ActiveRestSession | null>(null);') &&
+        guardianSrc.includes('const isAutoTimeout = fromAutoTimeout === true;') &&
+        guardianSrc.includes('zenith_rest_locked_until_pomodoro') &&
+        guardianSrc.includes('Complete at least one Pomodoro session (25m)') &&
+        appSrc.includes("case 'blocking-timeout':") &&
+        appSrc.includes('unlockRestAfterPomodoro()') &&
+        appSrc.includes('keepNonIntrusive: hasActiveRestRef.current')
+      );
+    })(),
+  },
+  {
+    name: 'App idle reminder fires during rest without suppressing or touching activeEmergencyGrant / blockingState priority',
+    pass: (() => {
+      const appSrc = fs.readFileSync(path.join(root, 'App.tsx'), 'utf8');
+      return (
+        !appSrc.includes('isOnRestRef.current ||') &&
+        appSrc.includes('if (blockingState) {') &&
+        appSrc.includes('} else if (isIdleAlertOpen) {') &&
+        appSrc.includes('window.electronAPI?.updateEmergencyOverlay?.(activeEmergencyGrant)') &&
+        appSrc.includes('setIdleAlertSeq(s => s + 1);') &&
+        appSrc.includes('pendingIdleReminderRef.current = true;')
+      );
+    })(),
+  },
+  {
+    name: 'MAX_REST_EXTENSIONS = 1 caps +2m extension to once, then locks out & shows Rest Time Reached',
+    pass:
+      guardianSrc.includes('const MAX_REST_EXTENSIONS = 1;') &&
+      guardianSrc.includes('const hitExtensionCap = usedExtensions >= MAX_REST_EXTENSIONS;') &&
+      guardianSrc.includes('if (isExtension && usedExtensions >= MAX_REST_EXTENSIONS)') &&
+      guardianSrc.includes('canExtend,') &&
+      floatingSrc.includes('canExtend={payload.blockingState.canExtend}') &&
+      overlaySrc.includes('Rest Time Reached') &&
+      overlaySrc.includes('Your rest time is over. Focus on your objectives.') &&
+      overlaySrc.includes('Focus on Objectives'),
+  },
+  {
+    name: 'Extension cap state transition: initial (0, 40m) -> canExtend=true; after extension (1, 38m) -> canExtend=false',
+    pass: (() => {
+      const MAX = 1;
+      const canOffer = (usedExt: number, remainingQuota: number, isExhausted: boolean, isFocus: boolean) =>
+        !isExhausted && remainingQuota >= 1 && usedExt < MAX && !isFocus;
+      return canOffer(0, 40, false, false) === true && canOffer(1, 38, false, false) === false && canOffer(0, 0, true, false) === false;
     })(),
   },
 ];

@@ -2,8 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { SHARED_DISTRACTION_LIMIT_MINUTES, isAdultContentDetected } from '../constants';
 import { UserStats, BlockedApp } from '../types';
 import { BlockingType } from '../components/BlockingOverlay';
-import { classifyWindowDistraction, classifyYouTubeVideo, extractSiteLabel, extractYouTubeVideoId, fetchYouTubeOEmbedTitle, getUrlHostname, isBrowserApp, isSearchEnginePage, isYouTubeVideoUrl, localClassifyDistraction, markYouTubeVideoAsUsual } from '../utils/gemini';
+import { classifyWindowDistraction, classifyYouTubeVideo, extractSiteLabel, extractYouTubeVideoId, fetchYouTubeOEmbedTitle, getUrlHostname, isBrowserApp, isSearchEnginePage, isYouTubeVideoUrl, isZeincyVoiceEnabled, localClassifyDistraction, markYouTubeVideoAsUsual } from '../utils/gemini';
 import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
+import { getLocalDateString } from '../utils/storage';
 
 // Match desktop apps ONLY against owner process name (never against browser titles/URLs!)
 const DESKTOP_PRODUCTIVITY_APPS = [
@@ -55,35 +56,112 @@ const normalizeAppKey = (str: string): string => {
     return lower.trim();
 };
 
-const AWAY_GRACE_MS = 4000;
+const MAX_REST_EXTENSIONS = 1;
+const LOCKOUT_DURATION_MS = 180000;
+const REST_LOCK_STORAGE_KEY = 'zenith_rest_locked_until_pomodoro';
 
-interface ActiveGrant {
-    appName: string;
-    durationMinutes: number;
-    budgetSeconds: number;
-    elapsedSeconds: number;
-    uncommittedSeconds: number;
+const readRestLockedByPomodoro = (): boolean => {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+        const raw = localStorage.getItem(REST_LOCK_STORAGE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (parsed?.locked && parsed?.date === getLocalDateString()) {
+            return true;
+        }
+        localStorage.removeItem(REST_LOCK_STORAGE_KEY);
+        return false;
+    } catch {
+        return false;
+    }
+};
+
+const writeRestLockedByPomodoro = (locked: boolean): void => {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        if (locked) {
+            localStorage.setItem(
+                REST_LOCK_STORAGE_KEY,
+                JSON.stringify({ locked: true, date: getLocalDateString() })
+            );
+        } else {
+            localStorage.removeItem(REST_LOCK_STORAGE_KEY);
+        }
+    } catch {
+        // ignore storage errors
+    }
+};
+
+interface ActiveRestSession {
+    endAt: number;
+    totalSeconds: number;
     lastTickAt: number;
-    awaySince: number | null;
-    reason: string;
+    uncommittedSeconds: number;
+    committedSeconds: number;
+    appName: string;
+    key: string;
     processId?: number;
     isBrowser?: boolean;
-    warnedAtExpiry?: boolean;
+    host?: string;
+    videoId?: string | null;
 }
 
-const isWindowMatchingGrant = (win: any, key: string, isYtDistraction: boolean): boolean => {
+const isWindowMatchingGrant = (
+    win: any,
+    key: string,
+    isYtDistraction: boolean,
+    grant?: Partial<ActiveRestSession>
+): boolean => {
     if (!win || !key) return false;
     const appName = (win.owner?.name || '').toLowerCase();
     const title = (win.title || '').toLowerCase();
     const url = (win.url || '').toLowerCase();
+    const winHost = getUrlHostname(win.url || '');
     const allowlistedDesktop = isAllowlistedDesktopApp(appName);
 
     if (key === 'youtube') {
-        const isYt = !allowlistedDesktop && (title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be'));
-        return isYt && isYtDistraction;
+        if (allowlistedDesktop) return false;
+        const isYt =
+            winHost === 'youtube.com' ||
+            winHost.endsWith('.youtube.com') ||
+            winHost === 'youtu.be' ||
+            (!winHost && (title.includes('youtube') || url.includes('youtube.com') || url.includes('youtu.be')));
+        if (!isYt) return false;
+        // Any YouTube Shorts URL always belongs to an active YouTube rest grant
+        if (/\/shorts\//i.test(win.url || '')) {
+            return true;
+        }
+        const winVideoId = extractYouTubeVideoId(win.url || '');
+        if (grant?.videoId && winVideoId && winVideoId === grant.videoId) {
+            return true;
+        }
+        // Keep an active YouTube rest grant alive across video swipes while classification runs
+        // (only positively verified USUAL videos or leaving YouTube stop the grant).
+        if (grant && isYouTubeVideoUrl(win.url || '')) {
+            return true;
+        }
+        return isYtDistraction;
     }
 
     if (allowlistedDesktop) return false;
+
+    // Match non-YouTube browser sites by exact hostname even when the tab title doesn't repeat the domain
+    if (grant?.host && winHost) {
+        if (
+            winHost === grant.host ||
+            winHost.endsWith(`.${grant.host}`) ||
+            grant.host.endsWith(`.${winHost}`)
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    // Match native desktop apps by processId if known
+    if (!grant?.isBrowser && grant?.processId && win.owner?.processId === grant.processId) {
+        return true;
+    }
+
     return `${title} ${appName} ${url}`.includes(key);
 };
 
@@ -95,12 +173,15 @@ export const useGuardian = (
     dailyPenalty: (appName: string) => void,
     onCommitUsageSeconds?: (appName: string, seconds: number) => void,
     activeObjectiveTitle?: string,
-    sharedPoolUsedSeconds: number = 0
+    sharedPoolUsedSeconds: number = 0,
+    isFocusSessionActive: boolean = false,
+    onRedirectToFocusTimer?: () => void
 ) => {
     const [blockingState, setBlockingState] = useState<{ 
         type: BlockingType; 
         appName: string; 
         processId?: number; 
+        isBrowser?: boolean;
         winTitle?: string; 
         winUrl?: string;
         distractionReason?: string;
@@ -110,16 +191,32 @@ export const useGuardian = (
         appUsed?: number;
         isQuotaExhausted?: boolean;
         dailyGoalMet?: boolean;
+        isFocusSessionActive?: boolean;
+        isRestLockedByPomodoro?: boolean;
+        canExtend?: boolean;
     } | null>(null);
     const [activeWindow, setActiveWindow] = useState<any>(null);
     const [rewardAllowList, setRewardAllowList] = useState<{ appName: string; expiry: number }[]>([]);
     const [activeEmergencyGrant, setActiveEmergencyGrant] = useState<{ appName: string; remainingSeconds: number } | null>(null);
     const [isProductiveYouTube, setIsProductiveYouTube] = useState(false);
     const [youtubeConfirmation, setYoutubeConfirmation] = useState<{ title: string; reason: string; timestamp: number } | null>(null);
+    const [isRestLockedByPomodoro, setIsRestLockedByPomodoroState] = useState<boolean>(() => readRestLockedByPomodoro());
 
     const blockingStateRef = useRef<typeof blockingState>(null);
-    const activeGrantsRef = useRef<{ [key: string]: ActiveGrant }>({});
+    const isRestLockedByPomodoroRef = useRef<boolean>(isRestLockedByPomodoro);
+    const setRestLockedByPomodoro = (locked: boolean) => {
+        isRestLockedByPomodoroRef.current = locked;
+        writeRestLockedByPomodoro(locked);
+        setIsRestLockedByPomodoroState(locked);
+    };
+    const unlockRestAfterPomodoro = () => {
+        setRestLockedByPomodoro(false);
+        restExtensionCountRef.current = {};
+        lockedOutAppsRef.current = {};
+    };
+    const activeRestRef = useRef<ActiveRestSession | null>(null);
     const lockedOutAppsRef = useRef<{ [key: string]: number }>({});
+    const restExtensionCountRef = useRef<{ [key: string]: number }>({});
     const inFlightSignatureRef = useRef<string>('');
     const youtubeAcknowledgedRef = useRef<boolean>(false);
     const youtubeGraceRef = useRef<{ title: string; until: number } | null>(null);
@@ -145,17 +242,40 @@ export const useGuardian = (
     const globalDismissCooldownUntilRef = useRef<number>(0);
     const sharedPoolUsedSecondsRef = useRef<number>(Math.max(0, sharedPoolUsedSeconds || 0));
     const onCommitUsageRef = useRef(onCommitUsageSeconds);
+    const onRedirectFocusTimerRef = useRef(onRedirectToFocusTimer);
+    useEffect(() => {
+        onRedirectFocusTimerRef.current = onRedirectToFocusTimer;
+    }, [onRedirectToFocusTimer]);
+    const speechLockedPopupRef = useRef<{
+        key: string;
+        appName: string;
+        processId?: number;
+        isBrowser?: boolean;
+        winUrl?: string;
+        winTitle?: string;
+        redirectHome: boolean;
+        settled: boolean;
+        fallbackTimer: ReturnType<typeof setTimeout> | null;
+        delayTimer: ReturnType<typeof setTimeout> | null;
+    } | null>(null);
     const lastDistractionKeyRef = useRef<string>('');
     const interrogationTargetRef = useRef<{ key: string; host: string; appName: string; processId?: number; isBrowser: boolean } | null>(null);
     const enforcementRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const DISMISS_COOLDOWN_MS = 1500;
 
-    const closeDistractionTarget = (appName: string, processId?: number, isBrowser?: boolean) => {
+    const closeDistractionTarget = (
+        appName: string,
+        processId?: number,
+        isBrowser?: boolean,
+        allowKillNative: boolean = true,
+        winUrl?: string,
+        winTitle?: string
+    ) => {
         if (normalizeAppKey(appName) === 'youtube') {
             window.electronAPI?.closeYouTubeTab?.();
         } else if (isBrowser) {
-            window.electronAPI?.closeBrowserTab?.(appName);
-        } else if (processId && window.electronAPI?.killProcess) {
+            window.electronAPI?.closeBrowserTab?.(appName, winUrl, winTitle);
+        } else if (allowKillNative && processId && window.electronAPI?.killProcess) {
             window.electronAPI.killProcess(processId);
         }
     };
@@ -164,8 +284,8 @@ export const useGuardian = (
         const pending = pendingExpiredRef.current;
         pendingExpiredRef.current = null;
         if (!pending) return false;
-        lockedOutAppsRef.current[pending.key] = Date.now() + 180000;
-        closeDistractionTarget(pending.appName, pending.processId, pending.isBrowser);
+        lockedOutAppsRef.current[pending.key] = Date.now() + LOCKOUT_DURATION_MS;
+        closeDistractionTarget(pending.appName, pending.processId, pending.isBrowser, !pending.isBrowser);
         return true;
     };
 
@@ -183,7 +303,8 @@ export const useGuardian = (
         completedObjectivesCount: completedObjectives.length,
         hasCompletedAllObjectives,
         rewardAllowList,
-        activeObjectiveTitle: resolvedObjectiveTitle
+        activeObjectiveTitle: resolvedObjectiveTitle,
+        isFocusSessionActive
     });
 
     useEffect(() => {
@@ -199,45 +320,229 @@ export const useGuardian = (
     }, [sharedPoolUsedSeconds]);
 
     const getTotalUncommittedSeconds = (): number => {
-        let sum = 0;
-        Object.values(activeGrantsRef.current).forEach((g) => {
-            sum += Math.max(0, g.uncommittedSeconds);
-        });
-        return sum;
+        return Math.max(0, activeRestRef.current?.uncommittedSeconds || 0);
     };
 
-    const commitGrantUsage = (grant: ActiveGrant, flushFraction: boolean = false) => {
-        const raw = Math.max(0, grant.uncommittedSeconds);
-        const toCommit = flushFraction ? Math.round(raw) : Math.floor(raw);
-        if (toCommit <= 0) return;
-        grant.uncommittedSeconds = flushFraction ? 0 : Math.max(0, raw - toCommit);
+    const commitRestUsage = (session: ActiveRestSession, flushFraction: boolean = false) => {
+        const billableLeft = Math.max(0, session.totalSeconds - session.committedSeconds);
+        const raw = Math.min(billableLeft, Math.max(0, session.uncommittedSeconds));
+        const toCommit = flushFraction ? Math.min(billableLeft, Math.round(raw)) : Math.min(billableLeft, Math.floor(raw));
+        if (toCommit <= 0) {
+            if (flushFraction && billableLeft === 0) session.uncommittedSeconds = 0;
+            return;
+        }
+        session.uncommittedSeconds = flushFraction ? 0 : Math.max(0, raw - toCommit);
+        session.committedSeconds += toCommit;
         const maxPoolSeconds = SHARED_DISTRACTION_LIMIT_MINUTES * 60;
         sharedPoolUsedSecondsRef.current = Math.min(maxPoolSeconds, sharedPoolUsedSecondsRef.current + toCommit);
-        onCommitUsageRef.current?.(grant.appName, toCommit);
+        onCommitUsageRef.current?.(session.appName, toCommit);
     };
 
-    const flushAllActiveGrants = (flushFraction: boolean = true) => {
-        Object.values(activeGrantsRef.current).forEach((grant) => {
-            commitGrantUsage(grant, flushFraction);
-        });
+    const flushActiveRest = (flushFraction: boolean = true) => {
+        if (activeRestRef.current) {
+            commitRestUsage(activeRestRef.current, flushFraction);
+        }
     };
 
-    // Auto-close distracting or expired tab/app if user doesn't respond (10s for INTERROGATION / YOUTUBE_DISTRACTION, 15s for extendable LIMIT_REACHED)
+    const hasActiveRestSession = (): boolean => {
+        const session = activeRestRef.current;
+        return Boolean(session && Date.now() < session.endAt);
+    };
+
+    const clearCooldownsForKey = (key: string) => {
+        dismissCooldownUntilRef.current[key] = 0;
+        globalDismissCooldownUntilRef.current = 0;
+        inFlightSignatureRef.current = '';
+        if (key === 'youtube') {
+            youtubeGraceRef.current = null;
+        }
+    };
+
+    const endActiveRestImmediately = () => {
+        const session = activeRestRef.current;
+        if (!session) return;
+        commitRestUsage(session, true);
+        clearCooldownsForKey(session.key);
+        activeRestRef.current = null;
+        ytIsDistractionRef.current = false;
+        setRewardAllowList([]);
+        setActiveEmergencyGrant(null);
+    };
+
+    const updateActiveRestLabel = (
+        newKey: string,
+        newAppName: string,
+        win: any,
+        videoId?: string | null
+    ): boolean => {
+        const session = activeRestRef.current;
+        if (!session || Date.now() >= session.endAt || currentState.current.isFocusSessionActive) {
+            return false;
+        }
+        const remainingSeconds = Math.max(0, Math.ceil((session.endAt - Date.now()) / 1000));
+        if (remainingSeconds <= 0) return false;
+
+        const oldKey = session.key;
+        if (oldKey !== newKey) {
+            const usedExt = restExtensionCountRef.current[oldKey] || 0;
+            if (usedExt > 0) {
+                restExtensionCountRef.current[newKey] = Math.max(restExtensionCountRef.current[newKey] || 0, usedExt);
+                delete restExtensionCountRef.current[oldKey];
+            }
+        }
+        session.key = newKey;
+        session.appName = newAppName;
+        session.isBrowser = isBrowserApp(win?.owner?.name || '');
+        session.host = getUrlHostname(win?.url || '') || undefined;
+        session.processId = win?.owner?.processId ?? session.processId;
+        session.videoId = newKey === 'youtube' ? (videoId ?? extractYouTubeVideoId(win?.url || '')) : null;
+        ytIsDistractionRef.current = newKey === 'youtube';
+        interrogationTargetRef.current = null;
+        delete dismissCooldownUntilRef.current[newKey];
+        globalDismissCooldownUntilRef.current = 0;
+
+        setRewardAllowList([{ appName: newAppName, expiry: session.endAt }]);
+        setActiveEmergencyGrant({ appName: newAppName, remainingSeconds });
+        setBlockingState(null);
+        return true;
+    };
+
+    const clearSpeechLock = () => {
+        const lock = speechLockedPopupRef.current;
+        if (!lock) return;
+        if (lock.fallbackTimer) clearTimeout(lock.fallbackTimer);
+        if (lock.delayTimer) clearTimeout(lock.delayTimer);
+        speechLockedPopupRef.current = null;
+    };
+
+    const executeSpeechLockedClose = (lock: {
+        key: string;
+        appName: string;
+        processId?: number;
+        isBrowser?: boolean;
+        winUrl?: string;
+        winTitle?: string;
+        redirectHome: boolean;
+    }) => {
+        const now = Date.now();
+        blockingStateRef.current = null;
+        windowGenRef.current += 1;
+        inFlightSignatureRef.current = '';
+        if (!hasActiveRestSession()) {
+            ytIsDistractionRef.current = false;
+        }
+        youtubeDistractionRawTitleRef.current = '';
+        youtubeCardUrlRef.current = '';
+        interrogationTargetRef.current = null;
+        activeWindowRef.current = null;
+        setActiveWindow(null);
+        globalDismissCooldownUntilRef.current = now + DISMISS_COOLDOWN_MS;
+        if (lock.key) {
+            dismissCooldownUntilRef.current[lock.key] = now + DISMISS_COOLDOWN_MS;
+            lastDistractionKeyRef.current = lock.key;
+        }
+        setBlockingState(null);
+        closeDistractionTarget(
+            lock.appName,
+            lock.processId,
+            lock.isBrowser,
+            !lock.isBrowser,
+            lock.winUrl,
+            lock.winTitle
+        );
+        window.electronAPI?.focusApp?.();
+        if (lock.redirectHome) {
+            onRedirectFocusTimerRef.current?.();
+        }
+    };
+
+    const finishSpeechLockedPopup = (delayMs: number = 0) => {
+        const lock = speechLockedPopupRef.current;
+        if (!lock || lock.settled) return;
+        lock.settled = true;
+        if (lock.fallbackTimer) {
+            clearTimeout(lock.fallbackTimer);
+            lock.fallbackTimer = null;
+        }
+        const snapshot = {
+            key: lock.key,
+            appName: lock.appName,
+            processId: lock.processId,
+            isBrowser: lock.isBrowser,
+            winUrl: lock.winUrl,
+            winTitle: lock.winTitle,
+            redirectHome: lock.redirectHome,
+        };
+        if (delayMs > 0) {
+            lock.delayTimer = setTimeout(() => {
+                clearSpeechLock();
+                executeSpeechLockedClose(snapshot);
+            }, delayMs);
+            return;
+        }
+        clearSpeechLock();
+        executeSpeechLockedClose(snapshot);
+    };
+
+    const handleSpeechLockedComplete = () => {
+        finishSpeechLockedPopup(250);
+    };
+
+    const armSpeechLockedPopup = (target: {
+        key: string;
+        appName: string;
+        processId?: number;
+        isBrowser?: boolean;
+        winUrl?: string;
+        winTitle?: string;
+        redirectHome: boolean;
+    }) => {
+        clearSpeechLock();
+        const safetyMs = isZeincyVoiceEnabled() ? 12000 : 3500;
+        const lock = {
+            ...target,
+            settled: false,
+            delayTimer: null as ReturnType<typeof setTimeout> | null,
+            fallbackTimer: null as ReturnType<typeof setTimeout> | null,
+        };
+        lock.fallbackTimer = setTimeout(() => {
+            if (speechLockedPopupRef.current === lock && !lock.settled) {
+                finishSpeechLockedPopup(0);
+            }
+        }, safetyMs);
+        speechLockedPopupRef.current = lock;
+    };
+
+    // Auto-close distracting or expired tab/app if user doesn't respond
+    // (skip for speech-locked Pomodoro/quota popups so speech ALWAYS finishes completely first!)
     useEffect(() => {
         const isInterrogation = blockingState?.type === 'INTERROGATION';
         const isYtDistraction = blockingState?.type === 'YOUTUBE_DISTRACTION';
         const isExpiredLimit = blockingState?.type === 'LIMIT_REACHED';
         if (!isInterrogation && !isYtDistraction && !isExpiredLimit) return;
-        const timeoutMs = isExpiredLimit && !blockingState?.isQuotaExhausted ? 15000 : 10000;
+        const isSpeechLocked =
+            !blockingState?.isFocusSessionActive &&
+            (Boolean(blockingState?.isRestLockedByPomodoro) ||
+                (isExpiredLimit && blockingState?.canExtend === false) ||
+                (Boolean(blockingState?.isQuotaExhausted) && !blockingState?.canExtend));
+        if (isSpeechLocked) return;
+        const timeoutMs =
+            blockingState?.isFocusSessionActive && (isInterrogation || isYtDistraction)
+                ? 3000
+                : isExpiredLimit && blockingState?.canExtend === true
+                    ? 15000
+                    : isExpiredLimit && blockingState?.canExtend !== false && !blockingState?.isQuotaExhausted
+                        ? 15000
+                        : 10000;
         const timer = setTimeout(() => {
             const current = blockingStateRef.current;
             if (!current) return;
             if (current.type === 'INTERROGATION' || current.type === 'YOUTUBE_DISTRACTION' || current.type === 'LIMIT_REACHED') {
-                handleIgnore();
+                handleIgnore(true);
             }
         }, timeoutMs);
         return () => clearTimeout(timer);
-    }, [blockingState?.type, blockingState?.appName, blockingState?.winTitle, blockingState?.isQuotaExhausted]);
+    }, [blockingState?.type, blockingState?.appName, blockingState?.winTitle, blockingState?.isQuotaExhausted, blockingState?.isRestLockedByPomodoro, blockingState?.canExtend, blockingState?.isFocusSessionActive]);
 
     useEffect(() => {
         currentState.current = {
@@ -248,9 +553,10 @@ export const useGuardian = (
             completedObjectivesCount: completedObjectives.length,
             hasCompletedAllObjectives,
             rewardAllowList,
-            activeObjectiveTitle: resolvedObjectiveTitle
+            activeObjectiveTitle: resolvedObjectiveTitle,
+            isFocusSessionActive
         };
-    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList, resolvedObjectiveTitle]);
+    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList, resolvedObjectiveTitle, isFocusSessionActive]);
 
     const getAppQuota = (detectedName: string) => {
         const key = normalizeAppKey(detectedName);
@@ -277,6 +583,11 @@ export const useGuardian = (
     const grantAccess = (appName: string, minutes: number = 2, reason: string = '', processId?: number) => {
         const now = Date.now();
         const lowerApp = appName.toLowerCase();
+
+        // Never grant distraction rest time during an active Focus Session OR while locked until a 25m Pomodoro completes
+        if ((currentState.current.isFocusSessionActive || isRestLockedByPomodoroRef.current) && minutes > 0 && !lowerApp.includes('youtube usual') && !lowerApp.includes('mark usual')) {
+            return;
+        }
         if (lowerApp === 'youtube usual' || lowerApp === 'youtube mark usual') {
             const current = blockingStateRef.current;
             if (lowerApp === 'youtube mark usual' && current) {
@@ -304,61 +615,121 @@ export const useGuardian = (
         const { key, appLimit, appUsed, remainingQuota, remainingSeconds, isQuotaExhausted } = getAppQuota(appName);
         const currentWin = activeWindowRef.current || activeWindow;
         const targetIsBrowser =
+            Boolean(blockingStateRef.current?.isBrowser) ||
+            Boolean(interrogationTargetRef.current?.isBrowser) ||
             isBrowserApp(currentWin?.owner?.name || '') ||
             Boolean(currentWin?.url && /^https?:\/\//i.test(currentWin.url));
         if (isQuotaExhausted) {
-            // Hard block: close only the tab for browsers; only kill native desktop apps
-            if (key === 'youtube') {
-                window.electronAPI?.closeYouTubeTab?.();
-            } else if (targetIsBrowser) {
-                window.electronAPI?.closeBrowserTab?.(appName);
-            } else if (processId || activeWindow?.owner?.processId) {
-                window.electronAPI?.killProcess?.(processId || activeWindow.owner.processId);
-            }
+            // Show popup first and wait for spoken notice to finish before closing tab & returning to Zenith Focus
+            armSpeechLockedPopup({
+                key,
+                appName,
+                processId: processId || currentWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+                winUrl: currentWin?.url,
+                winTitle: currentWin?.title,
+                redirectHome: false,
+            });
             focusFallbackIfNoFloatingPopup();
             setBlockingState({
                 type: 'LIMIT_REACHED',
                 appName,
+                processId: processId || currentWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+                winTitle: currentWin?.title,
+                winUrl: currentWin?.url,
+                distractionReason: 'Rest time is complete — get back to focus.',
                 remainingQuota: 0,
                 appLimit,
                 appUsed,
                 isQuotaExhausted: true,
+                canExtend: false,
                 dailyGoalMet: currentState.current.dailyGoalMet
             });
             return;
         }
         const maxAllowed = appLimit > 0 ? Math.min(10, remainingQuota) : 10;
+        const isExtension = reason.toLowerCase().includes('extension');
+        const usedExtensions = restExtensionCountRef.current[key] || 0;
+
+        // Strictly cap "+2 More Minutes" extensions per rest session
+        if (isExtension && usedExtensions >= MAX_REST_EXTENSIONS) {
+            setRestLockedByPomodoro(true);
+            lockedOutAppsRef.current[key] = now + LOCKOUT_DURATION_MS;
+            pendingExpiredRef.current = null;
+            armSpeechLockedPopup({
+                key,
+                appName,
+                processId: processId || currentWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+                winUrl: currentWin?.url,
+                winTitle: currentWin?.title,
+                redirectHome: true,
+            });
+            focusFallbackIfNoFloatingPopup();
+            setBlockingState({
+                type: 'LIMIT_REACHED',
+                appName,
+                processId: processId || currentWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+                winTitle: currentWin?.title,
+                winUrl: currentWin?.url,
+                distractionReason: 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.',
+                objectiveTitle: currentState.current.activeObjectiveTitle,
+                remainingQuota,
+                appLimit,
+                appUsed,
+                isQuotaExhausted: true,
+                isRestLockedByPomodoro: true,
+                canExtend: false,
+                dailyGoalMet: currentState.current.dailyGoalMet,
+                isFocusSessionActive: currentState.current.isFocusSessionActive
+            });
+            return;
+        }
+
+        if (isExtension) {
+            restExtensionCountRef.current[key] = usedExtensions + 1;
+        } else {
+            const lockoutUntil = lockedOutAppsRef.current[key] || 0;
+            if (now >= lockoutUntil) {
+                restExtensionCountRef.current[key] = 0;
+            }
+        }
+
         const durationMins = Math.max(1, Math.min(maxAllowed, minutes || 1));
         const budgetSeconds = Math.min(durationMins * 60, Math.floor(remainingSeconds));
 
-        // Do NOT deduct upfront — only bill seconds while this distraction is actively focused.
-        activeGrantsRef.current[key] = {
-            appName,
-            durationMinutes: durationMins,
-            budgetSeconds,
-            elapsedSeconds: 0,
-            uncommittedSeconds: 0,
+        // Flush any previous rest session before starting the new wall-clock countdown
+        flushActiveRest(true);
+
+        const grantHost = getUrlHostname(currentWin?.url || '');
+        const grantVideoId = key === 'youtube' ? extractYouTubeVideoId(currentWin?.url || '') : null;
+        const endAt = now + budgetSeconds * 1000;
+        activeRestRef.current = {
+            endAt,
+            totalSeconds: budgetSeconds,
             lastTickAt: now,
-            awaySince: null,
-            reason: reason || `${durationMins}m timer`,
-            processId: processId || activeWindow?.owner?.processId,
+            uncommittedSeconds: 0,
+            committedSeconds: 0,
+            appName,
+            key,
+            processId: processId || currentWin?.owner?.processId,
             isBrowser: targetIsBrowser,
-            warnedAtExpiry: false
+            host: grantHost || undefined,
+            videoId: grantVideoId,
         };
 
         if (key === 'youtube') {
             ytIsDistractionRef.current = true;
         }
 
-        // Remove from lockout & clear any pending expiry close prompt
         delete lockedOutAppsRef.current[key];
         pendingExpiredRef.current = null;
         interrogationTargetRef.current = null;
 
-        setRewardAllowList(prev => [
-            ...prev.filter(r => normalizeAppKey(r.appName) !== key),
-            { appName, expiry: now + budgetSeconds * 1000 }
-        ]);
+        setRewardAllowList([{ appName, expiry: endAt }]);
+        setActiveEmergencyGrant({ appName, remainingSeconds: budgetSeconds });
         setBlockingState(null);
     };
 
@@ -427,10 +798,28 @@ export const useGuardian = (
             return (w.owner?.name || '').toLowerCase() === target.appName;
         };
 
+        const isNewTabBrowserWindow = (w: any): boolean => {
+            if (!w || !isBrowserApp(w.owner?.name || '')) return false;
+            const rawTitle = (w.title || '').trim().toLowerCase();
+            const rawUrl = (w.url || '').trim().toLowerCase();
+            if (/^(chrome|edge|brave|about):(newtab|blank|home)/i.test(rawUrl)) return true;
+            return (
+                !rawUrl &&
+                (rawTitle === 'new tab' ||
+                    rawTitle === 'brave' ||
+                    rawTitle === 'google chrome' ||
+                    rawTitle === 'microsoft edge' ||
+                    rawTitle === '')
+            );
+        };
+
         const clearStaleWindowAndPopup = (clearPopup: boolean) => {
             activeWindowRef.current = null;
             setActiveWindow(null);
-            ytIsDistractionRef.current = false;
+            // Wall-clock rest timer keeps running uninterrupted even when switching to Zenith/Desktop/null.
+            if (!hasActiveRestSession()) {
+                ytIsDistractionRef.current = false;
+            }
             setIsProductiveYouTube(false);
             inFlightSignatureRef.current = '';
             windowGenRef.current += 1;
@@ -463,6 +852,7 @@ export const useGuardian = (
         };
 
         const recheckForegroundWindow = () => {
+            if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) return;
             if (Date.now() < globalDismissCooldownUntilRef.current) return;
             window.electronAPI?.getActiveWindow?.().then((freshWin) => {
                 if (Date.now() < globalDismissCooldownUntilRef.current) return;
@@ -507,6 +897,9 @@ export const useGuardian = (
         recheckForegroundWindowRef.current = recheckForegroundWindow;
 
         const handleWindowChange = (win: any) => {
+            if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) {
+                return;
+            }
             if (!win || isDesktopOrShellWindow(win)) {
                 clearStaleWindowAndPopup(true);
                 return;
@@ -571,9 +964,15 @@ export const useGuardian = (
             // 1. HARD BLOCK: ZERO TOLERANCE ADULT CONTENT
             if (isAdultContentDetected(`${title} ${appName}`, url)) {
                 console.warn("[Guardian] Adult Content Intercepted! Terminating process.");
-                if (win.owner?.processId) window.electronAPI.killProcess(win.owner.processId);
+                endActiveRestImmediately();
+                const isBrowserHard = isBrowserApp(win.owner?.name || '');
+                if (!isBrowserHard && win.owner?.processId) {
+                    window.electronAPI.killProcess(win.owner.processId);
+                } else if (isBrowserHard) {
+                    window.electronAPI?.closeBrowserTab?.(extractSiteLabel(win.url || '', win.title || ''));
+                }
                 dailyPenalty('ADULT CONTENT BLOCKED');
-                setBlockingState({ type: 'HARD', appName: 'ADULT CONTENT BLOCKED' });
+                setBlockingState({ type: 'HARD', appName: 'ADULT CONTENT BLOCKED', isBrowser: isBrowserHard });
                 return;
             }
 
@@ -617,11 +1016,10 @@ export const useGuardian = (
                 }
             }
             const isProductive = !isYouTube && (
-                allowlistedDesktop || (isBrowser && isAllowlistedWebHost(url))
+                allowlistedDesktop || (isBrowser && isAllowlistedWebHost(url)) || isNewTabBrowserWindow(win)
             );
             if (isProductive) {
-                // Switching to a productive app clears the previous distraction's cooldown
-                // so returning straight back to that distraction re-triggers immediately.
+                // Keep any active wall-clock rest session running uninterrupted.
                 if (lastDistractionKeyRef.current) {
                     delete dismissCooldownUntilRef.current[lastDistractionKeyRef.current];
                     lastDistractionKeyRef.current = '';
@@ -651,51 +1049,68 @@ export const useGuardian = (
                     return;
                 }
 
-                if (isQuotaExhausted || (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key])) {
-                    if (isQuotaExhausted) {
-                        if (key === 'youtube') {
-                            window.electronAPI?.closeYouTubeTab?.();
-                        } else if (isBrowserApp(win.owner?.name || '')) {
-                            window.electronAPI?.closeBrowserTab?.(detectedName);
-                        } else if (win.owner?.processId && window.electronAPI?.killProcess) {
-                            window.electronAPI.killProcess(win.owner.processId);
-                        }
-                    }
+                const restLocked = isRestLockedByPomodoroRef.current;
+                if (restLocked || isQuotaExhausted || (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key])) {
+                    const targetIsBrowser = isBrowserApp(win.owner?.name || '');
+                    armSpeechLockedPopup({
+                        key,
+                        appName: detectedName,
+                        processId: win.owner?.processId,
+                        isBrowser: targetIsBrowser,
+                        winUrl: win.url,
+                        winTitle: win.title,
+                        redirectHome: restLocked,
+                    });
                     focusFallbackIfNoFloatingPopup();
                     interrogationTargetRef.current = {
                         key,
                         host: getUrlHostname(win.url || ''),
                         appName: (win.owner?.name || '').toLowerCase(),
                         processId: win.owner?.processId,
-                        isBrowser: isBrowserApp(win.owner?.name || ''),
+                        isBrowser: targetIsBrowser,
                     };
                     setBlockingState({
-                        type: 'LIMIT_REACHED',
+                        type: restLocked ? 'INTERROGATION' : 'LIMIT_REACHED',
                         appName: detectedName,
+                        processId: win.owner?.processId,
+                        isBrowser: targetIsBrowser,
+                        winTitle: win.title,
+                        winUrl: win.url,
+                        distractionReason: restLocked
+                            ? 'Complete at least one Pomodoro session (25m) to have a rest.'
+                            : undefined,
                         remainingQuota,
                         appLimit,
                         appUsed,
-                        isQuotaExhausted,
+                        isQuotaExhausted: restLocked || isQuotaExhausted,
+                        isRestLockedByPomodoro: restLocked,
+                        canExtend: false,
                         dailyGoalMet,
                         ...extra
                     });
                     return;
                 }
 
-                const activeGrant = activeGrantsRef.current[key];
-                if (activeGrant && activeGrant.elapsedSeconds < activeGrant.budgetSeconds) {
-                    interrogationTargetRef.current = null;
-                    setBlockingState(null);
-                    return;
+                // While a wall-clock rest session is active, never open another distraction popup —
+                // just update the pill label to the newly focused distraction keeping the exact same endAt.
+                const isHardBlocked = currentState.current.blockedAppsList.some(b =>
+                    b.tier === 'HARD' &&
+                    (normalizeAppKey(b.name) === key || b.name.toLowerCase().includes(key) || key.includes(b.name.toLowerCase()))
+                );
+                if (hasActiveRestSession() && !isHardBlocked && !currentState.current.isFocusSessionActive && !isQuotaExhausted) {
+                    if (updateActiveRestLabel(key, detectedName, win)) {
+                        return;
+                    }
                 }
 
                 focusFallbackIfNoFloatingPopup();
+                const targetIsBrowser = isBrowserApp(win.owner?.name || '');
                 interrogationTargetRef.current = {
                     key,
                     host: getUrlHostname(win.url || ''),
                     appName: (win.owner?.name || '').toLowerCase(),
                     processId: win.owner?.processId,
-                    isBrowser: isBrowserApp(win.owner?.name || ''),
+                    isBrowser: targetIsBrowser,
                 };
                 setBlockingState(prev => {
                     if (prev && prev.type === blockType && normalizeAppKey(prev.appName) === key) {
@@ -705,14 +1120,17 @@ export const useGuardian = (
                         type: blockType,
                         appName: detectedName,
                         processId: win.owner?.processId,
+                        isBrowser: targetIsBrowser,
                         winTitle: extra?.winTitle || win.title,
+                        winUrl: win.url,
                         distractionReason: extra?.distractionReason,
                         objectiveTitle: extra?.objectiveTitle,
                         remainingQuota,
                         appLimit,
                         appUsed,
                         isQuotaExhausted,
-                        dailyGoalMet
+                        dailyGoalMet,
+                        isFocusSessionActive: currentState.current.isFocusSessionActive
                     };
                 });
             };
@@ -728,6 +1146,18 @@ export const useGuardian = (
             const requestGen = windowGenRef.current;
 
             if (isYouTube) {
+                const restRunningNow = hasActiveRestSession() && !currentState.current.isFocusSessionActive;
+                const incomingVideoIdEarly = extractYouTubeVideoId(win.url || '') || '';
+
+                if (restRunningNow) {
+                    // During an active wall-clock rest, NEVER show YOUTUBE_INSTRUCTION,
+                    // YOUTUBE_DISTRACTION, or YOUTUBE_UNVERIFIED — just keep pill synced to YouTube.
+                    inFlightSignatureRef.current = '';
+                    youtubeAcknowledgedRef.current = true;
+                    updateActiveRestLabel('youtube', 'YouTube', win, incomingVideoIdEarly);
+                    return;
+                }
+
                 if (!youtubeAcknowledgedRef.current) {
                     inFlightSignatureRef.current = '';
                     focusFallbackIfNoFloatingPopup();
@@ -735,6 +1165,7 @@ export const useGuardian = (
                         type: 'YOUTUBE_INSTRUCTION',
                         appName: 'YouTube',
                         processId: win.owner?.processId,
+                        isBrowser: true,
                         winTitle: win.title,
                         objectiveTitle: activeObj
                     });
@@ -764,7 +1195,7 @@ export const useGuardian = (
                 // YouTube SPA navigation updates the URL (v=NEW_ID) BEFORE the tab <title>.
                 // Dismiss the previous video's modal immediately on videoId change and resolve the
                 // authoritative title via oEmbed so Video A's title never flashes for Video B.
-                const incomingVideoId = extractYouTubeVideoId(win.url || '') || '';
+                const incomingVideoId = incomingVideoIdEarly;
                 const incomingRawTitle = (win.title || '').trim();
                 const prevVideo = lastYouTubeVideoRef.current;
                 const videoIdChanged = Boolean(incomingVideoId && prevVideo?.videoId && prevVideo.videoId !== incomingVideoId);
@@ -844,6 +1275,12 @@ export const useGuardian = (
                             return;
                         }
 
+                        // Guard against racing in-flight classifications after a rest session started
+                        if (hasActiveRestSession() && !currentState.current.isFocusSessionActive) {
+                            updateActiveRestLabel('youtube', 'YouTube', win, incomingVideoId);
+                            return;
+                        }
+
                         if (!ytResult.isDistraction) {
                             ytIsDistractionRef.current = false;
                             if (ytResult.verdict === 'NEUTRAL') {
@@ -853,11 +1290,6 @@ export const useGuardian = (
                             }
                             if (ytResult.verdict === 'UNVERIFIED') {
                                 setIsProductiveYouTube(false);
-                                const activeGrant = activeGrantsRef.current['youtube'];
-                                if (activeGrant && activeGrant.elapsedSeconds < activeGrant.budgetSeconds) {
-                                    setBlockingState(null);
-                                    return;
-                                }
                                 youtubeDistractionRawTitleRef.current = win.title || '';
                                 youtubeCardUrlRef.current = win.url || '';
                                 focusFallbackIfNoFloatingPopup();
@@ -865,6 +1297,7 @@ export const useGuardian = (
                                     type: 'YOUTUBE_UNVERIFIED',
                                     appName: 'YouTube',
                                     processId: win.owner?.processId,
+                                    isBrowser: true,
                                     winTitle: ytResult.cleanTitle,
                                     winUrl: win.url || ytResult.url,
                                     distractionReason: ytResult.reason,
@@ -897,6 +1330,7 @@ export const useGuardian = (
                                 type: 'YOUTUBE_USUAL',
                                 appName: 'YouTube',
                                 processId: win.owner?.processId,
+                                isBrowser: true,
                                 winTitle: ytResult.cleanTitle,
                                 winUrl: win.url || ytResult.url,
                                 distractionReason: ytResult.reason,
@@ -911,25 +1345,36 @@ export const useGuardian = (
                             setBlockingState(null);
                             return;
                         }
-                        const activeGrant = activeGrantsRef.current['youtube'];
-                        if (activeGrant && activeGrant.elapsedSeconds < activeGrant.budgetSeconds) {
-                            setBlockingState(null);
-                            return;
-                        }
                         const ytQuota = getAppQuota('YouTube');
+                        const restLockedYt = isRestLockedByPomodoroRef.current;
                         const isLockedOut = Boolean(lockedOutAppsRef.current['youtube'] && Date.now() < lockedOutAppsRef.current['youtube']);
-                        if (ytQuota.isQuotaExhausted || isLockedOut) {
+                        if (restLockedYt || ytQuota.isQuotaExhausted || isLockedOut) {
+                            armSpeechLockedPopup({
+                                key: 'youtube',
+                                appName: 'YouTube',
+                                processId: win.owner?.processId,
+                                isBrowser: true,
+                                winUrl: win.url || ytResult.url,
+                                winTitle: ytResult.cleanTitle,
+                                redirectHome: restLockedYt,
+                            });
                             focusFallbackIfNoFloatingPopup();
                             setBlockingState({
-                                type: 'LIMIT_REACHED',
+                                type: restLockedYt ? 'YOUTUBE_DISTRACTION' : 'LIMIT_REACHED',
                                 appName: 'YouTube',
+                                isBrowser: true,
                                 winTitle: ytResult.cleanTitle,
                                 winUrl: win.url || ytResult.url,
+                                distractionReason: restLockedYt
+                                    ? 'Complete at least one Pomodoro session (25m) to have a rest.'
+                                    : 'Rest time is complete — get back to focus.',
                                 objectiveTitle: activeObj,
                                 remainingQuota: ytQuota.remainingQuota,
                                 appLimit: ytQuota.appLimit,
                                 appUsed: ytQuota.appUsed,
-                                isQuotaExhausted: ytQuota.isQuotaExhausted,
+                                isQuotaExhausted: restLockedYt || ytQuota.isQuotaExhausted,
+                                isRestLockedByPomodoro: restLockedYt,
+                                canExtend: false,
                                 dailyGoalMet: currentState.current.dailyGoalMet
                             });
                             return;
@@ -941,6 +1386,7 @@ export const useGuardian = (
                             type: 'YOUTUBE_DISTRACTION',
                             appName: 'YouTube',
                             processId: win.owner?.processId,
+                            isBrowser: true,
                             winTitle: ytResult.cleanTitle,
                             winUrl: win.url || ytResult.url,
                             distractionReason: ytResult.reason,
@@ -949,7 +1395,8 @@ export const useGuardian = (
                             appLimit: ytQuota.appLimit,
                             appUsed: ytQuota.appUsed,
                             isQuotaExhausted: ytQuota.isQuotaExhausted,
-                            dailyGoalMet: currentState.current.dailyGoalMet
+                            dailyGoalMet: currentState.current.dailyGoalMet,
+                            isFocusSessionActive: currentState.current.isFocusSessionActive
                         });
                     })
                     .catch(() => {
@@ -1025,97 +1472,151 @@ export const useGuardian = (
         const unsubscribe = window.electronAPI.onWindowChanged(handleWindowChange);
         window.electronAPI.getActiveWindow().then(handleWindowChange);
 
-        // Live 1-second active-time tracker: bills ONLY while the granted distraction is focused.
-        const grantTimerInterval = setInterval(() => {
+        // Single uninterrupted wall-clock rest countdown — keeps ticking until 0:00
+        // regardless of tab close, app switch, New Tab, Zenith Focus, Shorts swipes, or idle reminder.
+        const isTransientFocusGap = (w: any): boolean => {
+            if (!w) return false;
+            const rawTitle = (w.title || '').trim().toLowerCase();
+            const rawUrl = (w.url || '').trim();
+            return isBrowserApp(w.owner?.name || '') && !rawUrl && (rawTitle === 'loading...' || rawTitle === 'loading');
+        };
+
+        const showLimitReachedForGrant = (grant: ActiveRestSession, key: string, targetWin: any) => {
             const now = Date.now();
-            let currentActive: { appName: string; remainingSeconds: number } | null = null;
-            const win = activeWindowRef.current;
+            const expiredQuota = getAppQuota(grant.appName);
+            const usedExtensions = restExtensionCountRef.current[key] || 0;
+            const hitExtensionCap = usedExtensions >= MAX_REST_EXTENSIONS;
+            const canExtend =
+                !expiredQuota.isQuotaExhausted &&
+                !hitExtensionCap &&
+                !isRestLockedByPomodoroRef.current &&
+                !currentState.current.isFocusSessionActive;
+            const targetIsBrowser = Boolean(grant.isBrowser || isBrowserApp(targetWin?.owner?.name || ''));
+            focusFallbackIfNoFloatingPopup();
 
-            Object.keys(activeGrantsRef.current).forEach(key => {
-                const grant = activeGrantsRef.current[key];
-                if (!grant) return;
+            interrogationTargetRef.current = {
+                key,
+                host: grant.host || getUrlHostname(targetWin?.url || ''),
+                appName: (targetWin?.owner?.name || grant.appName || '').toLowerCase(),
+                processId: grant.processId || targetWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+            };
 
-                const deltaSec = Math.min(2, Math.max(0, (now - grant.lastTickAt) / 1000));
-                grant.lastTickAt = now;
+            const isLiveOnDistraction = Boolean(
+                targetWin &&
+                !isZenithWindow(targetWin) &&
+                !isDesktopOrShellWindow(targetWin) &&
+                isWindowMatchingGrant(targetWin, key, true, grant)
+            );
 
-                const focused = isWindowMatchingGrant(win, key, ytIsDistractionRef.current);
-
-                if (focused) {
-                    grant.awaySince = null;
-                    grant.elapsedSeconds += deltaSec;
-                    grant.uncommittedSeconds += deltaSec;
-
-                    const remainingOnGrant = grant.budgetSeconds - grant.elapsedSeconds;
-                    const maxPoolSeconds = SHARED_DISTRACTION_LIMIT_MINUTES * 60;
-                    const remainingInPool = maxPoolSeconds - (sharedPoolUsedSecondsRef.current + grant.uncommittedSeconds);
-
-                    if (remainingOnGrant <= 0 || remainingInPool <= 0) {
-                        grant.warnedAtExpiry = true;
-                        commitGrantUsage(grant, true);
-                        delete activeGrantsRef.current[key];
-                        setRewardAllowList(prev => prev.filter(r => normalizeAppKey(r.appName) !== key));
-                        const expiredQuota = getAppQuota(grant.appName);
-
-                        // Bring Zenith Focus to foreground only if floating popup is unavailable
-                        focusFallbackIfNoFloatingPopup();
-
-                        if (expiredQuota.isQuotaExhausted) {
-                            // Pool fully exhausted: lock out and close immediately
-                            lockedOutAppsRef.current[key] = now + 180000;
-                            closeDistractionTarget(grant.appName, grant.processId, grant.isBrowser);
-                            pendingExpiredRef.current = null;
-                        } else {
-                            // Time left in shared pool: DO NOT close yet — ask if user wants +2 more minutes
-                            pendingExpiredRef.current = {
-                                key,
-                                appName: grant.appName,
-                                processId: grant.processId,
-                                isBrowser: grant.isBrowser
-                            };
-                        }
-
-                        setBlockingState({
-                            type: 'LIMIT_REACHED',
-                            appName: grant.appName,
-                            processId: grant.processId,
-                            winTitle: win?.title,
-                            winUrl: win?.url,
-                            objectiveTitle: currentState.current.activeObjectiveTitle,
-                            remainingQuota: expiredQuota.remainingQuota,
-                            appLimit: expiredQuota.appLimit,
-                            appUsed: expiredQuota.appUsed,
-                            isQuotaExhausted: expiredQuota.isQuotaExhausted,
-                            dailyGoalMet: currentState.current.dailyGoalMet
-                        });
-                    } else {
-                        currentActive = {
-                            appName: grant.appName,
-                            remainingSeconds: Math.ceil(Math.min(remainingOnGrant, remainingInPool))
-                        };
-                    }
-                } else {
-                    // User closed the distraction, switched to a productive app, or moved to a usual YouTube video.
-                    // Never bill unused time and never show "Time Limit Exceeded" while away.
-                    if (grant.awaySince === null) {
-                        grant.awaySince = now;
-                    } else if (now - grant.awaySince >= AWAY_GRACE_MS) {
-                        commitGrantUsage(grant, true);
-                        delete activeGrantsRef.current[key];
-                        setRewardAllowList(prev => prev.filter(r => normalizeAppKey(r.appName) !== key));
-                    }
+            if (!canExtend) {
+                // Persist strict "Complete 1 Pomodoro (25m) to unlock rest" lock after Rest + 1 extension.
+                // Wait for full spoken notice to finish before closing the distracting tab & returning to Zenith Focus!
+                if (hitExtensionCap) {
+                    setRestLockedByPomodoro(true);
                 }
-            });
+                lockedOutAppsRef.current[key] = now + LOCKOUT_DURATION_MS;
+                pendingExpiredRef.current = null;
+                armSpeechLockedPopup({
+                    key,
+                    appName: grant.appName,
+                    processId: grant.processId || targetWin?.owner?.processId,
+                    isBrowser: targetIsBrowser,
+                    winUrl: targetWin?.url || (grant.host ? `https://${grant.host}` : undefined),
+                    winTitle: targetWin?.title,
+                    redirectHome: isRestLockedByPomodoroRef.current,
+                });
+            } else {
+                pendingExpiredRef.current = {
+                    key,
+                    appName: grant.appName,
+                    processId: grant.processId || targetWin?.owner?.processId,
+                    isBrowser: targetIsBrowser
+                };
+            }
 
-            setActiveEmergencyGrant(currentActive);
+            const lockedNow = isRestLockedByPomodoroRef.current;
+            setBlockingState({
+                type: 'LIMIT_REACHED',
+                appName: grant.appName,
+                processId: grant.processId || targetWin?.owner?.processId,
+                isBrowser: targetIsBrowser,
+                winTitle: targetWin?.title,
+                winUrl: targetWin?.url,
+                distractionReason: lockedNow
+                    ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                    : 'Rest time is complete — get back to focus.',
+                objectiveTitle: currentState.current.activeObjectiveTitle,
+                remainingQuota: expiredQuota.remainingQuota,
+                appLimit: expiredQuota.appLimit,
+                appUsed: expiredQuota.appUsed,
+                isQuotaExhausted: lockedNow || expiredQuota.isQuotaExhausted,
+                isRestLockedByPomodoro: lockedNow,
+                canExtend,
+                dailyGoalMet: currentState.current.dailyGoalMet,
+                isFocusSessionActive: currentState.current.isFocusSessionActive
+            });
+        };
+
+        const grantTimerInterval = setInterval(() => {
+            const session = activeRestRef.current;
+            if (!session) {
+                setActiveEmergencyGrant(null);
+                return;
+            }
+
+            const now = Date.now();
+            const remainingSeconds = Math.max(0, Math.ceil((session.endAt - now) / 1000));
+            const deltaSec = Math.min(2, Math.max(0, (now - session.lastTickAt) / 1000));
+            session.lastTickAt = now;
+
+            const billableLeft = Math.max(0, session.totalSeconds - (session.committedSeconds + session.uncommittedSeconds));
+            session.uncommittedSeconds += Math.min(deltaSec, billableLeft);
+            commitRestUsage(session, false);
+
+            const maxPoolSeconds = SHARED_DISTRACTION_LIMIT_MINUTES * 60;
+            const remainingInPool = Math.max(0, maxPoolSeconds - (sharedPoolUsedSecondsRef.current + session.uncommittedSeconds));
+
+            if (remainingSeconds <= 0 || remainingInPool <= 0) {
+                const finished: ActiveRestSession = { ...session };
+                // Ensure total billed never exceeds totalSeconds
+                finished.uncommittedSeconds = Math.max(0, Math.min(finished.totalSeconds - finished.committedSeconds, finished.uncommittedSeconds + (remainingSeconds <= 0 ? (finished.totalSeconds - (finished.committedSeconds + finished.uncommittedSeconds)) : 0)));
+                commitRestUsage(finished, true);
+                activeRestRef.current = null;
+                clearCooldownsForKey(finished.key);
+                setRewardAllowList([]);
+                setActiveEmergencyGrant(null);
+
+                const liveCheck = (liveWin: any) => {
+                    const targetWin = liveWin && !isZenithWindow(liveWin) && !isDesktopOrShellWindow(liveWin)
+                        ? liveWin
+                        : activeWindowRef.current;
+                    void isTransientFocusGap(targetWin);
+                    showLimitReachedForGrant(finished, finished.key, targetWin);
+                };
+                if (window.electronAPI?.getActiveWindow) {
+                    window.electronAPI.getActiveWindow()
+                        .then(liveCheck)
+                        .catch(() => liveCheck(activeWindowRef.current));
+                } else {
+                    liveCheck(activeWindowRef.current);
+                }
+                return;
+            }
+
+            setActiveEmergencyGrant({
+                appName: session.appName,
+                remainingSeconds: Math.min(remainingSeconds, Math.ceil(remainingInPool))
+            });
         }, 1000);
 
         const handleVisibilityChange = () => {
-            if (document.hidden) flushAllActiveGrants(false);
+            if (document.hidden) flushActiveRest(false);
         };
         const handleBeforeUnload = () => {
-            flushAllActiveGrants(true);
+            flushActiveRest(true);
         };
-        // Re-check immediately whenever Zenith Focus loses focus (catches pre-opened distractions)
+        // Re-check immediately whenever Zenith Focus loses focus (never touches activeRestRef)
         const handleWindowBlur = () => {
             inFlightSignatureRef.current = '';
             window.electronAPI?.getActiveWindow?.().then((win) => {
@@ -1134,7 +1635,7 @@ export const useGuardian = (
         window.addEventListener('blur', handleWindowBlur);
 
         return () => {
-            flushAllActiveGrants(true);
+            flushActiveRest(true);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('beforeunload', handleBeforeUnload);
             window.removeEventListener('pagehide', handleBeforeUnload);
@@ -1149,18 +1650,22 @@ export const useGuardian = (
         };
     }, []);
 
-    const handleIgnore = () => {
+    const handleIgnore = (fromAutoTimeout: boolean = false) => {
+        const isAutoTimeout = fromAutoTimeout === true;
+        clearSpeechLock();
         const current = blockingStateRef.current;
         if (!current) return;
         blockingStateRef.current = null;
         const now = Date.now();
         windowGenRef.current += 1;
         inFlightSignatureRef.current = '';
-        ytIsDistractionRef.current = false;
+        if (!hasActiveRestSession()) {
+            ytIsDistractionRef.current = false;
+        }
         youtubeDistractionRawTitleRef.current = '';
         youtubeCardUrlRef.current = '';
+        const savedTarget = interrogationTargetRef.current;
         interrogationTargetRef.current = null;
-        flushAllActiveGrants(true);
 
         const activeWin = activeWindowRef.current;
         // Clear cached window immediately so a closing tab/app can never re-trigger from stale state
@@ -1175,30 +1680,47 @@ export const useGuardian = (
         }
         setBlockingState(null);
 
-        if (current?.type === 'LIMIT_REACHED' && closePendingExpired()) {
-            return;
-        }
-        pendingExpiredRef.current = null;
-
         const isYouTubeBlock =
             current?.type === 'YOUTUBE_DISTRACTION' ||
             current?.type === 'YOUTUBE_UNVERIFIED' ||
             (current?.type === 'LIMIT_REACHED' && normalizeAppKey(current?.appName || '') === 'youtube');
         const targetIsBrowser =
-            isBrowserApp(activeWin?.owner?.name || '') ||
+            Boolean(current?.isBrowser) ||
+            Boolean(savedTarget?.isBrowser) ||
+            isYouTubeBlock ||
             Boolean(current?.winUrl) ||
+            isBrowserApp(activeWin?.owner?.name || '') ||
             Boolean(activeWin?.url && /^https?:\/\//i.test(activeWin.url));
 
-        if (isYouTubeBlock) {
-            window.electronAPI?.closeYouTubeTab?.();
-        } else if (current?.type === 'INTERROGATION' || current?.type === 'LIMIT_REACHED') {
-            closeDistractionTarget(current.appName, current.processId || activeWin?.owner?.processId, targetIsBrowser);
+        const closedPending = Boolean(
+            isAutoTimeout && current?.type === 'LIMIT_REACHED' && closePendingExpired()
+        );
+        if (!closedPending && isAutoTimeout) {
+            pendingExpiredRef.current = null;
+            // Only auto-timeout closes the single distracting tab; NEVER kill a browser process
+            if (isYouTubeBlock) {
+                window.electronAPI?.closeYouTubeTab?.();
+            } else if (current?.type === 'INTERROGATION' || current?.type === 'LIMIT_REACHED') {
+                closeDistractionTarget(
+                    current.appName,
+                    current.processId || savedTarget?.processId || activeWin?.owner?.processId,
+                    targetIsBrowser,
+                    !targetIsBrowser,
+                    current.winUrl || (savedTarget?.host ? `https://${savedTarget.host}` : activeWin?.url),
+                    current.winTitle || activeWin?.title
+                );
+            }
+        } else if (!isAutoTimeout) {
+            pendingExpiredRef.current = null;
+            // User clicked "Return to Focus": bring Zenith Focus to front cleanly, NEVER kill the browser!
+            window.electronAPI?.focusApp?.();
         }
 
-        focusFallbackIfNoFloatingPopup();
+        if (isAutoTimeout) {
+            focusFallbackIfNoFloatingPopup();
+        }
 
-        // After the brief close grace, ask the OS for the REAL foreground window (never reuse stale ref).
-        // If the distraction tab refused to close and is still focused, re-show the popup.
+        // Re-verify against the real OS foreground window after the close grace.
         if (enforcementRetryTimerRef.current) {
             clearTimeout(enforcementRetryTimerRef.current);
         }
@@ -1232,6 +1754,9 @@ export const useGuardian = (
         hasCompletedAllObjectives,
         activeEmergencyGrant,
         isProductiveYouTube,
-        youtubeConfirmation
+        youtubeConfirmation,
+        isRestLockedByPomodoro,
+        unlockRestAfterPomodoro,
+        handleSpeechLockedComplete
     };
 };

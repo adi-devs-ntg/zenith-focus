@@ -110,9 +110,9 @@ export const IdleSessionModal: React.FC<IdleSessionModalProps> = ({
     const base = stripDuration(title);
     return excludedTitles.has(norm) || excludedTitles.has(base);
   };
-  const missedObjective = scheduledItems
+  const missedObjective = (Array.isArray(scheduledItems) ? scheduledItems : [])
     .filter(item => {
-      if (item.completed) return false;
+      if (!item || item.completed) return false;
       if (String(item.id || '').startsWith('onboard-')) return false;
       if (item.category && !['focus', 'work', 'study', 'urgent'].includes(item.category)) return false;
       if (/family|fun|meditat|workout|deep focus:/i.test(item.title || '')) return false;
@@ -186,20 +186,20 @@ export const IdleSessionModal: React.FC<IdleSessionModalProps> = ({
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          initial={{ opacity: 0 }}
+          initial={{ opacity: 1 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: 0.16 }}
           className="fixed inset-0 z-[100000] popup-backdrop flex items-center justify-center p-4"
         >
           <motion.div
             role="dialog"
             aria-modal="true"
             aria-labelledby="standby-modal-title"
-            initial={{ scale: 0.96, opacity: 0, y: 10 }}
+            initial={{ scale: 0.98, opacity: 1, y: 6 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.96, opacity: 0, y: 6 }}
-            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="popup-card preserve-case-scope w-full max-h-[90vh] flex flex-col rounded-3xl p-6 sm:p-7 relative font-sans select-none overflow-hidden"
             style={{ maxWidth: 'min(92vw, calc(32.5rem * var(--popup-scale, 1)))' }}
           >

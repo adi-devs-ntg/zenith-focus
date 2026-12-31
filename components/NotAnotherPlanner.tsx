@@ -164,10 +164,10 @@ const CONTENT_FONT: React.CSSProperties = {
 };
 
 const CARD_DARK_CLASS =
-  'rounded-[22px] border border-white/[0.11] hover:border-[#FF5B1F]/30 bg-[#120F0D]/55 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_44px_rgba(0,0,0,0.38)]';
+  'glass-panel rounded-[22px] border overflow-hidden hover:border-[#FF5B1F]/30 transition-colors duration-200';
 
 const CARD_LIGHT_CLASS =
-  'rounded-[22px] border border-black/[0.08] hover:border-[#FF5B1F]/35 bg-white/75 backdrop-blur-xl transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_10px_28px_rgba(15,12,10,0.06)]';
+  'glass-panel rounded-[22px] border overflow-hidden hover:border-[#FF5B1F]/35 transition-colors duration-200';
 
 const SLEEP_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
@@ -277,12 +277,12 @@ const RingGauge: React.FC<{
           cy={size / 2}
           r={r}
           fill="none"
-          stroke="#FF5B1F"
+          stroke="var(--accent)"
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={c}
           strokeDashoffset={offset}
-          style={{ filter: 'drop-shadow(0 0 8px rgba(255,91,31,0.45))', transition: 'stroke-dashoffset 320ms ease' }}
+          style={{ filter: 'drop-shadow(0 0 8px rgb(var(--accent-rgb) / 0.42))', transition: 'stroke-dashoffset 320ms ease' }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">{children}</div>
@@ -411,16 +411,16 @@ const LifeWheelCard: React.FC<{
             );
           })}
 
-          {/* Filled ember polygon */}
+          {/* Filled accent polygon */}
           <polygon
             points={polygonFor((i) => (Math.max(1, Math.min(10, areas[i].score)) / 10) * maxR)}
-            fill={isLight ? 'rgba(255, 91, 31, 0.20)' : 'rgba(255, 91, 31, 0.32)'}
-            stroke="#FF5B1F"
+            fill={isLight ? 'rgb(var(--accent-rgb) / 0.18)' : 'rgb(var(--accent-rgb) / 0.28)'}
+            stroke="var(--accent)"
             strokeWidth={2}
-            style={{ filter: isLight ? 'drop-shadow(0 0 6px rgba(255,91,31,0.28))' : 'drop-shadow(0 0 8px rgba(255,91,31,0.45))' }}
+            style={{ filter: isLight ? 'drop-shadow(0 0 6px rgb(var(--accent-rgb) / 0.26))' : 'drop-shadow(0 0 8px rgb(var(--accent-rgb) / 0.42))' }}
           />
 
-          {/* Glowing white-core vertex dots */}
+          {/* Glowing core vertex dots */}
           {areas.map((a, i) => {
             const p = pointAt(i, (Math.max(1, Math.min(10, a.score)) / 10) * maxR);
             return (
@@ -430,8 +430,8 @@ const LifeWheelCard: React.FC<{
                 className="cursor-pointer"
               >
                 <title>{`${a.label}: ${a.score}/10 (click to adjust)`}</title>
-                <circle cx={p.x} cy={p.y} r={5.5} fill="#FF5B1F" opacity={isLight ? 0.35 : 0.55} />
-                <circle cx={p.x} cy={p.y} r={3} fill="#FFFFFF" stroke="#FF5B1F" strokeWidth={1.5} />
+                <circle cx={p.x} cy={p.y} r={5.5} fill="var(--accent)" opacity={isLight ? 0.35 : 0.55} />
+                <circle cx={p.x} cy={p.y} r={3} fill="var(--accent-on)" stroke="var(--accent)" strokeWidth={1.5} />
               </g>
             );
           })}
@@ -1007,20 +1007,16 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 shrink-0">
           {/* HERO DATE CARD */}
           <section
-            className={`lg:col-span-5 rounded-[22px] border p-5 sm:p-6 flex flex-col justify-between min-h-[210px] backdrop-blur-xl ${
-              isLight
-                ? 'border-[#FF5B1F]/25 shadow-[0_12px_32px_rgba(255,91,31,0.10),0_4px_16px_rgba(0,0,0,0.05)]'
-                : 'border-[#FF5B1F]/30 shadow-[0_12px_40px_rgba(0,0,0,0.4)]'
-            }`}
+            className="glass-panel lg:col-span-5 rounded-[22px] border overflow-hidden p-5 sm:p-6 flex flex-col justify-between min-h-[210px]"
             style={{
-              background: isLight
-                ? 'radial-gradient(ellipse at 18% 22%, rgba(255,138,91,0.28), rgba(255,248,244,0.92) 58%, rgba(255,255,255,0.88) 100%)'
-                : 'radial-gradient(ellipse at 18% 28%, rgba(255,91,31,0.42), rgba(26,17,13,0.62) 64%, rgba(19,17,15,0.48) 100%)',
+              backgroundImage: isLight
+                ? 'radial-gradient(ellipse at 18% 22%, rgb(var(--accent-rgb) / 0.16), transparent 62%)'
+                : 'radial-gradient(ellipse at 18% 28%, rgb(var(--accent-rgb) / 0.28), transparent 66%)',
             }}
           >
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p style={{ ...CONTENT_FONT, letterSpacing: '0.1em' }} className={`text-sm uppercase mb-1 ${isLight ? 'text-[#C2410C]' : 'text-orange-100/80'}`}>
+                <p style={{ ...CONTENT_FONT, letterSpacing: '0.1em' }} className={`text-sm uppercase mb-1 ${isLight ? 'text-zinc-600' : 'text-zinc-300/80'}`}>
                   {dateInfo.weekday}
                 </p>
                 <h1
@@ -1030,7 +1026,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                   <span className={primaryTextClass}>{dateInfo.month} </span>
                   <span
                     className="text-[#FF5B1F]"
-                    style={{ textShadow: isLight ? '0 0 22px rgba(255,91,31,0.22)' : '0 0 28px rgba(255,91,31,0.45)' }}
+                    style={{ textShadow: isLight ? '0 0 22px rgb(var(--accent-rgb) / 0.18)' : '0 0 28px rgb(var(--accent-rgb) / 0.40)' }}
                   >
                     {dateInfo.day}
                   </span>
@@ -1130,10 +1126,8 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
           <section
             className={`lg:col-span-3 ${cardClass} p-5 flex flex-col justify-between relative overflow-hidden`}
             style={{
-              background: allStreakCriteriaMet
-                ? isLight
-                  ? 'radial-gradient(ellipse at 50% 0%, rgba(255,91,31,0.20), rgba(255,255,255,0.88) 70%)'
-                  : 'radial-gradient(ellipse at 50% 0%, rgba(255,91,31,0.28), rgba(18,15,13,0.72) 70%)'
+              backgroundImage: allStreakCriteriaMet
+                ? 'radial-gradient(ellipse at 50% 0%, rgb(var(--accent-rgb) / 0.22), transparent 72%)'
                 : undefined,
             }}
           >

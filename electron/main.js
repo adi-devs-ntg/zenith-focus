@@ -280,7 +280,8 @@ function getRendererUrl(query = {}) {
 }
 
 const GEMINI_DEFAULT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
-const GEMINI_STT_MODELS = ['gemini-3.5-transcribe', 'gemini-transcribe-1', 'gemini-3.5-flash-lite'];
+const GEMINI_STT_MODELS = ['gemini-transcribe-1', 'gemini-3.5-transcribe'];
+let cachedWorkingSttModel = null;
 
 function extractGeminiResponseText(response) {
     const parts = response?.candidates?.[0]?.content?.parts;
@@ -312,7 +313,7 @@ function buildGeminiConfig(model, { systemInstruction, maxOutputTokens, temperat
     return config;
 }
 
-async function generateWithGeminiFallback({ models, apiKey, contents, systemInstruction, maxOutputTokens, temperature, responseMimeType, allowEmptyText = false }) {
+async function generateWithGeminiFallback({ models, apiKey, contents, systemInstruction, maxOutputTokens, temperature, responseMimeType, allowEmptyText = false, timeoutMs = 10000 }) {
     const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
     if (!key) return { success: false, error: 'Gemini API key missing.' };
 
@@ -321,7 +322,7 @@ async function generateWithGeminiFallback({ models, apiKey, contents, systemInst
 
     for (const model of models) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
             const config = buildGeminiConfig(model, { systemInstruction, maxOutputTokens, temperature, responseMimeType });
             config.abortSignal = controller.signal;
@@ -500,20 +501,36 @@ ipcMain.handle('get-active-window', async () => {
     }
 });
 
-// Handle Process Kill (The "Bite")
+// Handle Process Kill (The "Bite") — NEVER terminate browser processes
 ipcMain.handle('kill-process', async (event, pid) => {
     if (process.platform !== 'win32') return false;
     const numericPid = Number(pid);
     if (!Number.isInteger(numericPid) || numericPid <= 0) return false;
     return new Promise((resolve) => {
-        execFile('taskkill', ['/F', '/PID', String(numericPid)], { windowsHide: true }, (error) => {
-            if (error) {
-                console.error('Failed to kill process:', error);
-                resolve(false);
-            } else {
-                console.log('Distraction eliminated:', numericPid);
-                resolve(true);
+        // Fast check via tasklist (~15ms, no PowerShell spawn) to guarantee we never taskkill a browser
+        execFile('tasklist', ['/FI', `PID eq ${numericPid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 2000 }, (listErr, stdout) => {
+            if (!listErr && stdout) {
+                const firstLine = String(stdout).trim().split(/\r?\n/)[0] || '';
+                const match = firstLine.match(/^"([^"]+)"/);
+                const imageName = (match?.[1] || '').toLowerCase();
+                const isBrowserProc = BROWSER_NAMES.some((b) =>
+                    imageName === b || imageName === `${b}.exe` || imageName.startsWith(`${b}-`)
+                );
+                if (isBrowserProc) {
+                    console.warn(`[Main] Refusing to kill browser process "${imageName}" (PID ${numericPid})`);
+                    resolve(false);
+                    return;
+                }
             }
+            execFile('taskkill', ['/F', '/PID', String(numericPid)], { windowsHide: true }, (error) => {
+                if (error) {
+                    console.error('Failed to kill process:', error);
+                    resolve(false);
+                } else {
+                    console.log('Distraction eliminated:', numericPid);
+                    resolve(true);
+                }
+            });
         });
     });
 });
@@ -528,6 +545,8 @@ let objectiveWidgetWindow = null;
 let habitWidgetWindow = null;
 const habitWidgetWindows = new Map(); // habitId -> BrowserWindow
 let miniTimerWindow = null;
+let miniTimerBlurTimer = null;
+let miniTimerDismissedForLeave = false;
 let floatingPopupWindow = null;
 let pendingFloatingPopupPayload = null;
 const statePath = path.join(app.getPath('userData'), 'window-state.json');
@@ -682,10 +701,13 @@ function createWindow() {
         saveWindowState();
         // Reset dedup so switching straight to a pre-opened distracting window always emits immediately.
         lastActiveWindow = null;
+        scheduleBlurMiniTimer();
     });
 
     mainWindow.on('minimize', () => {
         console.log('[Main] Main window minimized - showing mini timer');
+        clearMiniTimerBlurTimer();
+        miniTimerDismissedForLeave = false;
         createMiniTimerWindow();
     });
 
@@ -703,38 +725,44 @@ function createWindow() {
 
     mainWindow.on('hide', () => {
         console.log('[Main] Main window hidden - showing mini timer');
+        clearMiniTimerBlurTimer();
         if (!isQuitting) {
+            miniTimerDismissedForLeave = false;
             createMiniTimerWindow();
         }
     });
 
     mainWindow.on('restore', () => {
         console.log('[Main] Main window restored - hiding mini timer');
-        if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
-            miniTimerWindow.destroy();
-            miniTimerWindow = null;
-        }
+        clearMiniTimerBlurTimer();
+        miniTimerDismissedForLeave = false;
+        hideMiniTimerWindow();
     });
 
     mainWindow.on('show', () => {
         console.log('[Main] Main window shown - hiding mini timer');
-        if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
-            miniTimerWindow.destroy();
-            miniTimerWindow = null;
-        }
+        clearMiniTimerBlurTimer();
+        miniTimerDismissedForLeave = false;
+        hideMiniTimerWindow();
     });
 
     mainWindow.on('focus', () => {
+        clearMiniTimerBlurTimer();
+        miniTimerDismissedForLeave = false;
         if (mainWindow && !mainWindow.isMinimized() && mainWindow.isVisible()) {
-            if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
-                miniTimerWindow.destroy();
-                miniTimerWindow = null;
-            }
+            hideMiniTimerWindow();
         }
     });
 
     const isDev = process.env.NODE_ENV === 'development';
     const prodUrl = getRendererUrl();
+    let retriedMainLoad = false;
+
+    mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+        if (level >= 2) {
+            console.warn(`[MainRenderer console:${level}] ${message} (${sourceId}:${line})`);
+        }
+    });
 
     if (isDev) {
         mainWindow.loadURL('http://localhost:3005').catch(() => {
@@ -744,14 +772,31 @@ function createWindow() {
         });
         mainWindow.webContents.openDevTools();
 
-        mainWindow.webContents.on('did-fail-load', (e, errorCode, errorDescription) => {
+        mainWindow.webContents.on('did-fail-load', (_e, _errorCode, errorDescription) => {
+            if (retriedMainLoad) return;
+            retriedMainLoad = true;
             console.log('Dev server not ready yet, loading local build...', errorDescription);
             if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
                 mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
             }
         });
     } else {
-        mainWindow.loadURL(prodUrl);
+        mainWindow.loadURL(prodUrl).catch((err) => {
+            console.warn('[Main] prodUrl load failed, falling back to local index.html:', err?.message || err);
+            const localIndex = path.join(activeDistDir, 'index.html');
+            if (fs.existsSync(localIndex)) {
+                mainWindow.loadFile(localIndex);
+            }
+        });
+        mainWindow.webContents.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL) => {
+            if (retriedMainLoad || errorCode === -3) return; // -3 = ERR_ABORTED (harmless redirect/cancel)
+            retriedMainLoad = true;
+            console.error(`[Main] did-fail-load (${errorCode}): ${errorDescription} -> ${validatedURL}`);
+            const localIndex = path.join(activeDistDir, 'index.html');
+            if (fs.existsSync(localIndex) && mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.loadFile(localIndex);
+            }
+        });
     }
 
     mainWindow.webContents.on('render-process-gone', (_event, details) => {
@@ -817,31 +862,81 @@ function createWallpaperWindow() {
     });
 }
 
-function createMiniTimerWindow() {
+function clearMiniTimerBlurTimer() {
+    if (miniTimerBlurTimer) {
+        clearTimeout(miniTimerBlurTimer);
+        miniTimerBlurTimer = null;
+    }
+}
+
+function hideMiniTimerWindow() {
     if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
-        miniTimerWindow.show();
-        miniTimerWindow.focus();
+        miniTimerWindow.destroy();
+        miniTimerWindow = null;
+    }
+}
+
+function isAnyZenithWindowFocused() {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (!focused || focused.isDestroyed()) return false;
+    return (
+        focused === mainWindow ||
+        focused === miniTimerWindow ||
+        focused === floatingPopupWindow ||
+        focused === goalWidgetWindow ||
+        focused === objectiveWidgetWindow ||
+        focused === habitWidgetWindow ||
+        Array.from(habitWidgetWindows.values()).includes(focused)
+    );
+}
+
+function scheduleBlurMiniTimer() {
+    clearMiniTimerBlurTimer();
+    miniTimerBlurTimer = setTimeout(() => {
+        miniTimerBlurTimer = null;
+        if (isQuitting || miniTimerDismissedForLeave) return;
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (mainWindow.isFocused() || isAnyZenithWindowFocused()) return;
+        console.log('[Main] Main window blurred to external app - showing mini timer');
+        createMiniTimerWindow();
+    }, 150);
+}
+
+function revealMiniTimerWindow(win) {
+    if (!win || win.isDestroyed() || isQuitting) return;
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.showInactive();
+}
+
+function createMiniTimerWindow() {
+    if (isQuitting) return;
+    if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
+        if (!miniTimerWindow.webContents.isLoading()) {
+            revealMiniTimerWindow(miniTimerWindow);
+        }
         return;
     }
 
     const { screen } = require('electron');
     const primaryDisplay = screen.getPrimaryDisplay();
     const workArea = primaryDisplay.workArea || { x: 0, y: 0, width: 1920, height: 1080 };
-    const winWidth = 142;
-    const winHeight = 52;
-    const x = Math.round((workArea.x || 0) + workArea.width - winWidth - 24);
-    const y = Math.round((workArea.y || 0) + 28);
+    const winWidth = 212;
+    const winHeight = 58;
+    const x = Math.max(workArea.x || 0, Math.round((workArea.x || 0) + workArea.width - winWidth - 20));
+    const y = Math.max(workArea.y || 0, Math.round((workArea.y || 0) + 24));
 
     miniTimerWindow = new BrowserWindow({
         width: winWidth,
         height: winHeight,
-        minWidth: 100,
-        minHeight: 40,
+        minWidth: 180,
+        minHeight: 54,
         maxWidth: 320,
-        maxHeight: 160,
+        maxHeight: 96,
         icon: getAppIcon(),
         x,
         y,
+        show: false,
         transparent: true,
         backgroundColor: '#00000000',
         frame: false,
@@ -857,26 +952,42 @@ function createMiniTimerWindow() {
         },
     });
 
-    miniTimerWindow.setAlwaysOnTop(true, 'screen-saver');
-    miniTimerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    const currentWin = miniTimerWindow;
+    let revealed = false;
+    const safeReveal = () => {
+        if (revealed || isQuitting || currentWin.isDestroyed()) return;
+        revealed = true;
+        // Double-check user didn't already come back to Zenith while loading.
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+            hideMiniTimerWindow();
+            return;
+        }
+        revealMiniTimerWindow(currentWin);
+    };
 
     const url = getRendererUrl({ mode: 'mini-timer' });
 
     console.log(`[Main] Loading Mini Timer Window: ${url}`);
-    miniTimerWindow.loadURL(url).catch(() => {
-        if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
-            miniTimerWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'mini-timer' } });
+    currentWin.webContents.once('did-finish-load', safeReveal);
+    currentWin.loadURL(url).catch(() => {
+        const localIndex = path.join(activeDistDir, 'index.html');
+        if (fs.existsSync(localIndex) && !currentWin.isDestroyed()) {
+            currentWin.loadFile(localIndex, { query: { mode: 'mini-timer' } });
         }
     });
 
-    miniTimerWindow.webContents.on('did-fail-load', () => {
-        if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
-            miniTimerWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'mini-timer' } });
+    currentWin.webContents.on('did-fail-load', (_e, errorCode) => {
+        if (errorCode === -3) return;
+        const localIndex = path.join(activeDistDir, 'index.html');
+        if (fs.existsSync(localIndex) && !currentWin.isDestroyed()) {
+            currentWin.loadFile(localIndex, { query: { mode: 'mini-timer' } });
         }
     });
 
-    miniTimerWindow.on('closed', () => {
-        miniTimerWindow = null;
+    currentWin.on('closed', () => {
+        if (miniTimerWindow === currentWin) {
+            miniTimerWindow = null;
+        }
     });
 }
 
@@ -1229,6 +1340,10 @@ if (!gotTheLock) {
 
     autoUpdater.on('error', (err) => {
         const message = err?.message || String(err);
+        if (/ENOTFOUND|ERR_INTERNET_DISCONNECTED|ECONNREFUSED|ETIMEDOUT|timed out|net::/i.test(message)) {
+            console.log('[AutoUpdater] Offline — skipping update check silently.');
+            return;
+        }
         console.warn('[AutoUpdater] Error checking/downloading update:', message);
         sendUpdateStatus({ status: 'error', message });
     });
@@ -1381,6 +1496,8 @@ if (!gotTheLock) {
 
     app.on('before-quit', () => {
         isQuitting = true;
+        clearMiniTimerBlurTimer();
+        hideMiniTimerWindow();
         if (rendererServer) {
             rendererServer.close();
             rendererServer = null;
@@ -1486,10 +1603,12 @@ if (!gotTheLock) {
         }
     });
 
-    ipcMain.handle('trigger-idle-alert', (event, { title, description, idleMinutes } = {}) => {
+    ipcMain.handle('trigger-idle-alert', (event, { title, description, idleMinutes, keepNonIntrusive } = {}) => {
         try {
             const mins = idleMinutes || 5;
-            console.log(`[Main] Idle Alert Triggered (${mins} mins idle)`);
+            const hasActiveOverlay = Boolean(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed());
+            const nonIntrusive = Boolean(keepNonIntrusive || hasActiveOverlay);
+            console.log(`[Main] Idle Alert Triggered (${mins} mins idle, nonIntrusive=${nonIntrusive})`);
             // 1. Show OS Native Notification
             if (Notification.isSupported()) {
                 const notif = new Notification({
@@ -1511,12 +1630,9 @@ if (!gotTheLock) {
                 notif.show();
             }
 
-            // 2. Focus floating popup if open, otherwise show notification without pulling mainWindow to front
-            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
-                floatingPopupWindow.show();
-                floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
-                floatingPopupWindow.moveTop();
-                floatingPopupWindow.focus();
+            // 2. Show floating popup without stealing focus when a rest timer / overlay is active
+            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed() && !floatingPopupWindow.webContents.isLoading()) {
+                revealFloatingPopupWindow(floatingPopupWindow, !nonIntrusive);
             }
             return true;
         } catch (err) {
@@ -1588,10 +1704,8 @@ if (!gotTheLock) {
     });
 
     ipcMain.handle('close-mini-timer', () => {
-        if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
-            miniTimerWindow.destroy();
-            miniTimerWindow = null;
-        }
+        miniTimerDismissedForLeave = true;
+        hideMiniTimerWindow();
         return true;
     });
 
@@ -1605,8 +1719,8 @@ if (!gotTheLock) {
     ipcMain.handle('set-mini-timer-bounds', (event, { x, y, width, height }) => {
         if (miniTimerWindow && !miniTimerWindow.isDestroyed()) {
             const current = miniTimerWindow.getBounds();
-            const newW = Math.max(90, Math.min(360, Math.round(width !== undefined ? width : current.width)));
-            const newH = Math.max(36, Math.min(180, Math.round(height !== undefined ? height : current.height)));
+            const newW = Math.max(180, Math.min(320, Math.round(width !== undefined ? width : current.width)));
+            const newH = Math.max(54, Math.min(96, Math.round(height !== undefined ? height : current.height)));
             const newX = Math.round(x !== undefined ? x : current.x);
             const newY = Math.round(y !== undefined ? y : current.y);
             miniTimerWindow.setBounds({
@@ -1691,7 +1805,9 @@ if (!gotTheLock) {
     });
 
     const getFloatingPopupBounds = (textSize, zoomFactor) => {
-        const workArea = screen.getPrimaryDisplay().workArea || { x: 0, y: 0, width: 1920, height: 1080 };
+        const cursor = screen.getCursorScreenPoint ? screen.getCursorScreenPoint() : { x: 0, y: 0 };
+        const display = (screen.getDisplayNearestPoint && screen.getDisplayNearestPoint(cursor)) || screen.getPrimaryDisplay();
+        const workArea = display?.workArea || { x: 0, y: 0, width: 1920, height: 1080 };
         const sizeScale = textSize === 'xl' ? 1.28 : textSize === 'large' ? 1.14 : 1;
         const zoomScale = Math.max(1, (Number(zoomFactor) || 0.69) / 0.69);
         const winWidth = Math.min(workArea.width - 32, Math.round(600 * sizeScale * zoomScale));
@@ -1699,6 +1815,20 @@ if (!gotTheLock) {
         const x = Math.round((workArea.x || 0) + (workArea.width - winWidth) / 2);
         const y = Math.round((workArea.y || 0) + (workArea.height - winHeight) / 2);
         return { x, y, width: winWidth, height: winHeight };
+    };
+
+    const revealFloatingPopupWindow = (win, focusIt = false) => {
+        if (!win || win.isDestroyed()) return;
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        if (focusIt) {
+            win.show();
+            win.moveTop();
+            win.focus();
+        } else {
+            win.showInactive();
+            win.moveTop();
+        }
     };
 
     const ensureFloatingPopupWindow = () => {
@@ -1713,6 +1843,7 @@ if (!gotTheLock) {
             height: winHeight,
             x,
             y,
+            show: false,
             transparent: true,
             backgroundColor: '#00000000',
             frame: false,
@@ -1732,24 +1863,50 @@ if (!gotTheLock) {
         floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
         floatingPopupWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-        floatingPopupWindow.loadURL(getRendererUrl({ mode: 'popup' })).catch(() => {
-            if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
+        // Forward renderer errors/warnings from mode=popup so silent crashes are always visible
+        floatingPopupWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+            if (level >= 2) {
+                console.warn(`[FloatingPopup console:${level}] ${message} (${sourceId}:${line})`);
+            }
+        });
+        floatingPopupWindow.webContents.on('render-process-gone', (event, details) => {
+            console.error('[FloatingPopup] render-process-gone:', details);
+            if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
+                floatingPopupWindow.destroy();
+            }
+            floatingPopupWindow = null;
+        });
+
+        floatingPopupWindow.loadURL(getRendererUrl({ mode: 'popup' })).catch((err) => {
+            console.warn('[FloatingPopup] loadURL failed, falling back to dist/index.html:', err?.message || err);
+            if (fs.existsSync(path.join(__dirname, '../dist/index.html')) && floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
                 floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
             }
         });
 
-        floatingPopupWindow.webContents.on('did-fail-load', () => {
-            if (fs.existsSync(path.join(__dirname, '../dist/index.html'))) {
+        floatingPopupWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+            console.error(`[FloatingPopup] did-fail-load (${errorCode}): ${errorDescription} -> ${validatedURL}`);
+            if (fs.existsSync(path.join(__dirname, '../dist/index.html')) && floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
                 floatingPopupWindow.loadFile(path.join(__dirname, '../dist/index.html'), { query: { mode: 'popup' } });
             }
         });
 
         floatingPopupWindow.webContents.on('did-finish-load', () => {
             if (floatingPopupWindow && !floatingPopupWindow.isDestroyed() && pendingFloatingPopupPayload) {
-                floatingPopupWindow.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
-                floatingPopupWindow.showInactive();
-                floatingPopupWindow.setAlwaysOnTop(true, 'screen-saver');
-                floatingPopupWindow.moveTop();
+                const payload = pendingFloatingPopupPayload;
+                floatingPopupWindow.setBounds(getFloatingPopupBounds(payload?.textSize, payload?.zoomFactor));
+                floatingPopupWindow.webContents.send('floating-popup-data', payload);
+                // Re-send once on next frame so React's mounted listener never misses the initial payload
+                setTimeout(() => {
+                    if (floatingPopupWindow && !floatingPopupWindow.isDestroyed() && pendingFloatingPopupPayload) {
+                        floatingPopupWindow.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+                    }
+                }, 60);
+                const shouldFocusPopup =
+                    payload?.kind === 'idle' &&
+                    !payload?.keepNonIntrusive &&
+                    !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed());
+                revealFloatingPopupWindow(floatingPopupWindow, shouldFocusPopup);
             }
         });
 
@@ -1761,17 +1918,29 @@ if (!gotTheLock) {
     };
 
     ipcMain.handle('show-floating-popup', (event, payload) => {
-        console.log('[Main] show-floating-popup:', payload?.kind, payload?.blockingState?.type);
-        pendingFloatingPopupPayload = payload || null;
-        const win = ensureFloatingPopupWindow();
-        win.setBounds(getFloatingPopupBounds(payload?.textSize, payload?.zoomFactor));
-        if (!win.webContents.isLoading() && pendingFloatingPopupPayload) {
-            win.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+        try {
+            console.log(
+                '[Main] show-floating-popup:',
+                payload?.kind,
+                payload?.blockingState?.type || `seq=${payload?.seq ?? 0}`,
+                `tasks=${Array.isArray(payload?.pendingTasks) ? payload.pendingTasks.length : 0}`
+            );
+            pendingFloatingPopupPayload = payload || null;
+            const win = ensureFloatingPopupWindow();
+            win.setBounds(getFloatingPopupBounds(payload?.textSize, payload?.zoomFactor));
+            if (!win.webContents.isLoading() && pendingFloatingPopupPayload) {
+                win.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+                const shouldFocusPopup =
+                    payload?.kind === 'idle' &&
+                    !payload?.keepNonIntrusive &&
+                    !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed());
+                revealFloatingPopupWindow(win, shouldFocusPopup);
+            }
+            return { ok: true };
+        } catch (err) {
+            console.error('[Main] show-floating-popup failed:', err);
+            return { ok: false, error: err?.message || String(err) };
         }
-        win.showInactive();
-        win.setAlwaysOnTop(true, 'screen-saver');
-        win.moveTop();
-        return true;
     });
 
     ipcMain.handle('sync-zoom-factor', (event, factor) => {
@@ -1863,12 +2032,14 @@ if (!gotTheLock) {
             "foreach ($p in $procs) {",
             "  $hwnd = $p.MainWindowHandle",
             "  if ($hwnd -eq [IntPtr]::Zero) { continue }",
-            "  for ($iter = 0; $iter -lt 5; $iter++) {",
+            "  for ($iter = 0; $iter -lt 3; $iter++) {",
             "    $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)",
             "    if ($null -eq $el) { break }",
             "    $matchedTab = $null",
+            "    $tabCount = 0",
             "    try {",
             "      $tabs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)",
+            "      $tabCount = $tabs.Count",
             "      foreach ($t in $tabs) {",
             "        if ($t.Current.Name -match $pattern) { $matchedTab = $t; break }",
             "      }",
@@ -1889,11 +2060,21 @@ if (!gotTheLock) {
             "        }",
             "      }",
             "    }",
+            "    if ($tabCount -eq 1) {",
+            "      # Only tab in window: open a safe blank New Tab first, switch back, then close the distracting tab",
+            "      $wshell.SendKeys('^t')",
+            "      Start-Sleep -Milliseconds 140",
+            "      $wshell.SendKeys('^+{TAB}')",
+            "      Start-Sleep -Milliseconds 100",
+            "      $wshell.SendKeys('^w')",
+            "      $closed++",
+            "      break",
+            "    }",
             "    $wshell.SendKeys('^w')",
             "    $closed++",
             "    Start-Sleep -Milliseconds 180",
             "    try { $p.Refresh() } catch {}",
-            "    if ($null -eq $matchedTab) { break }",
+            "    if ($null -eq $matchedTab -or $tabCount -eq 0) { break }",
             "  }",
             "}",
             "if ($prevHwnd -ne [IntPtr]::Zero -and $prevHwnd -ne [WinFocus]::GetForegroundWindow()) { [void][WinFocus]::SetForegroundWindow($prevHwnd) }",
@@ -1962,17 +2143,31 @@ if (!gotTheLock) {
     ipcMain.handle('close-browser-tab', async (event, payload) => {
         try {
             const matchTerm = String(payload?.matchTerm || '').trim().toLowerCase();
-            const escapedTerm = matchTerm && matchTerm !== 'website' && matchTerm !== 'distraction'
-                ? matchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-                : '';
+            const rawWinUrl = String(payload?.winUrl || '').trim();
+            const rawWinTitle = String(payload?.winTitle || '').trim().toLowerCase();
+            let hostTerm = '';
+            if (rawWinUrl) {
+                try {
+                    hostTerm = new URL(/^https?:\/\//i.test(rawWinUrl) ? rawWinUrl : `https://${rawWinUrl}`).hostname.replace(/^www\./i, '').toLowerCase();
+                } catch {}
+            }
+            const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const patternParts = [];
+            if (matchTerm && matchTerm !== 'website' && matchTerm !== 'distraction') patternParts.push(escapeRe(matchTerm));
+            if (hostTerm) patternParts.push(escapeRe(hostTerm));
+            if (rawWinTitle && rawWinTitle.length >= 4) patternParts.push(escapeRe(rawWinTitle.slice(0, 40)));
+            const combinedPattern = patternParts.join('|');
             return await closeActiveBrowserTabIfMatches(
                 ({ appName, title, url }) => {
                     if (!BROWSER_PROCESS_REGEX.test(appName)) return false;
-                    if (!escapedTerm) return true;
-                    return title.includes(matchTerm) || url.includes(matchTerm);
+                    if (!patternParts.length) return true;
+                    if (matchTerm && (title.includes(matchTerm) || url.includes(matchTerm))) return true;
+                    if (hostTerm && (url.includes(hostTerm) || title.includes(hostTerm))) return true;
+                    if (rawWinTitle && rawWinTitle.length >= 4 && title.includes(rawWinTitle.slice(0, 40))) return true;
+                    return false;
                 },
                 matchTerm ? `${matchTerm} tab` : 'browser tab',
-                escapedTerm
+                combinedPattern
             );
         } catch (err) {
             console.error('[Main] close-browser-tab failed:', err);
@@ -2029,8 +2224,11 @@ if (!gotTheLock) {
 
     ipcMain.handle('gemini-transcribe', async (event, { audioBase64, mimeType, apiKey }) => {
         if (!audioBase64) return { success: false, error: 'No audio data.' };
+        const orderedModels = cachedWorkingSttModel
+            ? [cachedWorkingSttModel, ...GEMINI_STT_MODELS.filter((m) => m !== cachedWorkingSttModel)]
+            : GEMINI_STT_MODELS;
         const result = await generateWithGeminiFallback({
-            models: GEMINI_STT_MODELS,
+            models: orderedModels,
             apiKey,
             contents: [{
                 role: 'user',
@@ -2041,9 +2239,11 @@ if (!gotTheLock) {
             }],
             maxOutputTokens: 300,
             temperature: 0,
-            allowEmptyText: true
+            allowEmptyText: true,
+            timeoutMs: 8000
         });
         if (!result.success) return result;
+        if (result.model) cachedWorkingSttModel = result.model;
         return { success: true, transcript: result.text || '', model: result.model, usage: result.usage };
     });
 
@@ -2105,23 +2305,29 @@ if (!gotTheLock) {
         return true;
     });
 
-    ipcMain.handle('speak-native', async (event, { text, preferBritish }) => {
+    ipcMain.handle('speak-native', async (event, { text, preferBritish, voiceName }) => {
         if (process.platform !== 'win32') return { success: false, error: 'Not Windows' };
         const clean = String(text || '').replace(/[\r\n]+/g, '. ').trim();
         if (!clean) return { success: false, error: 'Empty text' };
         stopNativeSpeech();
         const safeText = clean.replace(/'/g, "''");
-        const voiceOrder = preferBritish
+        const safeVoiceName = typeof voiceName === 'string' ? voiceName.trim().replace(/'/g, "''") : '';
+        const fallbackOrder = preferBritish
             ? "'Microsoft Hazel Desktop','Microsoft Zira Desktop'"
             : "'Microsoft Zira Desktop','Microsoft Hazel Desktop'";
+        const wantedList = safeVoiceName
+            ? `'${safeVoiceName}',${fallbackOrder}`
+            : fallbackOrder;
         const psScript = [
             'Add-Type -AssemblyName System.Speech',
             '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
             '$s.Rate = 1',
             '$s.Volume = 100',
-            `$wanted = @(${voiceOrder})`,
-            '$installed = $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo.Name }',
-            'foreach ($v in $wanted) { if ($installed -contains $v) { $s.SelectVoice($v); break } }',
+            `$wanted = @(${wantedList})`,
+            '$installed = @($s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo.Name })',
+            '$picked = $false',
+            'foreach ($v in $wanted) { if ($v -and ($installed -contains $v)) { $s.SelectVoice($v); $picked = $true; break } }',
+            'if (-not $picked) { $en = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name.StartsWith("en") } | Select-Object -First 1; if ($en) { $s.SelectVoice($en.VoiceInfo.Name) } }',
             `$s.Speak('${safeText}')`
         ].join('; ');
 

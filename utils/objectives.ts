@@ -34,16 +34,16 @@ export const normalizeObjectiveText = (text: string): string =>
   text.toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** Returns true for genuine user objectives (excluding legacy directives and Tactical Grid missions). */
-export const isObjectiveTask = (task: Pick<Task, 'title' | 'category'>): boolean =>
-  task.title !== 'Primary Directive' && task.category !== 'mission';
+export const isObjectiveTask = (task: Pick<Task, 'title' | 'category'> | null | undefined): boolean =>
+  Boolean(task && task.title !== 'Primary Directive' && task.category !== 'mission');
 
 /** Active, uncompleted objectives only. */
 export const getPendingObjectives = (tasks: Task[] = []): Task[] =>
-  tasks.filter(task => !task.completed && isObjectiveTask(task));
+  (Array.isArray(tasks) ? tasks : []).filter(task => Boolean(task && !task.completed && isObjectiveTask(task)));
 
 /** Completed objectives only. */
 export const getFinishedObjectives = (tasks: Task[] = []): Task[] =>
-  tasks.filter(task => Boolean(task.completed) && isObjectiveTask(task));
+  (Array.isArray(tasks) ? tasks : []).filter(task => Boolean(task && task.completed && isObjectiveTask(task)));
 
 /** Reads deleted objective titles persisted locally so AI memory stays clean after deletion. */
 export const getForgottenObjectiveTitles = (): string[] => {

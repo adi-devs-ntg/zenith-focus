@@ -530,7 +530,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     const delayMs = hasMountedNarratorRef.current ? 200 : 350;
     hasMountedNarratorRef.current = true;
     const timer = window.setTimeout(() => {
-      speakZeincy(script);
+      speakZeincy(script, undefined, undefined, { ignoreMute: true });
     }, delayMs);
     return () => {
       window.clearTimeout(timer);
@@ -1467,7 +1467,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       y1={cy}
                       x2={outer.x}
                       y2={outer.y}
-                      stroke={isLight ? 'rgba(255,91,31,0.35)' : 'rgba(255,91,31,0.28)'}
+                      stroke={isLight ? 'rgb(var(--accent-rgb) / 0.35)' : 'rgb(var(--accent-rgb) / 0.28)'}
                       strokeWidth="1"
                       className="transition-all duration-300"
                     />
@@ -1476,7 +1476,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                       y={labelPt.y}
                       textAnchor="middle"
                       dominantBaseline="middle"
-                      fill={isLight ? '#C2410C' : '#FF8A5B'}
+                      fill="var(--accent-text)"
                       className="text-[11px] font-mono font-bold tracking-wider transition-all duration-300"
                     >
                       {a.label}
@@ -1495,7 +1495,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   y1={cy}
                   x2={activePoints[0].pt.x}
                   y2={activePoints[0].pt.y}
-                  stroke="#FF5B1F"
+                  stroke="var(--accent)"
                   strokeWidth="2.5"
                   className="transition-all duration-500 ease-out"
                 />
@@ -1508,7 +1508,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   y1={activePoints[0].pt.y}
                   x2={activePoints[1].pt.x}
                   y2={activePoints[1].pt.y}
-                  stroke="#FF5B1F"
+                  stroke="var(--accent)"
                   strokeWidth="2.5"
                   className="transition-all duration-500 ease-out"
                 />
@@ -1518,8 +1518,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               {activePoints.length >= 3 && (
                 <polygon
                   points={polygonPoints}
-                  fill={isLight ? 'rgba(255,91,31,0.18)' : 'rgba(255,91,31,0.24)'}
-                  stroke="#FF5B1F"
+                  fill={isLight ? 'rgb(var(--accent-rgb) / 0.18)' : 'rgb(var(--accent-rgb) / 0.24)'}
+                  stroke="var(--accent)"
                   strokeWidth="2.5"
                   strokeLinejoin="round"
                   className="transition-all duration-500 ease-out"
@@ -1533,14 +1533,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                     cx={p.pt.x}
                     cy={p.pt.y}
                     r={7}
-                    fill="rgba(255,91,31,0.22)"
+                    fill="rgb(var(--accent-rgb) / 0.22)"
                     className="transition-all duration-500 ease-out"
                   />
                   <circle
                     cx={p.pt.x}
                     cy={p.pt.y}
                     r={4}
-                    fill={isLight ? '#EA580C' : '#FF8A5B'}
+                    fill="var(--accent-text)"
                     className="transition-all duration-500 ease-out"
                   />
                 </g>

@@ -9,12 +9,26 @@ import { UserStats, BlockedApp } from '../types';
 import { saveStats, mergeUserStats, readSharedDistractionPool, mergeSharedDistractionPool } from '../utils/storage';
 import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { GROWTH_RATES, formatGoalDuration } from '../utils/growth';
-import { getGeminiApiKey, setGeminiApiKey, getAvailableVoices, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides, speakZeincy } from '../utils/gemini';
+import {
+    getGeminiApiKey,
+    setGeminiApiKey,
+    getAvailableVoices,
+    getSelectedVoiceId,
+    setSelectedVoiceId,
+    isZeincyVoiceEnabled,
+    setZeincyVoiceEnabled,
+    ZEINCY_VOICE_STORAGE_KEY,
+    ZEINCY_VOICE_ENABLED_KEY,
+    getYouTubeUsualOverrides,
+    mergeYouTubeUsualOverrides,
+    speakZeincy,
+} from '../utils/gemini';
 import { useCapabilities } from '../hooks/useCapabilities';
 import { SectionHeader } from './SectionHeader';
 import minimalBg from '../public/minimal-bg.png';
 import { getGlassStyles } from '../utils/glass';
 import { TIMER_FONT_MAP, TimerFontStyle } from './FocusCore';
+import { ACCENT_THEMES, AccentThemeId } from '../utils/theme';
 
 interface SettingsViewProps {
     isVisionEnabled: boolean;
@@ -49,6 +63,11 @@ interface SettingsViewProps {
     onGlassLevelChange?: (level: number) => void;
     textColorMode?: 'white' | 'black';
     onSetTextColorMode?: (mode: 'white' | 'black') => void;
+    accentTheme?: AccentThemeId;
+    onAccentThemeChange?: (theme: AccentThemeId) => void;
+    isLiteMode?: boolean;
+    autoLiteDetected?: boolean;
+    onToggleLiteMode?: () => void;
     updater?: AppUpdaterState;
     onSignOut?: () => void;
     onReconfigureLifeWheel?: () => void;
@@ -92,11 +111,7 @@ const SettingsCard: React.FC<{
     children: React.ReactNode;
 }> = ({ title, subtitle, icon, isLight, children }) => (
     <section
-        className={`rounded-2xl border backdrop-blur-xl p-5 sm:p-6 space-y-5 transition-colors duration-200 ${
-            isLight
-                ? 'bg-white/80 border-black/[0.08] shadow-[0_10px_28px_rgba(15,12,10,0.06)]'
-                : 'bg-[#120F0D]/60 border-white/[0.09] shadow-[0_16px_40px_rgba(0,0,0,0.36)]'
-        }`}
+        className="glass-panel rounded-2xl border p-5 sm:p-6 space-y-5 transition-colors duration-200"
     >
         <div className={`flex items-center gap-3 pb-3.5 border-b ${isLight ? 'border-black/[0.07]' : 'border-white/[0.08]'}`}>
             <div className={`p-2 rounded-xl border ${isLight ? 'bg-black/[0.04] border-black/[0.08] text-[#FF5B1F]' : 'bg-white/[0.05] border-white/[0.08] text-[#FF7A45]'}`}>
@@ -178,10 +193,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onUpdateBgScope,
     isSidebarGlass = true,
     onToggleSidebarGlass,
-    glassLevel = 1,
+    glassLevel = 5,
     onGlassLevelChange,
     textColorMode = 'white',
     onSetTextColorMode,
+    accentTheme = 'orange',
+    onAccentThemeChange,
+    isLiteMode = false,
+    autoLiteDetected = false,
+    onToggleLiteMode,
     updater,
     onSignOut,
     onReconfigureLifeWheel,
@@ -215,14 +235,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const [isEditingKey, setIsEditingKey] = useState(false);
     const [keySavedToast, setKeySavedToast] = useState(false);
     const [availableVoices, setAvailableVoices] = useState<{ id: string; name: string }[]>([]);
-    const [selectedVoice, setSelectedVoice] = useState<string>(() => {
-        const saved = localStorage.getItem('zenith_zeincy_voice');
-        if (saved && (saved.startsWith('google_') || saved.includes('Google'))) return saved;
-        return 'google_uk_female';
-    });
-    const [isVoiceEnabled, setIsVoiceEnabled] = useState<boolean>(() =>
-        localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false'
-    );
+    const [selectedVoice, setSelectedVoice] = useState<string>(() => getSelectedVoiceId());
+    const [isVoiceEnabled, setIsVoiceEnabled] = useState<boolean>(() => isZeincyVoiceEnabled());
     const [killFeedback, setKillFeedback] = useState<string | null>(null);
 
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -296,9 +310,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     useEffect(() => {
         const updateVoices = () => setAvailableVoices(getAvailableVoices());
         updateVoices();
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-            window.speechSynthesis.onvoiceschanged = updateVoices;
+        const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
+        if (synth) {
+            synth.addEventListener?.('voiceschanged', updateVoices);
         }
+        const handleStorage = (e: StorageEvent) => {
+            if (e.key === ZEINCY_VOICE_STORAGE_KEY) setSelectedVoice(getSelectedVoiceId());
+            if (e.key === ZEINCY_VOICE_ENABLED_KEY) setIsVoiceEnabled(isZeincyVoiceEnabled());
+        };
+        window.addEventListener('storage', handleStorage);
+        return () => {
+            synth?.removeEventListener?.('voiceschanged', updateVoices);
+            window.removeEventListener('storage', handleStorage);
+        };
     }, []);
 
     useEffect(() => {
@@ -320,12 +344,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const handleVoiceToggle = () => {
         const next = !isVoiceEnabled;
         setIsVoiceEnabled(next);
-        localStorage.setItem('zenith_zeincy_voice_enabled', next ? 'true' : 'false');
+        setZeincyVoiceEnabled(next);
     };
 
     const handleVoiceChange = (v: string) => {
-        setSelectedVoice(v);
-        localStorage.setItem('zenith_zeincy_voice', v);
+        const saved = setSelectedVoiceId(v);
+        setSelectedVoice(saved);
     };
 
     const handleKillDistractions = async () => {
@@ -448,9 +472,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         description={`Current: ${Math.round(zoomFactor * 100)}%`}
                                         icon={<Maximize2 size={15} />}
                                         isLight={isBlackText}
+                                        vertical
                                     >
-                                        <div className="flex items-center gap-1.5 font-content tabular-nums text-xs">
-                                            {[0.69, 0.76].map((factor) => {
+                                        <div className="flex flex-wrap items-center gap-1.5 font-content tabular-nums text-xs">
+                                            {[0.69, 0.70, 0.75, 0.76, 0.80, 1.0].map((factor) => {
                                                 const pct = Math.round(factor * 100);
                                                 return (
                                                     <button
@@ -461,7 +486,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                                             window.electronAPI.setZoomFactor(factor);
                                                             setZoomFactor(factor);
                                                         }}
-                                                        className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${pillClass(Math.round(zoomFactor * 100) === pct)}`}
+                                                        className={`px-3 py-1.5 rounded-lg border transition-all cursor-pointer whitespace-nowrap ${pillClass(Math.round(zoomFactor * 100) === pct)}`}
                                                     >
                                                         {pct}%
                                                     </button>
@@ -523,6 +548,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 >
                                     <ToggleSwitch checked={isSidebarGlass} onToggle={onToggleSidebarGlass} ariaLabel="Toggle sidebar glass" />
                                 </SettingsRow>
+
+                                <div
+                                    className={`p-3.5 rounded-xl border space-y-3 ${
+                                        isBlackText
+                                            ? 'bg-black/[0.025] border-black/[0.06]'
+                                            : 'bg-white/[0.03] border-white/[0.07]'
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <div
+                                            className={`p-2 rounded-lg border shrink-0 ${
+                                                isBlackText
+                                                    ? 'bg-white border-black/[0.08] text-zinc-700'
+                                                    : 'bg-white/[0.05] border-white/[0.08] text-zinc-300'
+                                            }`}
+                                        >
+                                            <Sparkles size={15} />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <div className={`text-xs font-semibold ${isBlackText ? 'text-zinc-900' : 'text-zinc-100'}`}>
+                                                Accent Color & Gradients
+                                            </div>
+                                            <div className={`text-[11px] ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                                                Live accent across buttons, charts, and glow
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {ACCENT_THEMES.map((theme) => {
+                                            const active = accentTheme === theme.id;
+                                            const swatchColor = isBlackText ? theme.swatchLight : theme.swatchDark;
+                                            return (
+                                                <button
+                                                    key={theme.id}
+                                                    type="button"
+                                                    onClick={() => onAccentThemeChange?.(theme.id)}
+                                                    aria-pressed={active}
+                                                    className={`px-3 py-1.5 rounded-xl border text-xs whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
+                                                        active
+                                                            ? 'bg-[#FF5B1F] border-[#FF5B1F] font-semibold shadow-[0_0_12px_rgba(255,91,31,0.28)]'
+                                                            : pillClass(false)
+                                                    }`}
+                                                >
+                                                    <span
+                                                        className={`w-2.5 h-2.5 rounded-full shrink-0 border ${
+                                                            active ? 'border-white/70' : 'border-white/25'
+                                                        }`}
+                                                        style={{ backgroundColor: swatchColor }}
+                                                    />
+                                                    <span>{theme.label}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
                             </div>
                         </SettingsCard>
 
@@ -616,10 +696,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <div className="flex items-center justify-between">
                                     <div>
                                         <div className={`text-xs font-semibold ${isBlackText ? 'text-zinc-900' : 'text-zinc-100'}`}>
-                                            Widget Glassmorphism
+                                            Glassmorphism
                                         </div>
                                         <div className={`text-[11px] ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                                            {getGlassStyles(localGlassLevel, isBlackText).description}
+                                            Applies to all panels & widgets · {getGlassStyles(localGlassLevel, isBlackText).description}
                                         </div>
                                     </div>
                                     <span className="text-xs font-content tabular-nums font-semibold text-[#FF5B1F]">
@@ -654,6 +734,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                             {preset.label}
                                         </button>
                                     ))}
+                                </div>
+
+                                <div className={`pt-3 mt-1 border-t flex items-center justify-between gap-3 ${isBlackText ? 'border-black/[0.07]' : 'border-white/[0.08]'}`}>
+                                    <div>
+                                        <div className={`text-xs font-semibold ${isBlackText ? 'text-zinc-900' : 'text-zinc-100'}`}>
+                                            Glass Blur (Disable Lite Mode)
+                                        </div>
+                                        <div className={`text-[11px] ${isBlackText ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                                            {isLiteMode
+                                                ? autoLiteDetected
+                                                    ? 'Auto Lite Mode disabled blur on this device — toggle on for frosted glass.'
+                                                    : 'Lite Mode active — blur & heavy animations disabled.'
+                                                : 'Frosted backdrop blur enabled across all panels.'}
+                                        </div>
+                                    </div>
+                                    <ToggleSwitch
+                                        checked={!isLiteMode}
+                                        onToggle={onToggleLiteMode}
+                                        ariaLabel="Toggle glass blur and Lite Mode"
+                                    />
                                 </div>
                             </div>
                         </SettingsCard>
@@ -1077,28 +1177,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     icon={<Volume2 size={15} />}
                                     isLight={isBlackText}
                                 >
-                                    <div className="flex items-center gap-2">
-                                        <select
-                                            value={selectedVoice}
-                                            onChange={(e) => handleVoiceChange(e.target.value)}
-                                            className={`border text-xs font-content tabular-nums rounded-xl px-3 py-2 outline-none cursor-pointer max-w-[200px] ${
-                                                isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-zinc-200'
-                                            }`}
-                                        >
-                                            {availableVoices.map((voice) => (
-                                                <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white">
-                                                    {voice.name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <button
-                                            type="button"
-                                            onClick={() => speakZeincy('Voice check complete. Zeincy is online and ready.', selectedVoice)}
-                                            className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
-                                            title="Play test voice"
-                                        >
-                                            <Volume2 size={13} /> Test
-                                        </button>
+                                    <div className="flex flex-col items-end gap-1.5">
+                                        <div className="flex items-center gap-2">
+                                            <select
+                                                value={selectedVoice}
+                                                onChange={(e) => handleVoiceChange(e.target.value)}
+                                                className={`border text-xs font-content tabular-nums rounded-xl px-3 py-2 outline-none cursor-pointer max-w-[220px] ${
+                                                    isBlackText ? 'bg-white border-black/15 text-zinc-900' : 'bg-black/60 border-white/15 text-zinc-200'
+                                                }`}
+                                            >
+                                                {selectedVoice && !availableVoices.some(v => v.id === selectedVoice) && (
+                                                    <option key={selectedVoice} value={selectedVoice} className="bg-neutral-900 text-white">
+                                                        {selectedVoice}
+                                                    </option>
+                                                )}
+                                                {availableVoices.map((voice) => (
+                                                    <option key={voice.id} value={voice.id} className="bg-neutral-900 text-white">
+                                                        {voice.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                onClick={() => speakZeincy('Voice check complete. Zeincy is online and ready.', selectedVoice, undefined, { ignoreMute: true })}
+                                                className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${pillClass(false)}`}
+                                                title="Play test voice"
+                                            >
+                                                <Volume2 size={13} /> Test
+                                            </button>
+                                        </div>
+                                        <p className={`text-[10px] font-content text-right max-w-[280px] leading-snug ${isBlackText ? 'text-zinc-500' : 'text-zinc-500'}`}>
+                                            Google online voices need internet and fall back to a local Windows voice offline. Local Windows voices stay consistent online and offline.
+                                        </p>
                                     </div>
                                 </SettingsRow>
 

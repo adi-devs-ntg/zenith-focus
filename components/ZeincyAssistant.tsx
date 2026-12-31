@@ -8,7 +8,7 @@ import {
     Layers, MessageSquare, Feather, Trash2, Repeat, Bell,
     History, Pencil, ArrowRight, Loader2
 } from 'lucide-react';
-import { askZeincy, speakZeincy, stopZeincySpeech, parseScheduleBatchWithAI, sortBrainDumpWithAI, transcribeAudioWithGemini, getGeminiApiKey, type SortedBrainDumpPlanItem } from '../utils/gemini';
+import { askZeincy, speakZeincy, stopZeincySpeech, isZeincyVoiceEnabled, setZeincyVoiceEnabled, ZEINCY_VOICE_ENABLED_KEY, parseScheduleBatchWithAI, sortBrainDumpWithAI, transcribeAudioWithGemini, getGeminiApiKey, ZEINCY_TURN_LIMIT, ZEINCY_TURN_CUTOFF_MESSAGE, type SortedBrainDumpPlanItem } from '../utils/gemini';
 import { ActiveMicRecorder, RecordedAudioClip, startGeminiMicRecorder } from '../utils/audioRecorder';
 import { UserStats, Task, ScheduledItem } from '../types';
 import { getLocalDateString, getTodayDateString } from '../utils/storage';
@@ -27,6 +27,7 @@ interface ZeincyAssistantProps {
     scheduledItems?: ScheduledItem[];
     onUpdateSchedule?: (items: ScheduledItem[]) => void;
     onNavigateToScheduler?: () => void;
+    onSwitchToFocus?: () => void;
 }
 
 interface Message {
@@ -35,6 +36,7 @@ interface Message {
     text: string;
     timestamp: Date;
     scheduledTargets?: ScheduledItem[];
+    isTurnCutoff?: boolean;
 }
 
 interface ConversationSession {
@@ -87,7 +89,8 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     onAddTask,
     scheduledItems,
     onUpdateSchedule,
-    onNavigateToScheduler
+    onNavigateToScheduler,
+    onSwitchToFocus
 }) => {
     // Welcoming greeting
     const getInitialGreeting = (): Message => {
@@ -170,22 +173,26 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     const [isSpeaking, setIsSpeaking] = useState(false);
     const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
     const [copiedId, setCopiedId] = useState<string | null>(null);
-    const [isVoiceEnabled, setIsVoiceEnabled] = useState(() => {
-        return localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
-    });
+    const [isVoiceEnabled, setIsVoiceEnabled] = useState(() => isZeincyVoiceEnabled());
 
     // Schedule Modal State (shared unified NewObjectiveModal)
     const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
     const [scheduleActiveTab, setScheduleActiveTab] = useState<'create' | 'list'>('create');
 
-    const getVoice = () => {
-        return localStorage.getItem('zenith_zeincy_voice') || 'google_uk_female';
-    };
+    useEffect(() => {
+        const handleStorage = (e: StorageEvent) => {
+            if (e.key === ZEINCY_VOICE_ENABLED_KEY) {
+                setIsVoiceEnabled(isZeincyVoiceEnabled());
+            }
+        };
+        window.addEventListener('storage', handleStorage);
+        return () => window.removeEventListener('storage', handleStorage);
+    }, []);
 
     const toggleVoice = () => {
         const next = !isVoiceEnabled;
         setIsVoiceEnabled(next);
-        localStorage.setItem('zenith_zeincy_voice_enabled', next ? 'true' : 'false');
+        setZeincyVoiceEnabled(next);
         if (!next) {
             handleStopSpeech();
         }
@@ -518,6 +525,17 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
     const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingVoiceTextRef = useRef('');
     const handleSendMessageRef = useRef<(textToSend?: string) => Promise<void>>(async () => {});
+    const cutoffSwitchTimerRef = useRef<number | null>(null);
+    const cutoffSwitchedRef = useRef(false);
+
+    useEffect(() => {
+        return () => {
+            if (cutoffSwitchTimerRef.current !== null) {
+                window.clearTimeout(cutoffSwitchTimerRef.current);
+                cutoffSwitchTimerRef.current = null;
+            }
+        };
+    }, []);
 
     useEffect(() => {
         isVoiceLoopActiveRef.current = isVoiceLoopActive;
@@ -634,7 +652,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                 }
 
                 const recorder = await startGeminiMicRecorder({
-                    silenceAutoStopMs: inVoiceMode ? 1150 : 1800,
+                    silenceAutoStopMs: inVoiceMode ? 1100 : 1250,
                     noSpeechTimeoutMs: inVoiceMode ? 4500 : 5000,
                     onSpeechStart: () => {
                         if (viewModeRef.current === 'voice' && isVoiceLoopActiveRef.current) {
@@ -917,6 +935,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
         // 2. Intelligent Scheduling & Task Integration
         let scheduledBatchItems: ScheduledItem[] | undefined = undefined;
         let zeincyResponse = '';
+        let hitTurnCutoff = false;
 
         if (isScheduleOrTaskRequest(text)) {
             // Check for simple task addition without a time
@@ -986,27 +1005,32 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             }
         }
 
-        // 3. Conversational philosopher AI (excluding synthetic greetings & finished/past objective threads)
+        // 3. Conversational execution coach AI (deterministic 5-turn hard cutoff — zero Gemini call at limit)
         if (!zeincyResponse) {
             const history = messages
                 .filter(m => m.id !== 'init-intro' && m.id !== 'init-daily')
-                .slice(-20)
                 .map(m => ({
                     role: m.sender,
                     text: m.text
                 }));
+            const priorUserTurns = history.filter(m => m.role === 'user').length;
 
-            const dailyGoalSec = stats.dailyGoalSeconds || 3600;
-            const remainingMins = Math.max(0, Math.ceil((dailyGoalSec - completedSeconds) / 60));
-            
-            zeincyResponse = await askZeincy(text, {
-                todayFocusMinutes: focusMinutes,
-                remainingDailyFocusMinutes: remainingMins,
-                pendingObjectives: pendingTasks.map(t => t.title),
-                excludedObjectives: getExcludedObjectiveTitles(stats.tasks || []),
-                habitsCompleted: habitsCompleted,
-                totalHabits: totalHabits
-            }, history);
+            if (priorUserTurns >= ZEINCY_TURN_LIMIT) {
+                zeincyResponse = ZEINCY_TURN_CUTOFF_MESSAGE;
+                hitTurnCutoff = true;
+            } else {
+                const dailyGoalSec = stats.dailyGoalSeconds || 3600;
+                const remainingMins = Math.max(0, Math.ceil((dailyGoalSec - completedSeconds) / 60));
+
+                zeincyResponse = await askZeincy(text, {
+                    todayFocusMinutes: focusMinutes,
+                    remainingDailyFocusMinutes: remainingMins,
+                    pendingObjectives: pendingTasks.map(t => t.title),
+                    excludedObjectives: getExcludedObjectiveTitles(stats.tasks || []),
+                    habitsCompleted: habitsCompleted,
+                    totalHabits: totalHabits
+                }, history);
+            }
         }
 
         const zeincyMsg: Message = {
@@ -1014,20 +1038,50 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             sender: 'zeincy',
             text: zeincyResponse,
             timestamp: new Date(),
-            scheduledTargets: scheduledBatchItems
+            scheduledTargets: scheduledBatchItems,
+            isTurnCutoff: hitTurnCutoff || undefined
         };
 
         saveCurrentConversation([...updatedMessages, zeincyMsg]);
         setIsLoading(false);
 
+        const switchToFocusOnce = () => {
+            if (cutoffSwitchedRef.current) return;
+            cutoffSwitchedRef.current = true;
+            if (cutoffSwitchTimerRef.current !== null) {
+                window.clearTimeout(cutoffSwitchTimerRef.current);
+                cutoffSwitchTimerRef.current = null;
+            }
+            if (onSwitchToFocus) {
+                onSwitchToFocus();
+            } else {
+                onStartSession?.(pendingTasks[0]?.defaultDuration || 25, pendingTasks[0]?.title);
+            }
+        };
+
+        if (hitTurnCutoff) {
+            cutoffSwitchedRef.current = false;
+            if (cutoffSwitchTimerRef.current !== null) {
+                window.clearTimeout(cutoffSwitchTimerRef.current);
+            }
+        }
+
         if (isVoiceEnabled) {
             setIsSpeaking(true);
             isSpeakingRef.current = true;
             setSpeakingMessageId(zeincyMsg.id);
-            speakZeincy(zeincyResponse, getVoice(), () => {
+            if (hitTurnCutoff) {
+                // One-shot safety timeout in case audio hangs/errors
+                cutoffSwitchTimerRef.current = window.setTimeout(switchToFocusOnce, 10000);
+            }
+            speakZeincy(zeincyResponse, undefined, () => {
                 setIsSpeaking(false);
                 isSpeakingRef.current = false;
                 setSpeakingMessageId(null);
+                if (hitTurnCutoff) {
+                    switchToFocusOnce();
+                    return;
+                }
                 if (isVoiceLoopActiveRef.current && viewModeRef.current === 'voice') {
                     setTimeout(() => {
                         if (isVoiceLoopActiveRef.current && !isLoadingRef.current && !isSpeakingRef.current) {
@@ -1036,6 +1090,9 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                     }, 250);
                 }
             });
+        } else if (hitTurnCutoff) {
+            // Muted fallback: brief readable pause then switch straight to Focus Timer
+            cutoffSwitchTimerRef.current = window.setTimeout(switchToFocusOnce, 1200);
         } else if (isVoiceLoopActiveRef.current && viewModeRef.current === 'voice') {
             setTimeout(() => {
                 if (isVoiceLoopActiveRef.current && !isLoadingRef.current) {
@@ -1193,7 +1250,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
         }
         setIsSpeaking(true);
         setSpeakingMessageId(msgId);
-        speakZeincy(text, getVoice(), () => {
+        speakZeincy(text, undefined, () => {
             setIsSpeaking(false);
             setSpeakingMessageId(null);
         });
@@ -1430,7 +1487,7 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
             <main className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-5 min-h-0 overflow-hidden">
 
                 {/* CHAT STREAM / VOICE BLOB (2 COLS) */}
-                <section className="lg:col-span-2 flex flex-col bg-white/[0.02] border border-white/[0.06] rounded-3xl p-5 overflow-hidden shadow-2xl backdrop-blur-2xl">
+                <section className="glass-panel lg:col-span-2 flex flex-col border rounded-3xl p-5 overflow-hidden">
                     {viewMode === 'voice' ? (
                         <ZeincyVoiceBlob
                             state={blobState}
@@ -1560,6 +1617,21 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                                                 </div>
                                             )}
 
+                                            {/* Turn-cutoff action button */}
+                                            {msg.isTurnCutoff && onStartSession && (
+                                                <div className="mt-3 pt-2.5 border-t border-white/[0.08]">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onStartSession(pendingTasks[0]?.defaultDuration || 25, pendingTasks[0]?.title)}
+                                                        style={{ color: '#ffffff' }}
+                                                        className="px-4 py-2 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 transition-all cursor-pointer shadow-[0_0_16px_rgba(255,91,31,0.35)]"
+                                                    >
+                                                        <Play size={13} className="fill-current" />
+                                                        <span>Start Focus Timer</span>
+                                                    </button>
+                                                </div>
+                                            )}
+
                                             {/* Action bar on Zeincy messages */}
                                             {isZeincy && (
                                                 <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-white/[0.06]">
@@ -1668,6 +1740,26 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                         <div ref={messagesEndRef} />
                     </div>
 
+                    {/* Quick suggestion pills & Input Bar (locked after 5-turn cutoff; Clear Your Mind & Schedule stay usable) */}
+                    {messages.some(m => m.isTurnCutoff) ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 mt-1 rounded-2xl bg-[#FF5B1F]/[0.08] border border-[#FF5B1F]/30 shrink-0">
+                            <span className="text-xs font-medium text-zinc-200">
+                                5-turn limit reached. Start a focus session to unlock chat.
+                            </span>
+                            {onStartSession && (
+                                <button
+                                    type="button"
+                                    onClick={() => onStartSession(pendingTasks[0]?.defaultDuration || 25, pendingTasks[0]?.title)}
+                                    style={{ color: '#ffffff' }}
+                                    className="px-4 py-2 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 transition-all cursor-pointer shadow-[0_0_16px_rgba(255,91,31,0.35)] shrink-0"
+                                >
+                                    <Play size={13} className="fill-current" />
+                                    <span>Start Focus Timer</span>
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                    <>
                     {/* Quick suggestion pills */}
                     <div className="flex items-center gap-2 py-3 overflow-x-auto no-scrollbar shrink-0 border-t border-white/[0.06]">
                         {quickChips.map((item, idx) => {
@@ -1748,6 +1840,8 @@ export const ZeincyAssistant: React.FC<ZeincyAssistantProps> = ({
                             <span className="hidden sm:inline">Send</span>
                         </button>
                     </form>
+                    </>
+                    )}
                         </>
                     )}
                 </section>

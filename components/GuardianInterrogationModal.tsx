@@ -14,13 +14,19 @@ interface GuardianInterrogationModalProps {
     isQuotaExhausted?: boolean;
     hasCompletedAllObjectives?: boolean;
     dailyGoalMet?: boolean;
+    isFocusSessionActive?: boolean;
+    isRestLockedByPomodoro?: boolean;
     onClose?: () => void;
+    onAutoTimeout?: () => void;
+    onSpeechDone?: () => void;
+    onGoToFocusTimer?: () => void;
     onGrantAccess?: (appName: string, reminderMinutes?: number, reason?: string) => void;
     onNavigateSafeViewer?: () => void;
 }
 
 const TIMER_OPTIONS = [1, 2, 3, 4, 5];
 const AUTO_CLOSE_SECONDS = 10;
+const STRICT_AUTO_CLOSE_SECONDS = 3;
 
 export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProps> = ({
     appName,
@@ -30,54 +36,69 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
     appUsed = 0,
     isQuotaExhausted = false,
     dailyGoalMet = false,
+    isFocusSessionActive = false,
+    isRestLockedByPomodoro = false,
     onClose,
+    onAutoTimeout,
+    onSpeechDone,
+    onGoToFocusTimer,
     onGrantAccess
 }) => {
     const safeRemaining = Math.max(0, remainingQuota);
+    const totalCountdown = isFocusSessionActive ? STRICT_AUTO_CLOSE_SECONDS : AUTO_CLOSE_SECONDS;
     const [selectedDuration, setSelectedDuration] = useState<number>(() =>
         safeRemaining >= 2 ? 2 : Math.max(1, safeRemaining)
     );
-    const [secondsLeft, setSecondsLeft] = useState<number>(AUTO_CLOSE_SECONDS);
+    const [secondsLeft, setSecondsLeft] = useState<number>(totalCountdown);
     const [granting, setGranting] = useState<boolean>(false);
-    const onCloseRef = useRef(onClose);
+    const onAutoTimeoutRef = useRef(onAutoTimeout || onClose);
     useEffect(() => {
-        onCloseRef.current = onClose;
-    }, [onClose]);
+        onAutoTimeoutRef.current = onAutoTimeout || onClose;
+    }, [onAutoTimeout, onClose]);
     const effectiveExhausted = isQuotaExhausted || safeRemaining < 1;
+    const noRestAllowed = isRestLockedByPomodoro || effectiveExhausted;
+    const waitForSpeech = !isFocusSessionActive && noRestAllowed;
     const effectiveSelectedDuration = Math.min(selectedDuration, Math.max(1, safeRemaining));
-    const promptText = effectiveExhausted
+    const promptText = isFocusSessionActive
+        ? `Focus session active. Closing ${appName}.`
+        : isRestLockedByPomodoro
+        ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+        : effectiveExhausted
         ? `Daily shared rest limit reached. ${appName} is locked for today. Return to focus.`
         : `Distraction detected: ${appName}. You have ${safeRemaining} ${safeRemaining === 1 ? 'minute' : 'minutes'} of shared rest time left today. Pick a timer or return to focus.`;
 
-    usePopupSpeech(promptText, true, `${appName}|${effectiveExhausted}|${safeRemaining}`);
+    usePopupSpeech(
+        promptText,
+        true,
+        `${appName}|${isFocusSessionActive}|${isRestLockedByPomodoro}|${effectiveExhausted}|${safeRemaining}`,
+        waitForSpeech ? onSpeechDone : undefined
+    );
 
-    // Reset visible 10-second auto-close countdown whenever a new distraction triggers the modal.
-    // Uses onCloseRef so parent re-renders (e.g., active timer tick) never reset the countdown!
+    // Reset visible auto-close countdown whenever a new distraction triggers the modal.
+    // Skip fixed timer when waiting for full spoken notice to finish.
     useEffect(() => {
-        if (granting) return;
-        setSecondsLeft(AUTO_CLOSE_SECONDS);
+        if (granting || waitForSpeech) return;
+        setSecondsLeft(totalCountdown);
         const interval = setInterval(() => {
             setSecondsLeft((prev) => {
                 if (prev <= 1) {
                     clearInterval(interval);
-                    onCloseRef.current?.();
+                    onAutoTimeoutRef.current?.();
                     return 0;
                 }
                 return prev - 1;
             });
         }, 1000);
         return () => clearInterval(interval);
-    }, [appName, winTitle, effectiveExhausted, granting]);
+    }, [appName, winTitle, noRestAllowed, isFocusSessionActive, totalCountdown, granting, waitForSpeech]);
 
     const handleAllow = (minutes: number) => {
-        if (effectiveExhausted) return;
+        if (noRestAllowed || isFocusSessionActive) return;
         setGranting(true);
-        // Do NOT call onClose() here — onClose() closes the distracting tab/app.
-        // grantAccess() closes the modal and starts presence-aware active-second tracking.
         onGrantAccess?.(appName, Math.min(minutes, safeRemaining), `${minutes}m timer`);
     };
 
-    const progressPct = Math.max(0, Math.min(100, (secondsLeft / AUTO_CLOSE_SECONDS) * 100));
+    const progressPct = Math.max(0, Math.min(100, (secondsLeft / totalCountdown) * 100));
 
     return (
         <PopupShell
@@ -112,28 +133,30 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                         </h2>
                     </div>
                 </div>
-                <span
-                    aria-label={`Auto-closing in ${secondsLeft} seconds`}
-                    className="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-[11px] font-bold tabular-nums"
-                >
-                    {secondsLeft}s
-                </span>
+                {!waitForSpeech && (
+                    <span
+                        aria-label={`Auto-closing in ${secondsLeft} seconds`}
+                        className="shrink-0 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-mono text-[11px] font-bold tabular-nums"
+                    >
+                        {secondsLeft}s
+                    </span>
+                )}
             </div>
 
-            {effectiveExhausted ? (
-                <div className="p-5 rounded-xl bg-white/[0.02] border border-white/10 space-y-4 text-center">
-                    <AlertTriangle size={20} className="text-rose-400 mx-auto" />
+            {isFocusSessionActive ? (
+                <div className="p-5 rounded-xl bg-white/[0.02] border border-rose-500/25 space-y-4 text-center">
+                    <AlertTriangle size={22} className="text-rose-400 mx-auto" />
                     <div className="space-y-1">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                            Shared Daily Limit Reached ({appUsed}/{appLimit}m)
+                        <h3 className="text-sm font-bold text-white tracking-tight">
+                            Focus session active — closing tab
                         </h3>
                         <p className="text-xs text-zinc-400">
-                            Limit reached · Closing in {secondsLeft}s
+                            No rest allowed during active focus · Closing in {secondsLeft}s
                         </p>
                     </div>
                     <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
                         <div
-                            className="h-full bg-rose-500 transition-all duration-1000 linear"
+                            className="h-full bg-[#FF5B1F] transition-all duration-1000 linear"
                             style={{ width: `${progressPct}%` }}
                         />
                     </div>
@@ -144,7 +167,41 @@ export const GuardianInterrogationModal: React.FC<GuardianInterrogationModalProp
                             style={{ color: '#ffffff' }}
                             className="h-10 px-6 bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer shadow-[0_0_18px_rgba(255,91,31,0.38)]"
                         >
-                            Return to Focus
+                            Close Now
+                        </button>
+                    </div>
+                </div>
+            ) : noRestAllowed ? (
+                <div className="p-5 rounded-xl bg-white/[0.02] border border-white/10 space-y-4 text-center">
+                    <AlertTriangle size={20} className="text-rose-400 mx-auto" />
+                    <div className="space-y-1">
+                        <h3 className="text-xs font-bold uppercase tracking-wider popup-title">
+                            {isRestLockedByPomodoro
+                                ? 'Rest Locked — Earn Rest First'
+                                : `Shared Daily Limit Reached (${appUsed}/${appLimit}m)`}
+                        </h3>
+                        <p className="text-xs popup-muted">
+                            {isRestLockedByPomodoro
+                                ? 'Complete at least one Pomodoro session (25m) to have a rest. Returning to Focus Timer…'
+                                : 'Closing after notice…'}
+                        </p>
+                    </div>
+                    {!waitForSpeech && (
+                        <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                            <div
+                                className="h-full bg-rose-500 transition-all duration-1000 linear"
+                                style={{ width: `${progressPct}%` }}
+                            />
+                        </div>
+                    )}
+                    <div className="pt-1 flex items-center justify-center">
+                        <button
+                            type="button"
+                            onClick={() => (isRestLockedByPomodoro && onGoToFocusTimer ? onGoToFocusTimer() : onClose?.())}
+                            style={{ color: '#ffffff' }}
+                            className="h-10 px-6 bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer shadow-[0_0_18px_rgba(255,91,31,0.38)]"
+                        >
+                            {isRestLockedByPomodoro ? 'Go to Focus Timer' : 'Return to Focus'}
                         </button>
                     </div>
                 </div>

@@ -88,7 +88,7 @@ export const DisciplineLevel: React.FC<DisciplineLevelProps> = ({
               ? 'bg-orange-500/10 border-orange-500/25 text-orange-700 font-bold'
               : 'bg-[#FF5B1F]/15 border-[#FF5B1F]/35 text-[#FF8A5B]'
           }`}>
-            <Flame size={12} className={isBlackText ? 'text-orange-600' : 'text-[#FF5B1F]'} fill="rgba(255,91,31,0.35)" />
+            <Flame size={12} className={isBlackText ? 'text-orange-600' : 'text-[#FF5B1F]'} fill="rgb(var(--accent-rgb) / 0.35)" />
             <span className="text-[11px] font-mono font-semibold">
               {streak} {streak === 1 ? 'day' : 'days'}
             </span>

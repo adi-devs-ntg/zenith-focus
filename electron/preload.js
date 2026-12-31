@@ -52,7 +52,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     geminiChat: (payload) => ipcRenderer.invoke('gemini-chat', payload),
     geminiTranscribe: (payload) => ipcRenderer.invoke('gemini-transcribe', payload),
     getGoogleTTS: (text, lang) => ipcRenderer.invoke('get-google-tts', { text, lang }),
-    speakNative: (text, preferBritish) => ipcRenderer.invoke('speak-native', { text, preferBritish }),
+    speakNative: (text, preferBritish, voiceName) => ipcRenderer.invoke('speak-native', { text, preferBritish, voiceName }),
     stopNativeSpeech: () => ipcRenderer.invoke('stop-native-speech'),
     speechRecognize: (audioBase64, mimeType) => ipcRenderer.invoke('speech-recognize', { audioBase64, mimeType }),
     startVoiceInput: () => ipcRenderer.invoke('start-voice-input'),
@@ -81,7 +81,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getFloatingPopupData: () => ipcRenderer.invoke('get-floating-popup-data'),
     closeFloatingPopup: () => ipcRenderer.invoke('close-floating-popup'),
     closeYouTubeTab: () => ipcRenderer.invoke('close-youtube-tab'),
-    closeBrowserTab: (matchTerm) => ipcRenderer.invoke('close-browser-tab', { matchTerm }),
+    closeBrowserTab: (matchTerm, winUrl, winTitle) => ipcRenderer.invoke('close-browser-tab', { matchTerm, winUrl, winTitle }),
     isYouTubeOpen: () => ipcRenderer.invoke('is-youtube-open'),
     onFloatingPopupData: (callback) => {
         const subscription = (_, payload) => callback(payload);

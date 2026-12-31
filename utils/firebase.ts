@@ -41,6 +41,26 @@ export const stripUndefined = <T,>(value: T): T => {
   return value;
 };
 
+const CLOUD_READ_TIMEOUT_MS = 4000;
+
+const isBrowserOffline = (): boolean =>
+  typeof navigator !== 'undefined' && navigator.onLine === false;
+
+const withTimeout = <T,>(promise: Promise<T>, ms = CLOUD_READ_TIMEOUT_MS): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Cloud request timed out')), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+
 const emitSyncStatus = (ok: boolean, error?: string) => {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
@@ -72,6 +92,9 @@ export const saveUserStatsToCloud = async (
   if (!userId || userId === 'local-operator') {
     return { ok: false, error: 'Not signed in to a cloud account.' };
   }
+  if (isBrowserOffline()) {
+    return { ok: false, error: 'offline' };
+  }
   try {
     const payload = stripUndefined({ ...stats, updatedAt: Date.now() });
     await setDoc(doc(db, 'users', userId), payload, { merge: true });
@@ -95,8 +118,11 @@ export const loadUserStatsResult = async (userId: string): Promise<CloudStatsRes
   if (!userId || userId === 'local-operator') {
     return { ok: false, data: null, error: 'Not signed in to a cloud account.' };
   }
+  if (isBrowserOffline()) {
+    return { ok: false, data: null, error: 'offline' };
+  }
   try {
-    const snap = await getDoc(doc(db, 'users', userId));
+    const snap = await withTimeout(getDoc(doc(db, 'users', userId)));
     emitSyncStatus(true);
     return { ok: true, data: snap.exists() ? (snap.data() as Partial<UserStats>) : null };
   } catch (err: any) {
@@ -125,7 +151,7 @@ export const saveGuardianSyncToCloud = async (
   userId: string,
   payload: GuardianCloudSyncData
 ): Promise<void> => {
-  if (!userId || userId === 'local-operator') return;
+  if (!userId || userId === 'local-operator' || isBrowserOffline()) return;
   try {
     await setDoc(
       doc(db, 'users', userId),
@@ -143,9 +169,9 @@ export const saveGuardianSyncToCloud = async (
 export const loadGuardianSyncFromCloud = async (
   userId: string
 ): Promise<GuardianCloudSyncData | null> => {
-  if (!userId || userId === 'local-operator') return null;
+  if (!userId || userId === 'local-operator' || isBrowserOffline()) return null;
   try {
-    const snap = await getDoc(doc(db, 'users', userId));
+    const snap = await withTimeout(getDoc(doc(db, 'users', userId)));
     if (!snap.exists()) return null;
     const data = snap.data() as GuardianCloudSyncData;
     return {
@@ -193,7 +219,7 @@ export const savePlannerSyncToCloud = async (
   userId: string,
   payload: PlannerCloudSyncData
 ): Promise<void> => {
-  if (!userId || userId === 'local-operator') return;
+  if (!userId || userId === 'local-operator' || isBrowserOffline()) return;
   try {
     await setDoc(
       doc(db, 'users', userId),
@@ -212,9 +238,9 @@ export const savePlannerSyncToCloud = async (
 export const loadPlannerSyncFromCloud = async (
   userId: string
 ): Promise<PlannerCloudSyncData | null> => {
-  if (!userId || userId === 'local-operator') return null;
+  if (!userId || userId === 'local-operator' || isBrowserOffline()) return null;
   try {
-    const snap = await getDoc(doc(db, 'users', userId));
+    const snap = await withTimeout(getDoc(doc(db, 'users', userId)));
     emitSyncStatus(true);
     if (!snap.exists()) return {};
     const data = snap.data() as PlannerCloudSyncData;

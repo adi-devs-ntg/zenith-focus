@@ -80,8 +80,8 @@ export const startGeminiMicRecorder = async (
 
     try {
         mediaRecorder = selectedMime
-            ? new MediaRecorder(stream, { mimeType: selectedMime })
-            : new MediaRecorder(stream);
+            ? new MediaRecorder(stream, { mimeType: selectedMime, audioBitsPerSecond: 24000 })
+            : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
 
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {

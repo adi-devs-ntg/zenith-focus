@@ -87,10 +87,8 @@ interface ThemeTokens {
 
 const LIGHT_TOKENS: ThemeTokens = {
   rootText: 'text-zinc-900',
-  glassCard:
-    'bg-white/55 backdrop-blur-xl border border-white/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_12px_36px_rgba(15,12,10,0.06)]',
-  tableOuter:
-    'bg-white/55 backdrop-blur-xl border border-white/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_12px_36px_rgba(15,12,10,0.06)]',
+  glassCard: 'glass-panel border',
+  tableOuter: 'glass-panel border',
   stickyHead: 'bg-white/80 backdrop-blur-md',
   stickyCell: 'bg-white/75 backdrop-blur-md',
   stickyCellHover: 'group-hover:bg-white/92',
@@ -116,7 +114,7 @@ const LIGHT_TOKENS: ThemeTokens = {
     'bg-white/65 border border-black/[0.08] backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_4px_14px_rgba(15,12,10,0.05)]',
   arrowHover: 'text-zinc-600 hover:text-zinc-950 hover:bg-white/90',
   popOutBtn:
-    'bg-white/65 hover:bg-white/90 border border-black/[0.08] hover:border-[#FF5B1F]/40 text-zinc-800 hover:text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_4px_14px_rgba(15,12,10,0.05)] hover:shadow-[0_6px_18px_rgba(255,91,31,0.12)]',
+    'bg-white/65 hover:bg-white/90 border border-black/[0.08] hover:border-[#FF5B1F]/40 text-zinc-800 hover:text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_4px_14px_rgba(15,12,10,0.05)] hover:shadow-[0_6px_18px_rgb(var(--accent-rgb)/0.14)]',
   inputField:
     'bg-white/75 border border-zinc-300/80 focus:border-[#FF5B1F] focus:bg-white text-zinc-900 placeholder:text-zinc-400',
   popoverBg: 'bg-white/95 backdrop-blur-xl border border-zinc-200 shadow-2xl',
@@ -124,7 +122,7 @@ const LIGHT_TOKENS: ThemeTokens = {
   rowCardIdle: 'bg-white/45 border border-black/[0.06] hover:border-black/[0.14]',
   rowCardBest: 'bg-[#FF5B1F]/[0.08] border border-[#FF5B1F]/30 shadow-[0_4px_16px_rgba(255,91,31,0.08)]',
   gridLine: 'rgba(24,24,27,0.10)',
-  avgLineStroke: 'rgba(194,65,12,0.48)',
+  avgLineStroke: 'rgb(var(--accent-rgb) / 0.48)',
   tooltipBg:
     'bg-white/92 text-zinc-900 border border-black/[0.10] shadow-[0_10px_28px_rgba(15,12,10,0.12)]',
   deleteHover: 'hover:text-rose-600 hover:bg-rose-500/10',
@@ -133,14 +131,12 @@ const LIGHT_TOKENS: ThemeTokens = {
 
 const DARK_TOKENS: ThemeTokens = {
   rootText: 'text-white',
-  glassCard:
-    'bg-[#120F0D]/55 backdrop-blur-xl border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_44px_rgba(0,0,0,0.38)]',
-  tableOuter:
-    'bg-[#120F0D]/55 backdrop-blur-xl border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_16px_44px_rgba(0,0,0,0.38)]',
-  stickyHead: 'bg-[#14100E]/85 backdrop-blur-md',
-  stickyCell: 'bg-[#14100E]/85 backdrop-blur-md',
-  stickyCellHover: 'group-hover:bg-[#1C1613]/92',
-  stickyCellActiveRow: 'bg-[#1C1613]/92 backdrop-blur-md',
+  glassCard: 'glass-panel border',
+  tableOuter: 'glass-panel border',
+  stickyHead: 'bg-[#0e0e10]/90',
+  stickyCell: 'bg-[#0e0e10]/90',
+  stickyCellHover: 'group-hover:bg-[#17171a]/95',
+  stickyCellActiveRow: 'bg-[#17171a]/95',
   borderOuter: 'border-white/[0.12]',
   borderInner: 'border-white/[0.07]',
   headRowBg: 'bg-white/[0.02]',
@@ -162,7 +158,7 @@ const DARK_TOKENS: ThemeTokens = {
     'bg-white/[0.05] border border-white/[0.10] backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]',
   arrowHover: 'text-zinc-400 hover:text-white hover:bg-white/10',
   popOutBtn:
-    'bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.12] hover:border-[#FF5B1F]/45 text-zinc-200 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_6px_20px_rgba(255,91,31,0.16)]',
+    'bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.12] hover:border-[#FF5B1F]/45 text-zinc-200 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_6px_20px_rgb(var(--accent-rgb)/0.18)]',
   inputField:
     'bg-white/[0.05] border border-white/12 focus:border-[#FF5B1F]/65 focus:bg-white/[0.09] text-white placeholder:text-zinc-500',
   popoverBg: 'bg-[#171311]/95 backdrop-blur-2xl border border-white/15 shadow-2xl',
@@ -170,7 +166,7 @@ const DARK_TOKENS: ThemeTokens = {
   rowCardIdle: 'bg-black/25 border border-white/[0.07] hover:border-white/[0.16]',
   rowCardBest: 'bg-[#FF5B1F]/[0.09] border border-[#FF5B1F]/35 shadow-[0_0_18px_rgba(255,91,31,0.12)]',
   gridLine: 'rgba(255,255,255,0.09)',
-  avgLineStroke: 'rgba(255,138,91,0.52)',
+  avgLineStroke: 'rgb(var(--accent-rgb) / 0.52)',
   tooltipBg:
     'bg-[#171311]/92 text-zinc-100 border border-white/[0.14] shadow-[0_12px_32px_rgba(0,0,0,0.48)]',
   deleteHover: 'hover:text-rose-400 hover:bg-rose-500/12',
@@ -1053,9 +1049,9 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                 >
                   <defs>
                     <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#FF5B1F" stopOpacity={isLight ? '0.28' : '0.40'} />
-                      <stop offset="65%" stopColor="#FF5B1F" stopOpacity={isLight ? '0.07' : '0.10'} />
-                      <stop offset="100%" stopColor="#FF5B1F" stopOpacity="0" />
+                      <stop offset="0%" stopColor="var(--accent)" stopOpacity={isLight ? '0.28' : '0.40'} />
+                      <stop offset="65%" stopColor="var(--accent)" stopOpacity={isLight ? '0.07' : '0.10'} />
+                      <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
                     </linearGradient>
                   </defs>
 
@@ -1085,7 +1081,7 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                       y1={CHART_TOP}
                       x2={todayX}
                       y2={CHART_BOTTOM}
-                      stroke="rgba(255,91,31,0.38)"
+                      stroke="rgb(var(--accent-rgb) / 0.38)"
                       strokeWidth="1"
                       strokeDasharray="2 3"
                       vectorEffect="non-scaling-stroke"
@@ -1099,7 +1095,7 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                       y1={CHART_TOP}
                       x2={points[hoveredChartDay].x}
                       y2={CHART_BOTTOM}
-                      stroke="rgba(255,91,31,0.65)"
+                      stroke="rgb(var(--accent-rgb) / 0.65)"
                       strokeWidth="1.2"
                       vectorEffect="non-scaling-stroke"
                     />
@@ -1118,13 +1114,13 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                     <path
                       d={linePath}
                       fill="none"
-                      stroke="#FF5B1F"
+                      stroke="var(--accent)"
                       strokeWidth="2.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       vectorEffect="non-scaling-stroke"
                       style={{
-                        filter: isLight ? 'none' : 'drop-shadow(0 0 6px rgba(255,91,31,0.5))',
+                        filter: isLight ? 'none' : 'drop-shadow(0 0 6px rgb(var(--accent-rgb) / 0.45))',
                       }}
                     />
                   )}
@@ -1281,7 +1277,7 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                       className="h-full rounded-full bg-gradient-to-r from-[#FF5B1F] to-[#FF8A5B]"
                       style={{
                         boxShadow:
-                          w.pct > 0 && !isLight ? '0 0 10px rgba(255,91,31,0.45)' : 'none',
+                          w.pct > 0 && !isLight ? '0 0 10px var(--accent-glow)' : 'none',
                       }}
                     />
                   </div>

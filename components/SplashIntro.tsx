@@ -200,21 +200,21 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ isLight = false, onFin
         }
       `}</style>
 
-      {/* Ambient multi-layered breathing ember / aurora backdrop */}
+      {/* Ambient multi-layered breathing accent backdrop */}
       <div
         className="splash-aurora-1 absolute w-[520px] h-[520px] rounded-full pointer-events-none"
         style={{
           background: isLight
-            ? 'radial-gradient(circle, rgba(255,91,31,0.22) 0%, rgba(255,148,92,0.08) 45%, transparent 72%)'
-            : 'radial-gradient(circle, rgba(255,91,31,0.34) 0%, rgba(255,120,56,0.10) 45%, transparent 72%)',
+            ? 'radial-gradient(circle, rgb(var(--accent-rgb) / 0.20) 0%, rgb(var(--accent-rgb) / 0.06) 45%, transparent 72%)'
+            : 'radial-gradient(circle, rgb(var(--accent-rgb) / 0.30) 0%, rgb(var(--accent-rgb) / 0.08) 45%, transparent 72%)',
         }}
       />
       <div
         className="splash-aurora-2 absolute w-[380px] h-[380px] rounded-full pointer-events-none"
         style={{
           background: isLight
-            ? 'radial-gradient(circle, rgba(251,146,60,0.18) 0%, rgba(244,63,94,0.06) 50%, transparent 75%)'
-            : 'radial-gradient(circle, rgba(255,138,91,0.22) 0%, rgba(244,63,94,0.08) 50%, transparent 75%)',
+            ? 'radial-gradient(circle, rgb(var(--accent-rgb) / 0.14) 0%, transparent 72%)'
+            : 'radial-gradient(circle, rgb(var(--accent-rgb) / 0.18) 0%, transparent 72%)',
         }}
       />
 
@@ -234,7 +234,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ isLight = false, onFin
             '--dy': p.dy,
             '--delay': p.delay,
             '--dur': p.dur,
-            boxShadow: isLight ? 'none' : '0 0 8px rgba(255,120,56,0.7)',
+            boxShadow: isLight ? 'none' : '0 0 8px rgb(var(--accent-rgb) / 0.65)',
           } as React.CSSProperties}
         />
       ))}
@@ -261,12 +261,12 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ isLight = false, onFin
             cy="60"
             r="52"
             fill="none"
-            stroke="#FF5B1F"
+            stroke="var(--accent)"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeDasharray="340"
             className="splash-ring-svg"
-            style={{ filter: isLight ? 'none' : 'drop-shadow(0 0 6px rgba(255,91,31,0.65))' }}
+            style={{ filter: isLight ? 'none' : 'drop-shadow(0 0 6px rgb(var(--accent-rgb) / 0.6))' }}
           />
         </svg>
 
@@ -274,8 +274,8 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ isLight = false, onFin
         <div
           className={`splash-emblem relative w-20 h-20 rounded-3xl border flex items-center justify-center overflow-hidden ${
             isLight
-              ? 'bg-white border-orange-200 shadow-[0_20px_50px_rgba(255,91,31,0.22),inset_0_1px_0_rgba(255,255,255,0.9)]'
-              : 'bg-gradient-to-br from-[#1C1612] to-[#0E0B09] border-[#FF5B1F]/50 shadow-[0_0_60px_rgba(255,91,31,0.34),inset_0_1px_0_rgba(255,255,255,0.12)]'
+              ? 'bg-white border-zinc-200 shadow-[0_20px_50px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.9)]'
+              : 'bg-gradient-to-br from-[#18181b] to-[#0c0c0e] border-[#FF5B1F]/50 shadow-[0_0_60px_rgba(255,91,31,0.34),inset_0_1px_0_rgba(255,255,255,0.12)]'
           }`}
         >
           <span className="splash-shine absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/45 to-transparent pointer-events-none" />
@@ -308,8 +308,8 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({ isLight = false, onFin
                     animationDelay: `${delay}s`,
                     textShadow: word.accent
                       ? isLight
-                        ? '0 0 22px rgba(255,91,31,0.24)'
-                        : '0 0 30px rgba(255,91,31,0.58)'
+                        ? '0 0 22px rgb(var(--accent-rgb) / 0.22)'
+                        : '0 0 30px rgb(var(--accent-rgb) / 0.50)'
                       : 'none',
                   }}
                 >

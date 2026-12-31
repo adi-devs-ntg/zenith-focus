@@ -35,6 +35,19 @@ import type { ModeConfirmOptions } from './components/ModeSelectionModal';
 import { PopupShell, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES } from './components/PopupShell';
 import { getGeminiApiKey, speakZeincy, getYouTubeUsualOverrides, mergeYouTubeUsualOverrides } from './utils/gemini';
 import {
+  ACCENT_THEME_STORAGE_KEY,
+  AccentThemeId,
+  GLASS_LEVEL_STORAGE_KEY,
+  LITE_MODE_STORAGE_KEY,
+  applyAccentTheme,
+  applyGlassVariables,
+  getAccentTheme,
+  getEffectiveLiteMode,
+  getSavedGlassLevel,
+  setAccentTheme as persistAccentTheme,
+  setLiteModeOverride,
+} from './utils/theme';
+import {
   getExcludedObjectiveTitles,
   getPendingObjectives,
   isObjectiveTask,
@@ -199,22 +212,28 @@ const MainApp: React.FC = () => {
   const [isSidebarGlass, setIsSidebarGlass] = useState<boolean>(() => {
     return localStorage.getItem('zenith_sidebar_glass') !== 'false';
   });
-  const [glassLevel, setGlassLevel] = useState<number>(() => {
-    const saved = localStorage.getItem('zenith_glass_level');
-    if (saved !== null) {
-      const parsed = parseInt(saved, 10);
-      if (!isNaN(parsed) && parsed >= 1 && parsed <= 10) return parsed;
-    }
-    const legacyGlass = localStorage.getItem('zenith_widget_glass');
-    if (legacyGlass === 'true') return 6;
-    return 1; // Default: 1 (Full Transparent)
-  });
+  const [glassLevel, setGlassLevel] = useState<number>(() => getSavedGlassLevel());
   const isWidgetGlass = glassLevel > 1;
+
+  const [accentTheme, setAccentThemeState] = useState<AccentThemeId>(() => getAccentTheme());
+  const [liteModeInfo, setLiteModeInfo] = useState(() => getEffectiveLiteMode());
+  const isLiteMode = liteModeInfo.isLite;
+
+  const handleAccentThemeChange = (theme: AccentThemeId) => {
+    const saved = persistAccentTheme(theme);
+    setAccentThemeState(saved);
+  };
+
+  const handleToggleLiteMode = () => {
+    const next = !liteModeInfo.isLite;
+    setLiteModeOverride(next);
+    setLiteModeInfo(getEffectiveLiteMode());
+  };
 
   const handleGlassLevelChange = (level: number) => {
     const clamped = Math.max(1, Math.min(10, Math.round(level)));
     setGlassLevel(clamped);
-    localStorage.setItem('zenith_glass_level', clamped.toString());
+    localStorage.setItem(GLASS_LEVEL_STORAGE_KEY, clamped.toString());
     localStorage.setItem('zenith_widget_glass', (clamped > 1).toString());
   };
 
@@ -432,6 +451,8 @@ const MainApp: React.FC = () => {
   // Precision AI Schedule Alert System & Idle Watchdog
   const [activeScheduleAlert, setActiveScheduleAlert] = useState<ScheduledItem | null>(null);
   const [isIdleAlertOpen, setIsIdleAlertOpen] = useState(false);
+  const [idleAlertSeq, setIdleAlertSeq] = useState(0);
+  const pendingIdleReminderRef = useRef(false);
   const alertedIdsRef = useRef<Set<string>>(new Set());
 
   // Request browser notification permission on mount for background notification support
@@ -524,31 +545,39 @@ const MainApp: React.FC = () => {
         });
       }
 
-      // Also check Today's Plan timestamps from NotAnotherPlanner
+      // Also check Today's Plan timestamps from NotAnotherPlanner (exact local date + time)
       try {
         const rawPlanner = localStorage.getItem('zenith_not_another_planner_v2');
         if (rawPlanner) {
           const parsedPlanner = JSON.parse(rawPlanner);
-          if (parsedPlanner?.planDate === todayStr && Array.isArray(parsedPlanner.plan)) {
-            for (const block of parsedPlanner.plan) {
-              const alertKey = `plan:${todayStr}:${block.id}`;
-              if (block.done || block.alerted || alertedIdsRef.current.has(alertKey)) continue;
-              const targetMs = parsePlanTimeToMs(block.time, todayStr);
-              if (targetMs !== null && nowMs >= targetMs && (nowMs - targetMs) < 180000) {
-                alertedIdsRef.current.add(alertKey);
-                fireScheduleAlert({
-                  id: alertKey,
-                  title: block.title,
-                  targetDateTime: new Date(targetMs).toISOString(),
-                  timeFormatted: String(block.time || '').toUpperCase(),
-                  dateFormatted: todayStr,
-                  description: block.meta ? `Today's Plan (${block.meta})` : "Today's Plan block",
-                  category: 'focus',
-                  durationMinutes: 45,
-                  createdAt: nowMs,
-                });
-                break;
-              }
+          const todayLocal = getLocalDateString();
+          const basePlan =
+            parsedPlanner && (parsedPlanner.planDate === todayLocal || parsedPlanner.planDate === todayStr) && Array.isArray(parsedPlanner.plan)
+              ? parsedPlanner.plan
+              : [];
+          const queuedPlan = Array.isArray(parsedPlanner?.planByDate?.[todayLocal])
+            ? parsedPlanner.planByDate[todayLocal]
+            : [];
+          const todayPlanBlocks = [...basePlan, ...queuedPlan];
+          for (const block of todayPlanBlocks) {
+            if (!block) continue;
+            const alertKey = `plan:${todayLocal}:${block.id}`;
+            if (block.done || block.alerted || alertedIdsRef.current.has(alertKey)) continue;
+            const targetMs = parsePlanTimeToMs(block.time, todayLocal);
+            if (targetMs !== null && nowMs >= targetMs && (nowMs - targetMs) < 180000) {
+              alertedIdsRef.current.add(alertKey);
+              fireScheduleAlert({
+                id: alertKey,
+                title: block.title,
+                targetDateTime: new Date(targetMs).toISOString(),
+                timeFormatted: String(block.time || '').toUpperCase(),
+                dateFormatted: todayLocal,
+                description: block.meta ? `Today's Plan (${block.meta})` : "Today's Plan block",
+                category: 'focus',
+                durationMinutes: 45,
+                createdAt: nowMs,
+              });
+              break;
             }
           }
         }
@@ -899,7 +928,10 @@ const MainApp: React.FC = () => {
     return pending[0]?.title || '';
   }, [activeTaskId, autoSessionTitle, userStats.tasks]);
 
-  const { blockingState, setBlockingState, handleIgnore, acknowledgeYouTube, grantAccess, temporaryAllowList, activeWindow, hasCompletedAllObjectives, activeEmergencyGrant, isProductiveYouTube, youtubeConfirmation } = useGuardian(
+  const isFocusSessionActive =
+    isActive && !(mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK);
+
+  const { blockingState, setBlockingState, handleIgnore, acknowledgeYouTube, grantAccess, temporaryAllowList, activeWindow, hasCompletedAllObjectives, activeEmergencyGrant, isProductiveYouTube, youtubeConfirmation, isRestLockedByPomodoro, unlockRestAfterPomodoro, handleSpeechLockedComplete } = useGuardian(
     isActive,
     dailyGoalMet,
     blockedApps,
@@ -912,7 +944,9 @@ const MainApp: React.FC = () => {
     },
     handleUsageCommitSeconds,
     activeObjectiveTitle,
-    sharedPoolUsedSeconds
+    sharedPoolUsedSeconds,
+    isFocusSessionActive,
+    () => setActiveTab('home')
   );
 
   const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
@@ -1026,25 +1060,66 @@ const MainApp: React.FC = () => {
     localStorage.setItem('zenith_text_size', textSize);
   }, [textSize]);
 
-  // Surface Firestore sync errors instead of failing silently, and flush pending writes on exit
+  const savePartialFocusRef = useRef<() => void>(() => {});
+  const sessionSavedRef = useRef(false);
+
+  // Surface Firestore sync errors instead of failing silently (quiet when offline), and flush pending writes on exit
   useEffect(() => {
     const onSyncError = (e: Event) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const detail = (e as CustomEvent<string>).detail || 'Cloud sync failed.';
+      if (/offline|timed out/i.test(detail)) return;
       setCloudSyncWarning(`Cloud sync issue: ${detail}`);
     };
     const onSyncOk = () => setCloudSyncWarning(null);
-    const onUnload = () => flushPendingSave();
+    const onOnlineRetry = () => {
+      const uid = currentUserIdRef.current;
+      if (!uid || uid === 'local-operator') return;
+      setCloudSyncWarning(null);
+      loadUserStatsResult(uid).then((cloudRes) => {
+        if (cloudRes.ok) {
+          setUserStats(prev => {
+            const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
+            saveStats(merged, { skipCloud: !localHasMore });
+            return merged;
+          });
+        }
+      });
+      syncPlannerFromCloud(uid).catch(() => {});
+      loadGuardianSyncFromCloud(uid).then((cloud) => {
+        if (!cloud) return;
+        const poolMerge = mergeSharedDistractionPool(cloud.sharedDistractionPool, SHARED_DISTRACTION_LIMIT_MINUTES);
+        setSharedPoolUsedSeconds(poolMerge.usedSeconds);
+        const overrideMerge = mergeYouTubeUsualOverrides(cloud.ytUsualOverrides);
+        if (poolMerge.localWasAhead || overrideMerge.localWasAhead) {
+          saveGuardianSyncToCloud(uid, {
+            sharedDistractionPool: {
+              date: poolMerge.date,
+              usedSeconds: poolMerge.usedSeconds,
+              updatedAt: Date.now(),
+            },
+            ytUsualOverrides: overrideMerge.merged,
+          });
+        }
+      }).catch(() => {});
+    };
+    const onUnload = () => {
+      savePartialFocusRef.current();
+      flushPendingSave();
+    };
     window.addEventListener('zenith-cloud-sync-error', onSyncError);
     window.addEventListener('zenith-cloud-sync-ok', onSyncOk);
+    window.addEventListener('online', onOnlineRetry);
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
     return () => {
       window.removeEventListener('zenith-cloud-sync-error', onSyncError);
       window.removeEventListener('zenith-cloud-sync-ok', onSyncOk);
+      window.removeEventListener('online', onOnlineRetry);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
     };
-  }, []);
+  }, [syncPlannerFromCloud]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -1076,17 +1151,19 @@ const MainApp: React.FC = () => {
       if (stats.userProfile) setCurrentUser(stats.userProfile);
       setUserStats(stats);
 
-      // Non-destructively pull & merge cloud UserStats on authenticated mount
+      // Render local data immediately on frame 1; sync cloud in background only when online
       const uid = stats.userProfile?.id;
-      if (uid && uid !== 'local-operator') {
-        const cloudRes = await loadUserStatsResult(uid);
-        if (cloudRes.ok) {
-          setUserStats(prev => {
-            const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
-            saveStats(merged, { skipCloud: !localHasMore });
-            return merged;
-          });
-        }
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (uid && uid !== 'local-operator' && isOnline) {
+        loadUserStatsResult(uid).then((cloudRes) => {
+          if (cloudRes.ok) {
+            setUserStats(prev => {
+              const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
+              saveStats(merged, { skipCloud: !localHasMore });
+              return merged;
+            });
+          }
+        }).catch(() => {});
       }
 
       // Play human startup greeting once per app launch session
@@ -1148,11 +1225,19 @@ const MainApp: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  // Idle Focus Nudge Watchdog: Fires every 5 minutes when user is in standby
+  const blockingStateRef = useRef(blockingState);
+  useEffect(() => { blockingStateRef.current = blockingState; }, [blockingState]);
+
+  const hasActiveRestRef = useRef<boolean>(false);
+
+  const fireIdleReminderNowRef = useRef<() => void>(() => {});
+
+  // Idle Focus Nudge Watchdog: Fires every 5 minutes when !isActive (including during Rest, strictly isolated from Rest timer/overlay)
   const isActiveRef = useRef(isActive);
   useEffect(() => {
     isActiveRef.current = isActive;
     if (isActive) {
+      pendingIdleReminderRef.current = false;
       // Whenever a session becomes active, refresh the idle marker and clear any open idle nudge
       localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
       setIsIdleAlertOpen(false);
@@ -1160,42 +1245,42 @@ const MainApp: React.FC = () => {
   }, [isActive]);
 
   useEffect(() => {
+    // Flush any deferred 5-minute idle reminder the moment a blocking card clears
+    if (!blockingState && pendingIdleReminderRef.current && !isActiveRef.current) {
+      fireIdleReminderNowRef.current();
+    }
+  }, [blockingState]);
+
+  useEffect(() => {
     // Reset idle start time on app launch so it always waits 5 minutes before nudging
     localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
 
-    const idleCheckInterval = setInterval(() => {
-      // If user is currently focusing, update the timestamp so idle countdown resets
-      if (isActiveRef.current) {
-        localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
-        return;
-      }
-
-      const lastActiveTime = parseInt(localStorage.getItem('zenith_last_active_session_time') || Date.now().toString(), 10);
+    const fireIdleReminder = () => {
       const now = Date.now();
-      const elapsedMs = now - lastActiveTime;
-      const fiveMinutesMs = 5 * 60 * 1000;
+      pendingIdleReminderRef.current = false;
+      // Reset timestamp for next 5 minute interval
+      localStorage.setItem('zenith_last_active_session_time', now.toString());
 
-      if (elapsedMs >= fiveMinutesMs) {
-        // Reset timestamp for next 5 minute interval
-        localStorage.setItem('zenith_last_active_session_time', now.toString());
+      const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
+      console.log(`[Idle Watchdog] 5 minutes idle threshold reached. Triggering idle pop-up modal.`);
 
-        const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
-        console.log(`[Idle Watchdog] 5 minutes idle threshold reached. Triggering idle pop-up modal.`);
+      // 1. Open/re-fire Interactive Pop-up Modal (monotonic seq ensures React re-runs effect even if already open)
+      setIsIdleAlertOpen(true);
+      setIdleAlertSeq(s => s + 1);
 
-        // 1. Open Interactive Pop-up Modal
-        setIsIdleAlertOpen(true);
+      // 2. Play Audio Alert Beep
+      try {
+        playFallbackBeep();
+      } catch (e) {}
 
-        // 2. Play Audio Alert Beep
-        try {
-          playFallbackBeep();
-        } catch (e) {}
-
-        // 3. Electron Native OS Notification & Bring-To-Front (even if user is out of app)
+      // 3. Delay IPC trigger-idle-alert slightly so React creates/shows floatingPopupWindow FIRST
+      window.setTimeout(() => {
         if (typeof window !== 'undefined' && (window as any).electronAPI?.triggerIdleAlert) {
           (window as any).electronAPI.triggerIdleAlert({
             title: '⏳ IDLE PROTOCOL: 5 MINUTES IN STANDBY',
             description: "You've been sitting idle for 5 minutes without an active focus session. Choose a focus session now.",
-            idleMinutes: 5
+            idleMinutes: 5,
+            keepNonIntrusive: hasActiveRestRef.current
           });
         } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
           try {
@@ -1205,6 +1290,7 @@ const MainApp: React.FC = () => {
             });
           } catch (e) {}
         }
+      }, 120);
 
         const currentTasks = userStatsRef.current?.tasks || [];
         const currentScheduled = userStatsRef.current?.scheduledItems || [];
@@ -1273,11 +1359,36 @@ const MainApp: React.FC = () => {
         setAwarenessMessage(missedItem ? `MISSED OBJECTIVE: ${missedItem.title.toUpperCase()}` : "IDLE ALERT: INITIATE FOCUS SESSION");
         setTimeout(() => setAwarenessMessage(null), 6000);
 
-        if (isVoiceOn) {
-          speakZeincy(chosenPrompt);
-        }
+      if (isVoiceOn) {
+        speakZeincy(chosenPrompt);
       }
-    }, 10000); // Check every 10 seconds
+    };
+
+    fireIdleReminderNowRef.current = fireIdleReminder;
+
+    const idleCheckInterval = setInterval(() => {
+      // Only suppress idle nudge when a focus session is actively running (allow during Rest without touching Rest state)
+      if (isActiveRef.current) {
+        pendingIdleReminderRef.current = false;
+        localStorage.setItem('zenith_last_active_session_time', Date.now().toString());
+        return;
+      }
+
+      const lastActiveTime = parseInt(localStorage.getItem('zenith_last_active_session_time') || Date.now().toString(), 10);
+      const now = Date.now();
+      const elapsedMs = now - lastActiveTime;
+      const fiveMinutesMs = 5 * 60 * 1000;
+
+      if (pendingIdleReminderRef.current || elapsedMs >= fiveMinutesMs) {
+        // Never silently drop a 5-minute reminder if a blocking popup is briefly open — defer until it clears!
+        if (blockingStateRef.current !== null) {
+          pendingIdleReminderRef.current = true;
+          console.log('[Idle Watchdog] Deferred 5-min reminder while blocking popup is active.');
+          return;
+        }
+        fireIdleReminder();
+      }
+    }, 5000); // Check every 5 seconds for prompt deferred firing
 
     return () => clearInterval(idleCheckInterval);
   }, []);
@@ -1360,15 +1471,17 @@ const MainApp: React.FC = () => {
     const lastSpeakRef = useRef<number>(0);
 
   const hasExternalPopup = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.showFloatingPopup);
+  const [forceInAppIdlePopup, setForceInAppIdlePopup] = useState(false);
 
-  // Show Guardian & Idle popups outside the main app window when in Electron
+  // Show Guardian & Idle popups outside the main app window when in Electron (with automatic in-app fallback)
   useEffect(() => {
     const api = (window as any).electronAPI;
     if (api?.showFloatingPopup) {
       const savedZoom = parseFloat(localStorage.getItem('zenith_zoom_factor') || '0.69');
       const zoomFactor = Number.isFinite(savedZoom) && savedZoom > 0 ? savedZoom : 0.69;
       if (blockingState) {
-        api.showFloatingPopup({
+        setForceInAppIdlePopup(false);
+        Promise.resolve(api.showFloatingPopup({
           kind: 'blocking',
           isBlackText,
           textSize,
@@ -1378,18 +1491,37 @@ const MainApp: React.FC = () => {
             ...blockingState,
             objectiveTitle: blockingState.objectiveTitle || activeObjectiveTitle,
           },
+        })).catch(() => {
+          api.focusApp?.();
         });
       } else if (isIdleAlertOpen) {
-        api.showFloatingPopup({
+        Promise.resolve(api.showFloatingPopup({
           kind: 'idle',
           isBlackText,
           textSize,
           zoomFactor,
           idleMinutes: 5,
+          seq: idleAlertSeq,
+          keepNonIntrusive: hasActiveRestRef.current,
           pendingTasks: userStats.tasks || [],
           scheduledItems: userStats.scheduledItems || [],
-        });
+        }))
+          .then((res: any) => {
+            if (res === false || res?.ok === false) {
+              console.warn('[App] floatingPopupWindow failed for idle alert — falling back to in-app modal');
+              setForceInAppIdlePopup(true);
+              api.focusApp?.();
+            } else {
+              setForceInAppIdlePopup(false);
+            }
+          })
+          .catch((err: any) => {
+            console.warn('[App] showFloatingPopup threw for idle alert — falling back to in-app modal:', err);
+            setForceInAppIdlePopup(true);
+            api.focusApp?.();
+          });
       } else {
+        setForceInAppIdlePopup(false);
         api.closeFloatingPopup?.();
       }
       return;
@@ -1399,7 +1531,7 @@ const MainApp: React.FC = () => {
       console.log(`[App] DISTRACTION DETECTED: Focusing app for ${blockingState.appName}`);
       api.focusApp();
     }
-  }, [blockingState, isIdleAlertOpen, isBlackText, textSize, hasCompletedAllObjectives, activeObjectiveTitle, userStats.tasks, userStats.scheduledItems]);
+  }, [blockingState, isIdleAlertOpen, idleAlertSeq, isBlackText, textSize, hasCompletedAllObjectives, activeObjectiveTitle, userStats.tasks, userStats.scheduledItems]);
 
   const floatingPopupActionHandlerRef = useRef<(action: any) => void>(() => {});
   floatingPopupActionHandlerRef.current = (action: any) => {
@@ -1407,7 +1539,22 @@ const MainApp: React.FC = () => {
     switch (action.type) {
       case 'blocking-ignore':
       case 'blocking-close':
-        handleIgnore();
+        handleIgnore(false);
+        break;
+      case 'blocking-timeout':
+        handleIgnore(true);
+        if (blockingState?.type === 'LIMIT_REACHED' && blockingState?.isRestLockedByPomodoro) {
+          setActiveTab('home');
+          (window as any).electronAPI?.focusApp?.();
+        }
+        break;
+      case 'blocking-go-to-focus':
+        handleIgnore(false);
+        setActiveTab('home');
+        (window as any).electronAPI?.focusApp?.();
+        break;
+      case 'blocking-speech-done':
+        handleSpeechLockedComplete();
         break;
       case 'blocking-acknowledge':
         acknowledgeYouTube();
@@ -1489,6 +1636,7 @@ const MainApp: React.FC = () => {
   const triggerVerdict = useCallback((verdict: SessionVerdict, suppressVoice: boolean = false) => {
     setIsActive(false);
     setSessionSecondsElapsed(0);
+    sessionSavedRef.current = true;
     const sessionType = (mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK) ? 'BREAK' : 'WORK';
     let trustShift = 0;
 
@@ -1587,6 +1735,14 @@ const MainApp: React.FC = () => {
         }
         return t;
       });
+    }
+
+    // Unlock rest gate ONLY after a real verified >= 25m focus/Pomodoro work session
+    if (verdict === 'VERIFIED' && sessionType === 'WORK' && sessionSecondsElapsed >= 25 * 60) {
+      if (isRestLockedByPomodoro) {
+        unlockRestAfterPomodoro();
+        speakAsJarvis('Pomodoro complete. Rest unlocked.');
+      }
     }
 
     setUserStats(newStats);
@@ -2233,6 +2389,7 @@ const MainApp: React.FC = () => {
     setPauseStartTime(null);
     setSessionSecondsElapsed(0);
     setPresenceSeconds(0);
+    sessionSavedRef.current = false;
     setIsActive(true);
     setIsMinimalView(true);
     setActiveTab('home');
@@ -2368,6 +2525,7 @@ const MainApp: React.FC = () => {
       setPauseStartTime(null);
     } else {
       speakAsJarvis("Sequence initiated.");
+      sessionSavedRef.current = false;
       setSessionSecondsElapsed(0);
       setPresenceSeconds(0);
       if (mode === TimerMode.STOPWATCH) {
@@ -2474,12 +2632,92 @@ const MainApp: React.FC = () => {
     setIsInitiateModalOpen(true);
   }, [isActive, mode, timeLeft, pauseStartTime, pomodoroState, activeTaskId, findTodayDeepFocusPlanItem, startTimerSession]);
 
+  const savePartialFocusIfEligible = useCallback((elapsedSeconds: number, taskId: string | null) => {
+    const isBreak = mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK;
+    if (isBreak || sessionSavedRef.current || elapsedSeconds < 30 * 60) return false;
+    sessionSavedRef.current = true;
+
+    const current = userStatsRef.current;
+    const dateStr = getLocalDateString();
+    const plannedDuration = sessionStartTimeLeft || DEFAULT_WORK_TIME;
+    const integrityScore = Math.floor((presenceSeconds / (elapsedSeconds || 1)) * 100);
+    const fss = calculateFSS(integrityScore, elapsedSeconds, plannedDuration, 0, true, 'PARTIAL');
+    const sessionRank = calculateSessionRank(fss);
+
+    const partialSession: FocusSession = {
+      id: Math.random().toString(36).slice(2, 11),
+      timestamp: Date.now(),
+      duration: elapsedSeconds,
+      date: dateStr,
+      taskId: taskId || undefined,
+      verdict: 'PARTIAL',
+      integrityScore,
+      tabViolations,
+      plannedDuration,
+      fss,
+      sessionRank,
+      recoveryEvents: 0,
+      isEarlyExit: true,
+      type: 'WORK',
+    };
+
+    const updatedSessions = [...(current.sessions || []), partialSession];
+    const todaySeconds = updatedSessions
+      .filter(s => s.date === dateStr && s.verdict !== 'INVALID')
+      .reduce((acc, s) => acc + s.duration, 0);
+    const metDaily = todaySeconds >= current.dailyGoalSeconds;
+    const xpEarned = calculateSessionXP(elapsedSeconds, metDaily, {
+      isVisionEnabled,
+      streak: current.streak,
+      isPartial: true,
+    });
+    const fcr = calculateFCR(updatedSessions);
+    const rankLevel = getUserRankLevel(fcr);
+    const nextXp = Math.min(MAX_XP, (current.xp || 0) + xpEarned);
+    const nextRank = determineRank(nextXp);
+    const nextTotal = (current.totalFocusSeconds || 0) + elapsedSeconds;
+
+    const nextTasks = taskId
+      ? (current.tasks || []).map(t =>
+          t.id === taskId
+            ? { ...t, totalTimeSpent: (t.totalTimeSpent || 0) + elapsedSeconds, completed: false }
+            : t
+        )
+      : current.tasks;
+
+    const nextStats: UserStats = {
+      ...current,
+      sessions: updatedSessions,
+      tasks: nextTasks,
+      totalFocusSeconds: nextTotal,
+      fcr,
+      rankLevel,
+      xp: nextXp,
+      rank: nextRank,
+      lastRankChangeTotalSeconds: nextRank !== current.rank ? nextTotal : current.lastRankChangeTotalSeconds,
+    };
+
+    userStatsRef.current = nextStats;
+    setUserStats(nextStats);
+    saveStats(nextStats);
+    flushPendingSave();
+    return true;
+  }, [mode, pomodoroState, sessionStartTimeLeft, presenceSeconds, tabViolations, isVisionEnabled]);
+
+  useEffect(() => {
+    savePartialFocusRef.current = () => {
+      savePartialFocusIfEligible(sessionTimerRef.current, activeTaskId);
+    };
+  }, [savePartialFocusIfEligible, activeTaskId]);
+
   const handleReset = useCallback((targetMode?: TimerMode) => {
+    savePartialFocusIfEligible(sessionTimerRef.current, activeTaskId);
     const activeMode = targetMode || mode;
     setIsActive(false);
     setPauseStartTime(null);
     setSessionSecondsElapsed(0);
     setPresenceSeconds(0);
+    sessionSavedRef.current = false;
     clearObjectiveState();
     wasAutoPausedRef.current = false;
     if (activeMode === TimerMode.POMODORO) {
@@ -2493,7 +2731,7 @@ const MainApp: React.FC = () => {
       setSessionStartTimeLeft(0);
     }
     speakAsJarvis("Engine reset.");
-  }, [mode, customDuration, clearObjectiveState, speakAsJarvis]);
+  }, [mode, customDuration, clearObjectiveState, speakAsJarvis, savePartialFocusIfEligible, activeTaskId]);
 
   // Remote Timer Commands (from Floating Mini Timer Box)
   useEffect(() => {
@@ -2721,6 +2959,7 @@ const MainApp: React.FC = () => {
       setPomodoroState(PomodoroState.WORK);
     }
     const secs = minutes * 60;
+    sessionSavedRef.current = false;
     setTimeLeft(secs);
     setSessionStartTimeLeft(secs);
     setIsActive(true);
@@ -2730,6 +2969,7 @@ const MainApp: React.FC = () => {
   };
 
   const handleEndSession = () => {
+    savePartialFocusIfEligible(sessionTimerRef.current, activeTaskId);
     setIsActive(false);
     setPauseStartTime(null);
     clearObjectiveState();
@@ -2746,6 +2986,7 @@ const MainApp: React.FC = () => {
     }
     setSessionSecondsElapsed(0);
     setPresenceSeconds(0);
+    sessionSavedRef.current = false;
     setShowVerdictCard(null);
     speakAsJarvis("Session ended. Focus protocols offline.");
   };
@@ -2828,23 +3069,38 @@ const MainApp: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [activeTaskId, isActive, timeLeft, sessionStartTimeLeft, mode, pomodoroState, objectiveTargetSeconds, accumulatedSeconds]);
 
-  // Auto-detect low-memory / low-core laptops (e.g. 2GB RAM) for Lite Mode
-  const isLiteMode = React.useMemo(() => {
-    const manual = localStorage.getItem('zenith_lite_mode');
-    if (manual === 'true') return true;
-    if (manual === 'false') return false;
-    const mem = (navigator as any).deviceMemory;
-    const cores = navigator.hardwareConcurrency;
-    return (typeof mem === 'number' && mem <= 4) || (typeof cores === 'number' && cores <= 2);
-  }, []);
-
   useEffect(() => {
     document.body.classList.toggle('lite-mode', isLiteMode);
   }, [isLiteMode]);
 
+  useEffect(() => {
+    applyAccentTheme(accentTheme);
+  }, [accentTheme]);
+
+  useEffect(() => {
+    applyGlassVariables(glassLevel, isBlackText);
+  }, [glassLevel, isBlackText]);
+
+  useEffect(() => {
+    const handleThemeStorage = (e: StorageEvent) => {
+      if (e.key === ACCENT_THEME_STORAGE_KEY) {
+        const next = getAccentTheme();
+        setAccentThemeState(next);
+        applyAccentTheme(next);
+      } else if (e.key === GLASS_LEVEL_STORAGE_KEY) {
+        setGlassLevel(getSavedGlassLevel());
+      } else if (e.key === LITE_MODE_STORAGE_KEY) {
+        setLiteModeInfo(getEffectiveLiteMode());
+      }
+    };
+    window.addEventListener('storage', handleThemeStorage);
+    return () => window.removeEventListener('storage', handleThemeStorage);
+  }, []);
+
 
   // Sync distraction remaining-time pill to the always-on-top desktop overlay
   useEffect(() => {
+    hasActiveRestRef.current = Boolean(activeEmergencyGrant && activeEmergencyGrant.remainingSeconds > 0);
     window.electronAPI?.updateEmergencyOverlay?.(activeEmergencyGrant);
   }, [activeEmergencyGrant]);
 
@@ -2872,8 +3128,17 @@ const MainApp: React.FC = () => {
             isLight={isBlackText}
             onLogin={async (user) => {
               if (user.id && user.id !== 'local-operator') {
-                setIsHydratingCloud(true);
+                const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+                const localIsEmpty =
+                  !userStatsRef.current.onboardingComplete &&
+                  (userStatsRef.current.sessions?.length || 0) === 0;
+                if (isOnline && localIsEmpty) setIsHydratingCloud(true);
                 setCurrentUser(user);
+                if (!isOnline) {
+                  setUserStats(prev => ({ ...prev, userProfile: user }));
+                  setIsHydratingCloud(false);
+                  return;
+                }
                 try {
                   const [cloudRes] = await Promise.all([
                     loadUserStatsResult(user.id),
@@ -2882,7 +3147,9 @@ const MainApp: React.FC = () => {
                   if (!cloudRes.ok) {
                     // Never overwrite cloud or wipe local stats when cloud read fails
                     setUserStats(prev => ({ ...prev, userProfile: user }));
-                    setCloudSyncWarning(`Cloud load failed: ${cloudRes.error || 'offline'}`);
+                    if (cloudRes.error && !/offline|timed out/i.test(cloudRes.error)) {
+                      setCloudSyncWarning(`Cloud load failed: ${cloudRes.error}`);
+                    }
                     return;
                   }
                   setUserStats(prev => {
@@ -2926,7 +3193,7 @@ const MainApp: React.FC = () => {
     <>
     {showSplash && <SplashIntro isLight={isBlackText} onFinish={() => setShowSplash(false)} />}
     <MotionConfig reducedMotion={isLiteMode ? 'always' : 'user'}>
-    <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#050505] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
+    <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#09090b] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
 
 
       <React.Suspense fallback={null}>
@@ -2959,14 +3226,30 @@ const MainApp: React.FC = () => {
             appLimit={blockingState.appLimit}
             appUsed={blockingState.appUsed}
             isQuotaExhausted={blockingState.isQuotaExhausted}
+            isRestLockedByPomodoro={blockingState.isRestLockedByPomodoro}
+            canExtend={blockingState.canExtend}
             dailyGoalMet={blockingState.dailyGoalMet}
+            isFocusSessionActive={blockingState.isFocusSessionActive}
             hasCompletedAllObjectives={hasCompletedAllObjectives}
-            onIgnore={handleIgnore}
+            onIgnore={() => handleIgnore(false)}
             onStartFocus={() => {
               setBlockingState(null);
               handleInitiateOrSuspend();
             }}
-            onClose={handleIgnore}
+            onGoToFocusTimer={() => {
+              handleIgnore(false);
+              setActiveTab('home');
+              (window as any).electronAPI?.focusApp?.();
+            }}
+            onClose={() => handleIgnore(false)}
+            onAutoTimeout={() => {
+              handleIgnore(true);
+              if (blockingState?.type === 'LIMIT_REACHED' && blockingState?.isRestLockedByPomodoro) {
+                setActiveTab('home');
+                (window as any).electronAPI?.focusApp?.();
+              }
+            }}
+            onSpeechDone={handleSpeechLockedComplete}
             onAcknowledge={acknowledgeYouTube}
             onGrantAccess={(name, minutes, reason) => {
               grantAccess(name, minutes, reason, blockingState.processId);
@@ -3055,6 +3338,7 @@ const MainApp: React.FC = () => {
             animate={{ opacity: isMinimalView ? bgOpacity : (bgScope === 'all' ? bgOpacity : bgOpacity * 0.7) }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.5 }}
+            style={{ transform: 'translateZ(0)', backfaceVisibility: 'hidden' }}
             className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none select-none"
           />
         )}
@@ -3585,6 +3869,11 @@ const MainApp: React.FC = () => {
                 onGlassLevelChange={handleGlassLevelChange}
                 textColorMode={textColorMode}
                 onSetTextColorMode={handleSetTextColorMode}
+                accentTheme={accentTheme}
+                onAccentThemeChange={handleAccentThemeChange}
+                isLiteMode={isLiteMode}
+                autoLiteDetected={liteModeInfo.autoDetected}
+                onToggleLiteMode={handleToggleLiteMode}
                 timerSize={timerSize}
                 onTimerSizeChange={handleTimerSizeChange}
                 timerFont={timerFont}
@@ -3667,6 +3956,7 @@ const MainApp: React.FC = () => {
                   saveStats(next);
                 }}
                 onNavigateToScheduler={() => setActiveTab('scheduler')}
+                onSwitchToFocus={() => setActiveTab('home')}
               />
             </React.Suspense>
           </div>
@@ -3770,6 +4060,78 @@ const MainApp: React.FC = () => {
         {activeScheduleAlert && (
           <ScheduleAlertModal
             item={activeScheduleAlert}
+            isFocusing={isFocusSessionActive}
+            activeObjectiveTitle={activeObjectiveTitle || 'Current Focus'}
+            elapsedSeconds={sessionSecondsElapsed}
+            onSnooze={(item, minutes = 15) => {
+              setActiveScheduleAlert(null);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              const snoozeMs = Date.now() + minutes * 60 * 1000;
+              const snoozeDate = new Date(snoozeMs);
+              const pad = (n: number) => String(n).padStart(2, '0');
+              const datePart = getLocalDateString(snoozeDate);
+              const timeFormatted = snoozeDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const snoozedId = `snooze-${item.id}-${snoozeMs}`;
+              alertedIdsRef.current.delete(snoozedId);
+              const snoozedItem: ScheduledItem = {
+                ...item,
+                id: snoozedId,
+                targetDateTime: `${datePart}T${pad(snoozeDate.getHours())}:${pad(snoozeDate.getMinutes())}:00`,
+                dateFormatted: datePart,
+                timeFormatted,
+                alerted: false,
+                completed: false,
+                createdAt: Date.now(),
+              };
+              setUserStats(prev => {
+                const next = { ...prev, scheduledItems: [...(prev.scheduledItems || []), snoozedItem] };
+                saveStats(next);
+                return next;
+              });
+            }}
+            onSaveAndSwitch={(item) => {
+              savePartialFocusIfEligible(sessionTimerRef.current, activeTaskId);
+              setActiveScheduleAlert(null);
+              if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
+                (window as any).electronAPI.setAlwaysOnTop(false);
+              }
+              if (item.title) {
+                const existingTask = userStatsRef.current.tasks.find(t => t.title.toLowerCase() === item.title.toLowerCase() && !t.completed);
+                if (existingTask) {
+                  setActiveTaskId(existingTask.id);
+                } else {
+                  const newTask: Task = {
+                    id: Date.now().toString(),
+                    title: item.title,
+                    completed: false,
+                    isRepeating: false,
+                    priority: 'high',
+                    totalTimeSpent: 0,
+                    color: '#FF5B1F',
+                    status: 'in-progress',
+                    subtasks: [],
+                    tags: ['Scheduled'],
+                    category: 'objective'
+                  };
+                  handleAddTask(newTask);
+                  setActiveTaskId(newTask.id);
+                }
+              }
+              const secs = (item.durationMinutes || 45) * 60;
+              sessionSavedRef.current = false;
+              setSessionSecondsElapsed(0);
+              setPresenceSeconds(0);
+              setTabViolations(0);
+              setCustomDuration(secs);
+              setTimeLeft(secs);
+              setSessionStartTimeLeft(secs);
+              setMode(TimerMode.TIMER);
+              setPomodoroState(PomodoroState.WORK);
+              setIsActive(true);
+              setActiveTab('home');
+            }}
             onStartNow={(item) => {
               setActiveScheduleAlert(null);
               if (typeof window !== 'undefined' && (window as any).electronAPI?.setAlwaysOnTop) {
@@ -3798,6 +4160,9 @@ const MainApp: React.FC = () => {
                   setActiveTaskId(newTask.id);
                 }
               }
+              sessionSavedRef.current = false;
+              setSessionSecondsElapsed(0);
+              setPresenceSeconds(0);
               if (item.durationMinutes) {
                 const secs = item.durationMinutes * 60;
                 setCustomDuration(secs);
@@ -3817,7 +4182,7 @@ const MainApp: React.FC = () => {
           />
         )}
 
-        {!hasExternalPopup && isIdleAlertOpen && (
+        {(!hasExternalPopup || forceInAppIdlePopup) && isIdleAlertOpen && (
           <IdleSessionModal
             isOpen={isIdleAlertOpen}
             idleMinutes={5}
@@ -4067,10 +4432,12 @@ const MainApp: React.FC = () => {
                       return next;
                     });
                   }
+                  savePartialFocusIfEligible(sessionTimerRef.current, activeTaskId);
                   setIsActive(false);
                   setPauseStartTime(null);
                   setSessionSecondsElapsed(0);
                   setPresenceSeconds(0);
+                  sessionSavedRef.current = false;
                   clearObjectiveState();
                   setShowCommitmentViolation(false);
                   setTimeLeft(DEFAULT_WORK_TIME);

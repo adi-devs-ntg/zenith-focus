@@ -3,9 +3,19 @@
 @tailwind utilities;
 
 html, body {
-    background-color: transparent !important;
+    background-color: #09090b;
     margin: 0;
     padding: 0;
+}
+
+html.black-text-mode,
+html.black-text-mode body {
+    background-color: #f4f4f5;
+}
+
+html.transparent-window,
+html.transparent-window body {
+    background-color: transparent !important;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -54,8 +64,8 @@ html, body {
     box-shadow: inset 0 0 8px rgba(255, 255, 255, 0.15), 0 0 8px rgba(255, 255, 255, 0.2);
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:active {
-    background: rgba(255, 91, 31, 0.55);
-    border-color: rgba(255, 91, 31, 0.55);
+    background: rgb(var(--accent-rgb) / 0.55);
+    border-color: rgb(var(--accent-rgb) / 0.55);
 }
 
 /* Omen Blueprint Styles */
@@ -157,16 +167,14 @@ body.text-size-xl { --text-scale: 1.3; --popup-scale: 1.3; }
     color: rgba(9, 9, 11, 0.55) !important;
 }
 
-/* Glassmorphism: Outer cards, headers, containers (frosted, translucent, low opacity) */
+/* Glassmorphism: Outer cards, headers, containers (let CSS variables & .glass-panel control blur cleanly) */
 .black-text-mode .bg-white\/\[0\.02\],
 .black-text-mode .bg-white\/\[0\.03\],
 .black-text-mode .bg-white\/\[0\.05\],
 .black-text-mode .bg-white\/\[0\.06\],
 .black-text-mode .bg-white\/5,
 .black-text-mode .bg-white\/10 {
-    background-color: rgba(255, 255, 255, 0.22) !important;
-    backdrop-filter: blur(24px) saturate(160%) !important;
-    -webkit-backdrop-filter: blur(24px) saturate(160%) !important;
+    background-color: rgba(255, 255, 255, 0.28) !important;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.04) !important;
 }
 
@@ -249,10 +257,14 @@ body.text-size-xl { --text-scale: 1.3; --popup-scale: 1.3; }
 .black-text-mode .text-blue-500 { color: #2563eb !important; }
 .black-text-mode .text-cyan-400 { color: #0891b2 !important; }
 .black-text-mode .text-yellow-400 { color: #d97706 !important; }
-.black-text-mode .text-orange-500 { color: #ea580c !important; }
+.black-text-mode .text-orange-500 { color: var(--accent-text) !important; }
 .black-text-mode .text-red-500,
 .black-text-mode .text-red-600,
 .black-text-mode .text-rose-400 { color: #e11d48 !important; }
+.black-text-mode .text-rose-300,
+.black-text-mode .text-rose-200 { color: #be123c !important; }
+.black-text-mode .bg-rose-500\/10,
+.black-text-mode .bg-rose-500\/15 { background-color: rgba(244, 63, 94, 0.12) !important; }
 .black-text-mode .text-neon { color: #65a30d !important; }
 .black-text-mode .text-\[\#a3e635\] { color: #65a30d !important; }
 .black-text-mode .text-\[\#ccff00\] { color: #65a30d !important; }
@@ -308,50 +320,207 @@ body .preserve-case-scope .normal-case {
     text-transform: none;
 }
 
-/* --- Unified Pop-up Card Design Tokens (Ember Orange Dark & Light Themes) --- */
-:root {
-    --ember-primary: #FF5B1F;
-    --ember-hover: #FF7138;
-    --ember-soft: #FF9B6A;
-    --ember-glow: rgba(255, 91, 31, 0.35);
-    --popup-backdrop: rgba(8, 6, 5, 0.72);
-    --popup-bg: #120e0c;
+/* --- Global Accent Token System (Single Source of Truth) --- */
+:root,
+html[data-accent="orange"] {
+    --accent-rgb: 255 91 31;
+    --accent: #FF5B1F;
+    --accent-hover: #FF7138;
+    --accent-soft: #FF9B6A;
+    --accent-text: #FF7A45;
+    --accent-on: #FFFFFF;
+    --accent-glow: rgb(var(--accent-rgb) / 0.35);
+    --accent-border: rgb(var(--accent-rgb) / 0.32);
+    --accent-tint: rgb(var(--accent-rgb) / 0.14);
+    --accent-grad-from: #FF5B1F;
+    --accent-grad-to: #FF9B6A;
+
+    /* Default glass variables (overridden dynamically by applyGlassVariables) */
+    --glass-bg: rgba(14, 14, 16, 0.46);
+    --glass-card-bg: rgba(255, 255, 255, 0.07);
+    --glass-blur: 16px;
+    --glass-sat: 150%;
+    --glass-border: rgba(255, 255, 255, 0.11);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), var(--glass-highlight);
+
+    /* Unified Pop-up & Ember aliases */
+    --ember-primary: var(--accent);
+    --ember-hover: var(--accent-hover);
+    --ember-soft: var(--accent-soft);
+    --ember-glow: var(--accent-glow);
+    --popup-backdrop: rgba(8, 8, 10, 0.72);
+    --popup-bg: #111114;
     --popup-surface: rgba(255, 255, 255, 0.045);
-    --popup-surface-hover: rgba(255, 91, 31, 0.12);
-    --popup-border: rgba(255, 91, 31, 0.18);
+    --popup-surface-hover: rgb(var(--accent-rgb) / 0.12);
+    --popup-border: rgb(var(--accent-rgb) / 0.22);
     --popup-text: #f4f4f5;
-    --popup-muted: #a8a29e;
-    --popup-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 40px rgba(255, 91, 31, 0.08);
+    --popup-muted: #a1a1aa;
+    --popup-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 36px rgb(var(--accent-rgb) / 0.10);
 }
 
+html[data-accent="orange"].black-text-mode,
+html[data-accent="orange"] .black-text-mode,
 .black-text-mode {
+    --accent-text: #EA580C;
     --popup-backdrop: rgba(244, 244, 245, 0.74);
     --popup-bg: #ffffff;
     --popup-surface: rgba(9, 9, 11, 0.04);
-    --popup-surface-hover: rgba(255, 91, 31, 0.1);
-    --popup-border: rgba(255, 91, 31, 0.22);
+    --popup-surface-hover: rgb(var(--accent-rgb) / 0.10);
+    --popup-border: rgb(var(--accent-rgb) / 0.24);
     --popup-text: #09090b;
     --popup-muted: #52525b;
     --popup-shadow: 0 24px 64px rgba(0, 0, 0, 0.14);
 }
 
-/* Shared Ember-Orange Atmospheric Overlay (Dashboard & Timer) */
+/* Monochrome (Black & White) */
+html[data-accent="mono"] {
+    --accent-rgb: 255 255 255;
+    --accent: #FFFFFF;
+    --accent-hover: #E4E4E7;
+    --accent-soft: #A1A1AA;
+    --accent-text: #F4F4F5;
+    --accent-on: #09090B;
+    --accent-glow: rgb(255 255 255 / 0.22);
+    --accent-border: rgb(255 255 255 / 0.28);
+    --accent-tint: rgb(255 255 255 / 0.12);
+    --accent-grad-from: #FFFFFF;
+    --accent-grad-to: #D4D4D8;
+    --popup-border: rgba(255, 255, 255, 0.18);
+    --popup-surface-hover: rgba(255, 255, 255, 0.10);
+    --popup-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 24px rgba(255, 255, 255, 0.06);
+}
+
+html[data-accent="mono"].black-text-mode,
+html[data-accent="mono"] .black-text-mode {
+    --accent-rgb: 9 9 11;
+    --accent: #09090B;
+    --accent-hover: #27272A;
+    --accent-soft: #52525B;
+    --accent-text: #09090B;
+    --accent-on: #FFFFFF;
+    --accent-glow: rgb(9 9 11 / 0.18);
+    --accent-border: rgb(9 9 11 / 0.24);
+    --accent-tint: rgb(9 9 11 / 0.08);
+    --accent-grad-from: #09090B;
+    --accent-grad-to: #52525B;
+    --popup-border: rgba(9, 9, 11, 0.16);
+    --popup-surface-hover: rgba(9, 9, 11, 0.06);
+    --popup-shadow: 0 24px 64px rgba(0, 0, 0, 0.14);
+}
+
+/* Emerald Green */
+html[data-accent="green"] {
+    --accent-rgb: 5 150 105;
+    --accent: #059669;
+    --accent-hover: #10B981;
+    --accent-soft: #6EE7B7;
+    --accent-text: #34D399;
+    --accent-on: #FFFFFF;
+    --accent-glow: rgb(var(--accent-rgb) / 0.35);
+    --accent-border: rgb(var(--accent-rgb) / 0.35);
+    --accent-tint: rgb(var(--accent-rgb) / 0.14);
+    --accent-grad-from: #059669;
+    --accent-grad-to: #6EE7B7;
+}
+html[data-accent="green"].black-text-mode,
+html[data-accent="green"] .black-text-mode {
+    --accent-text: #047857;
+}
+
+/* Crimson Red */
+html[data-accent="red"] {
+    --accent-rgb: 220 38 38;
+    --accent: #DC2626;
+    --accent-hover: #EF4444;
+    --accent-soft: #FCA5A5;
+    --accent-text: #F87171;
+    --accent-on: #FFFFFF;
+    --accent-glow: rgb(var(--accent-rgb) / 0.35);
+    --accent-border: rgb(var(--accent-rgb) / 0.35);
+    --accent-tint: rgb(var(--accent-rgb) / 0.14);
+    --accent-grad-from: #DC2626;
+    --accent-grad-to: #FCA5A5;
+}
+html[data-accent="red"].black-text-mode,
+html[data-accent="red"] .black-text-mode {
+    --accent-text: #B91C1C;
+}
+
+/* Electric Blue */
+html[data-accent="blue"] {
+    --accent-rgb: 37 99 235;
+    --accent: #2563EB;
+    --accent-hover: #3B82F6;
+    --accent-soft: #93C5FD;
+    --accent-text: #60A5FA;
+    --accent-on: #FFFFFF;
+    --accent-glow: rgb(var(--accent-rgb) / 0.35);
+    --accent-border: rgb(var(--accent-rgb) / 0.35);
+    --accent-tint: rgb(var(--accent-rgb) / 0.14);
+    --accent-grad-from: #2563EB;
+    --accent-grad-to: #93C5FD;
+}
+html[data-accent="blue"].black-text-mode,
+html[data-accent="blue"] .black-text-mode {
+    --accent-text: #1D4ED8;
+}
+
+/* Reusable neutral frosted Glassmorphism surface */
+.glass-panel {
+    background-color: var(--glass-bg) !important;
+    border-color: var(--glass-border) !important;
+    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat)) !important;
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat)) !important;
+    box-shadow: var(--glass-shadow) !important;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+}
+
+/* Shared Accent Atmospheric Overlay (Dashboard & Timer) */
 .ember-atmosphere {
     background-image:
-        radial-gradient(rgba(255, 91, 31, 0.28) 1px, transparent 1px),
-        radial-gradient(ellipse at top left, rgba(255, 91, 31, 0.22), transparent 52%),
-        radial-gradient(ellipse at bottom right, rgba(255, 91, 31, 0.12), transparent 55%);
+        radial-gradient(rgb(var(--accent-rgb) / 0.24) 1px, transparent 1px),
+        radial-gradient(ellipse at top left, rgb(var(--accent-rgb) / 0.19), transparent 52%),
+        radial-gradient(ellipse at bottom right, rgb(var(--accent-rgb) / 0.10), transparent 55%);
     background-size: 34px 34px, 100% 100%, 100% 100%;
 }
 
-/* Global Ember-Orange Accent Unification (remaps legacy lime utilities to dashboard ember palette) */
+/* Global Accent Unification (remaps legacy lime & hardcoded ember orange utilities to var(--accent*)) */
 .text-\[\#a3e635\],
 .text-\[\#ccff00\],
 .text-lime-300,
 .text-lime-400,
 .text-lime-500,
-.text-neon {
-    color: #FF6E38 !important;
+.text-neon,
+.text-\[\#FF5B1F\],
+.text-\[\#ff5b1f\],
+.text-\[\#FF6E38\],
+.text-\[\#FF7138\],
+.text-\[\#FF7A45\],
+.text-\[\#FF8A5B\],
+.text-\[\#FF9B6A\],
+.text-\[\#E0480D\],
+.text-\[\#C2410C\],
+.text-orange-400,
+.text-orange-500,
+.text-orange-600,
+.text-orange-700,
+.text-orange-600\/70,
+.text-orange-600\/80,
+.group:hover .group-hover\:text-orange-600 {
+    color: var(--accent-text) !important;
+}
+
+.hover\:text-\[\#FF5B1F\]:hover,
+.hover\:text-\[\#FF7138\]:hover,
+.hover\:text-\[\#FF7A45\]:hover,
+.hover\:text-\[\#FF8A5B\]:hover,
+.hover\:text-\[\#a3e635\]:hover,
+.hover\:text-\[\#ccff00\]:hover,
+.hover\:text-orange-600:hover,
+.hover\:text-orange-700:hover {
+    color: var(--accent-text) !important;
 }
 
 .bg-\[\#a3e635\],
@@ -360,9 +529,52 @@ body .preserve-case-scope .normal-case {
 .bg-\[\#bbf451\],
 .bg-lime-400,
 .bg-lime-500,
-.bg-neon {
-    background-color: #FF5B1F !important;
-    color: #ffffff !important;
+.bg-neon,
+.bg-\[\#FF5B1F\],
+.bg-\[\#ff5b1f\],
+.bg-\[\#FF6E38\],
+.bg-\[\#FF7138\],
+.bg-\[\#FF7A45\],
+.bg-orange-600 {
+    background-color: var(--accent) !important;
+    color: var(--accent-on) !important;
+}
+
+.bg-orange-400\/50 {
+    background-color: rgb(var(--accent-rgb) / 0.45) !important;
+}
+
+.bg-orange-500\/75 {
+    background-color: rgb(var(--accent-rgb) / 0.72) !important;
+}
+
+.bg-\[\#FF5B1F\] *,
+.bg-\[\#ff5b1f\] *,
+.bg-\[\#FF6E38\] *,
+.bg-\[\#FF7138\] *,
+.bg-neon * {
+    color: inherit;
+}
+
+.hover\:bg-\[\#FF5B1F\]:hover,
+.hover\:bg-\[\#FF7138\]:hover,
+.hover\:bg-\[\#ff7138\]:hover,
+.hover\:bg-\[\#FF6E38\]:hover,
+.hover\:bg-\[\#bbf451\]:hover,
+.hover\:bg-\[\#b8f259\]:hover,
+.hover\:bg-\[\#ccff00\]:hover {
+    background-color: var(--accent-hover) !important;
+    color: var(--accent-on) !important;
+}
+
+/* Tinted translucent accent backgrounds */
+.bg-\[\#FF5B1F\]\/5,
+.bg-\[\#FF5B1F\]\/\[0\.05\],
+.bg-\[\#FF5B1F\]\/\[0\.06\],
+.bg-\[\#FF5B1F\]\/\[0\.07\],
+.bg-\[\#FF5B1F\]\/\[0\.08\],
+.bg-\[\#FF5B1F\]\/\[0\.09\] {
+    background-color: rgb(var(--accent-rgb) / 0.08) !important;
 }
 
 .bg-\[\#a3e635\]\/5,
@@ -375,63 +587,159 @@ body .preserve-case-scope .normal-case {
 .bg-lime-400\/10,
 .bg-lime-500\/10,
 .bg-neon\/5,
-.bg-neon\/10 {
-    background-color: rgba(255, 91, 31, 0.14) !important;
+.bg-neon\/10,
+.bg-\[\#FF5B1F\]\/10,
+.bg-\[\#FF5B1F\]\/12,
+.bg-\[\#FF5B1F\]\/15,
+.bg-orange-500\/10,
+.bg-orange-500\/15 {
+    background-color: rgb(var(--accent-rgb) / 0.14) !important;
 }
 
+.bg-\[\#FF5B1F\]\/20,
+.bg-\[\#FF5B1F\]\/25,
+.bg-\[\#FF5B1F\]\/30,
+.bg-\[\#FF5B1F\]\/40 {
+    background-color: rgb(var(--accent-rgb) / 0.22) !important;
+}
+
+.hover\:bg-\[\#FF5B1F\]\/\[0\.11\]:hover,
+.hover\:bg-\[\#FF5B1F\]\/\[0\.13\]:hover,
+.hover\:bg-\[\#FF5B1F\]\/15:hover,
+.hover\:bg-\[\#FF5B1F\]\/20:hover,
+.hover\:bg-\[\#FF5B1F\]\/25:hover,
+.hover\:bg-\[\#FF5B1F\]\/30:hover,
+.hover\:bg-orange-500\/10:hover,
+.hover\:bg-orange-500\/15:hover {
+    background-color: rgb(var(--accent-rgb) / 0.20) !important;
+}
+
+/* Accent borders & rings */
 .border-\[\#a3e635\],
+.border-\[\#ccff00\],
+.border-\[\#FF5B1F\],
+.border-\[\#ff5b1f\],
+.border-\[\#FF7138\],
+.border-orange-600 {
+    border-color: var(--accent) !important;
+}
+
+.border-b-\[\#FF5B1F\] {
+    border-bottom-color: var(--accent) !important;
+}
+
 .border-\[\#a3e635\]\/20,
 .border-\[\#a3e635\]\/30,
 .border-\[\#a3e635\]\/40,
 .border-\[\#a3e635\]\/50,
-.border-\[\#ccff00\],
 .border-\[\#ccff00\]\/30,
 .border-lime-400\/30,
 .border-lime-500\/30,
 .border-neon\/20,
-.border-neon\/30 {
-    border-color: rgba(255, 91, 31, 0.38) !important;
+.border-neon\/30,
+.border-\[\#FF5B1F\]\/20,
+.border-\[\#FF5B1F\]\/25,
+.border-\[\#FF5B1F\]\/30,
+.border-\[\#FF5B1F\]\/35,
+.border-\[\#FF5B1F\]\/40,
+.border-\[\#FF5B1F\]\/45,
+.border-\[\#FF5B1F\]\/50,
+.border-\[\#FF5B1F\]\/60,
+.border-orange-500\/20,
+.border-orange-500\/25,
+.border-orange-500\/30,
+.border-orange-500\/40 {
+    border-color: var(--accent-border) !important;
 }
 
+.hover\:border-\[\#FF5B1F\]:hover,
+.hover\:border-\[\#FF5B1F\]\/40:hover,
+.hover\:border-\[\#FF5B1F\]\/45:hover,
+.hover\:border-\[\#FF5B1F\]\/50:hover,
+.hover\:border-\[\#FF5B1F\]\/60:hover,
+.hover\:border-orange-500:hover,
+.focus\:border-\[\#FF5B1F\]:focus,
+.focus\:border-\[\#FF5B1F\]\/50:focus,
+.focus\:border-\[\#FF5B1F\]\/60:focus,
+.focus\:border-\[\#FF5B1F\]\/65:focus,
 .focus\:border-\[\#a3e635\]:focus,
 .focus\:border-\[\#a3e635\]\/50:focus,
 .focus\:border-\[\#a3e635\]\/60:focus,
 .focus\:border-neon:focus {
-    border-color: rgba(255, 91, 31, 0.65) !important;
+    border-color: rgb(var(--accent-rgb) / 0.65) !important;
 }
 
-.hover\:bg-\[\#bbf451\]:hover,
-.hover\:bg-\[\#b8f259\]:hover,
-.hover\:bg-\[\#ccff00\]:hover {
-    background-color: #FF7138 !important;
+[class*="ring-[#FF5B1F]"],
+[class*="ring-[#ff5b1f]"],
+[class*="ring-orange-"] {
+    --tw-ring-color: rgb(var(--accent-rgb) / 0.30) !important;
 }
 
-.hover\:text-\[\#a3e635\]:hover,
-.hover\:text-\[\#ccff00\]:hover {
-    color: #FF8A5B !important;
+/* Accent gradients */
+.from-\[\#FF5B1F\],
+.from-\[\#ff5b1f\],
+.from-\[\#FF6E38\],
+.from-\[\#FF7138\],
+.from-\[\#FF8A5B\],
+.from-\[\#FF9B6A\] {
+    --tw-gradient-from: var(--accent-grad-from) var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(var(--accent-rgb) / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
 }
 
-.accent-\[\#a3e635\] {
-    accent-color: #FF5B1F !important;
+.via-\[\#FF7138\],
+.via-\[\#FF5B1F\] {
+    --tw-gradient-to: rgb(var(--accent-rgb) / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--accent) var(--tw-gradient-via-position), var(--tw-gradient-to) !important;
 }
 
-.shadow-\[0_0_15px_rgba\(163\,230\,53\,0\.3\)\],
-.shadow-\[0_0_20px_rgba\(163\,230\,53\,0\.22\)\],
-.shadow-\[0_0_10px_rgba\(163\,230\,53\,0\.1\)\] {
-    box-shadow: 0 0 20px rgba(255, 91, 31, 0.35) !important;
+.to-\[\#FF5B1F\],
+.to-\[\#FF7138\],
+.to-\[\#FF8A5B\],
+.to-\[\#FF9E6D\],
+.to-\[\#FF9B6A\] {
+    --tw-gradient-to: var(--accent-grad-to) var(--tw-gradient-to-position) !important;
+}
+
+.accent-\[\#a3e635\],
+.accent-\[\#FF5B1F\] {
+    accent-color: var(--accent) !important;
+}
+
+/* Glow shadow remaps (wildcard so every existing & future arbitrary orange/lime glow follows --accent-glow) */
+[class*="shadow-"][class*="255,91,31"],
+[class*="shadow-"][class*="255, 91, 31"],
+[class*="shadow-"][class*="234,88,12"],
+[class*="shadow-"][class*="163,230,53"],
+[class*="shadow-"][class*="#FF5B1F"],
+[class*="shadow-"][class*="#ff5b1f"],
+[class*="shadow-"][class*="#ccff00"] {
+    box-shadow: 0 0 16px var(--accent-glow) !important;
 }
 
 .black-text-mode .text-neon,
 .black-text-mode .text-\[\#a3e635\],
 .black-text-mode .text-\[\#ccff00\] {
-    color: #EA580C !important;
+    color: var(--accent-text) !important;
 }
 
-/* Preserve crisp white text/icons inside solid Ember Orange buttons and checkboxes in light mode */
+/* Preserve readable on-accent text/icons inside solid accent buttons in BOTH themes (crucial for Black & White!) */
 .black-text-mode .bg-\[\#FF5B1F\],
 .black-text-mode .bg-\[\#FF5B1F\] .text-white,
-.black-text-mode .bg-\[\#FF5B1F\] svg {
-    color: #ffffff !important;
+.black-text-mode .bg-\[\#FF5B1F\] svg,
+.black-text-mode .bg-orange-600,
+.black-text-mode .bg-orange-600 .text-white,
+.black-text-mode .bg-orange-600 svg,
+html[data-accent="mono"] .bg-\[\#FF5B1F\],
+html[data-accent="mono"] .bg-\[\#FF5B1F\] .text-white,
+html[data-accent="mono"] .bg-\[\#FF5B1F\] svg,
+html[data-accent="mono"] .bg-gradient-to-b.from-\[\#FF6E38\],
+html[data-accent="mono"] .bg-gradient-to-b.from-\[\#FF6E38\] .text-white,
+html[data-accent="mono"] .bg-gradient-to-b.from-\[\#FF6E38\] svg,
+html[data-accent="mono"] .bg-gradient-to-r.from-\[\#FF5B1F\],
+html[data-accent="mono"] .bg-gradient-to-r.from-\[\#FF5B1F\] .text-white,
+html[data-accent="mono"] .bg-gradient-to-r.from-\[\#FF5B1F\] svg {
+    color: var(--accent-on) !important;
 }
 
 .popup-backdrop {

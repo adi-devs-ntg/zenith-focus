@@ -152,37 +152,37 @@ export const ZeincyVoiceBlob: React.FC<ZeincyVoiceBlobProps> = ({
         idle: {
             label: 'Tap the orb to speak',
             sublabel: 'Hands-free voice mode — no typing needed',
-            glowColor: 'rgba(255, 91, 31, 0.22)',
-            ringColor: 'rgba(255, 122, 69, 0.32)',
+            glowColor: 'rgb(var(--accent-rgb) / 0.22)',
+            ringColor: 'rgb(var(--accent-rgb) / 0.34)',
             coreGradient:
-                'radial-gradient(circle at 32% 30%, rgba(255,237,213,0.38), rgba(255,91,31,0.48) 46%, rgba(24,14,10,0.94) 84%)',
-            accentText: 'text-orange-200',
+                'radial-gradient(circle at 32% 30%, rgb(var(--accent-rgb) / 0.36), rgb(var(--accent-rgb) / 0.48) 46%, rgba(16,16,20,0.94) 84%)',
+            accentText: 'text-[#FF7A45]',
         },
         listening: {
             label: 'Listening...',
             sublabel: 'Speak naturally — Zeincy will respond when you pause',
-            glowColor: 'rgba(255, 91, 31, 0.42)',
-            ringColor: 'rgba(255, 122, 69, 0.65)',
+            glowColor: 'rgb(var(--accent-rgb) / 0.42)',
+            ringColor: 'rgb(var(--accent-rgb) / 0.65)',
             coreGradient:
-                'radial-gradient(circle at 35% 28%, rgba(255,237,213,0.65), rgba(255,91,31,0.78) 45%, rgba(124,45,18,0.94) 85%)',
-            accentText: 'text-orange-300',
+                'radial-gradient(circle at 35% 28%, rgb(var(--accent-rgb) / 0.62), rgb(var(--accent-rgb) / 0.80) 45%, rgba(20,20,24,0.94) 85%)',
+            accentText: 'text-[#FF7A45]',
         },
         thinking: {
             label: 'Processing...',
             sublabel: 'Analyzing your directive',
-            glowColor: 'rgba(251, 146, 60, 0.34)',
-            ringColor: 'rgba(251, 146, 60, 0.52)',
+            glowColor: 'rgb(var(--accent-rgb) / 0.32)',
+            ringColor: 'rgb(var(--accent-rgb) / 0.50)',
             coreGradient:
-                'radial-gradient(circle at 35% 28%, rgba(255,247,237,0.58), rgba(249,115,22,0.68) 48%, rgba(67,20,7,0.94) 85%)',
-            accentText: 'text-amber-300',
+                'radial-gradient(circle at 35% 28%, rgb(var(--accent-rgb) / 0.52), rgb(var(--accent-rgb) / 0.68) 48%, rgba(18,18,22,0.94) 85%)',
+            accentText: 'text-[#FF7A45]',
         },
         speaking: {
             label: 'Zeincy is speaking',
             sublabel: 'Tap orb to interrupt',
-            glowColor: 'rgba(255, 91, 31, 0.46)',
-            ringColor: 'rgba(255, 155, 106, 0.72)',
+            glowColor: 'rgb(var(--accent-rgb) / 0.46)',
+            ringColor: 'rgb(var(--accent-rgb) / 0.72)',
             coreGradient:
-                'radial-gradient(circle at 32% 28%, rgba(255,237,213,0.72), rgba(255,91,31,0.82) 45%, rgba(92,28,8,0.94) 85%)',
+                'radial-gradient(circle at 32% 28%, rgb(var(--accent-rgb) / 0.68), rgb(var(--accent-rgb) / 0.82) 45%, rgba(18,18,22,0.94) 85%)',
             accentText: 'text-[#FF7A45]',
         },
     };
@@ -405,7 +405,7 @@ export const ZeincyVoiceBlob: React.FC<ZeincyVoiceBlobProps> = ({
                                 ))}
                             </div>
                         ) : state === 'thinking' ? (
-                            <Sparkles size={28} className="text-orange-100 animate-spin" style={{ animationDuration: '3s' }} />
+                            <Sparkles size={28} className="text-white animate-spin" style={{ animationDuration: '3s' }} />
                         ) : (
                             <Mic size={28} className="text-zinc-100 opacity-90" />
                         )}
@@ -476,7 +476,7 @@ export const ZeincyVoiceBlob: React.FC<ZeincyVoiceBlobProps> = ({
                         onClick={onToggleVoiceLoop}
                         className={`px-4 py-2.5 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition-all active:scale-95 cursor-pointer ${
                             isVoiceLoopActive
-                                ? 'bg-[#FF5B1F]/20 hover:bg-[#FF5B1F]/30 border-[#FF5B1F]/45 text-orange-100'
+                                ? 'bg-[#FF5B1F]/20 hover:bg-[#FF5B1F]/30 border-[#FF5B1F]/45 text-[#FF8A5B]'
                                 : 'bg-[#FF5B1F] hover:bg-[#FF7138] border-transparent text-white shadow-lg shadow-[#FF5B1F]/35'
                         }`}
                     >
