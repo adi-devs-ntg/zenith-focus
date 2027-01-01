@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-    Shield, TrendingUp, Save, Plus, X, ArrowRight,
+    Shield, ShieldBan, TrendingUp, Save, Plus, X, ArrowRight,
     Bot, Key, Volume2, VolumeX, ShieldAlert, Check,
     Maximize2, Type, Layout, Zap, RefreshCw, Image, Upload, RotateCcw, Sparkles, Clock, Settings2, Download, LogOut, Target
 } from 'lucide-react';
+import { PopupShell } from './PopupShell';
 import type { AppUpdaterState } from '../hooks/useAppUpdater';
 import { UserStats, BlockedApp } from '../types';
 import { saveStats, mergeUserStats, readSharedDistractionPool, mergeSharedDistractionPool } from '../utils/storage';
@@ -72,6 +73,8 @@ interface SettingsViewProps {
     onSignOut?: () => void;
     onReconfigureLifeWheel?: () => void;
     currentUserEmail?: string;
+    shortContentBlockerEnabled?: boolean;
+    onSetShortContentBlockerEnabled?: (enabled: boolean) => void;
 }
 
 type SettingsTab = 'appearance' | 'focus' | 'guardian' | 'system';
@@ -205,8 +208,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     updater,
     onSignOut,
     onReconfigureLifeWheel,
-    currentUserEmail
+    currentUserEmail,
+    shortContentBlockerEnabled = true,
+    onSetShortContentBlockerEnabled
 }) => {
+    const [showDisableShortsConfirm, setShowDisableShortsConfirm] = useState(false);
     const isBlackText = textColorMode === 'black';
     const capabilities = useCapabilities();
     const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
@@ -966,6 +972,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         >
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <SettingsRow
+                                    label="Block Shorts & Reels"
+                                    description="Completely blocks YouTube Shorts and Reels to grow your daily streak"
+                                    icon={<ShieldBan size={15} />}
+                                    isLight={isBlackText}
+                                >
+                                    <ToggleSwitch
+                                        checked={shortContentBlockerEnabled}
+                                        onToggle={() => {
+                                            if (shortContentBlockerEnabled) {
+                                                setShowDisableShortsConfirm(true);
+                                            } else {
+                                                onSetShortContentBlockerEnabled?.(true);
+                                            }
+                                        }}
+                                        ariaLabel="Toggle Shorts & Reels blocking"
+                                    />
+                                </SettingsRow>
+
+                                <SettingsRow
                                     label="Retinal Surveillance"
                                     description={isVisionEnabled ? 'AI presence active (XP x1.5)' : 'Presence detection offline'}
                                     isLight={isBlackText}
@@ -1416,6 +1441,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                 )}
             </div>
+
+            {showDisableShortsConfirm && (
+                <PopupShell
+                    size="sm"
+                    accent="danger"
+                    zIndexClass="z-[9999]"
+                    onClose={() => setShowDisableShortsConfirm(false)}
+                    className="max-w-[420px] font-sans preserve-case-scope"
+                >
+                    <div className="space-y-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl border border-rose-500/35 bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+                                <ShieldBan size={18} />
+                            </div>
+                            <div className="min-w-0">
+                                <h3 className="text-base font-bold popup-title leading-snug">
+                                    Turn Off Shorts &amp; Reels Blocking?
+                                </h3>
+                                <p className="text-xs popup-muted mt-1 leading-relaxed">
+                                    Are you sure you want to turn off short content detection? Your Shorts &amp; Reels streak will be reset to 0.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setShowDisableShortsConfirm(false)}
+                                className="flex-1 min-h-10 py-2 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                            >
+                                Keep Protection On
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowDisableShortsConfirm(false);
+                                    onSetShortContentBlockerEnabled?.(false);
+                                }}
+                                className={`min-h-10 py-2 px-4 rounded-xl border text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                                    isBlackText
+                                        ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                                        : 'bg-rose-500/15 border-rose-500/35 text-rose-300 hover:bg-rose-500/25'
+                                }`}
+                            >
+                                Turn Off &amp; Reset Streak
+                            </button>
+                        </div>
+                    </div>
+                </PopupShell>
+            )}
         </div>
     );
 };

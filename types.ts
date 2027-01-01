@@ -142,6 +142,11 @@ export interface UserStats {
   showObjectiveWidget: boolean;
   showHabitWidget: boolean;
   scheduledItems?: ScheduledItem[];
+
+  // Shorts & Reels Blocker + separate daily streak
+  shortContentBlockerEnabled?: boolean;
+  shortsFreeStreak?: number;
+  shortsFreeLastDate?: string;
 }
 
 export interface ScheduledItem {

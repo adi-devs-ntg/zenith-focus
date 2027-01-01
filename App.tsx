@@ -13,7 +13,7 @@ import { WindowControls } from './components/WindowControls';
 import { UpdateBanner } from './components/UpdateBanner';
 import { SplashIntro } from './components/SplashIntro';
 import { ScheduledItem } from './types';
-import { getStats, saveStats, flushPendingSave, mergeUserStats, INITIAL_STATS, calculateVerdict, readSharedDistractionPool, addSharedDistractionUsageSeconds, mergeSharedDistractionPool, getLocalDateString } from './utils/storage';
+import { getStats, saveStats, flushPendingSave, mergeUserStats, INITIAL_STATS, calculateVerdict, readSharedDistractionPool, addSharedDistractionUsageSeconds, mergeSharedDistractionPool, getLocalDateString, readShortContentBlockerEnabled, writeShortContentBlockerEnabled, applyShortsFreeDailyRollover } from './utils/storage';
 import {
   loadUserStatsResult,
   signOutFirebase,
@@ -216,8 +216,26 @@ const MainApp: React.FC = () => {
   const isWidgetGlass = glassLevel > 1;
 
   const [accentTheme, setAccentThemeState] = useState<AccentThemeId>(() => getAccentTheme());
+  const [shortContentBlockerEnabled, setShortContentBlockerEnabledState] = useState<boolean>(() => readShortContentBlockerEnabled());
   const [liteModeInfo, setLiteModeInfo] = useState(() => getEffectiveLiteMode());
   const isLiteMode = liteModeInfo.isLite;
+
+  const handleSetShortContentBlockerEnabled = (enabled: boolean) => {
+    writeShortContentBlockerEnabled(enabled);
+    setShortContentBlockerEnabledState(enabled);
+    setUserStats((prev) => {
+      const next: UserStats = enabled
+        ? applyShortsFreeDailyRollover({ ...prev, shortContentBlockerEnabled: true })
+        : {
+            ...prev,
+            shortContentBlockerEnabled: false,
+            shortsFreeStreak: 0,
+            shortsFreeLastDate: '',
+          };
+      saveStats(next);
+      return next;
+    });
+  };
 
   const handleAccentThemeChange = (theme: AccentThemeId) => {
     const saved = persistAccentTheme(theme);
@@ -946,7 +964,8 @@ const MainApp: React.FC = () => {
     activeObjectiveTitle,
     sharedPoolUsedSeconds,
     isFocusSessionActive,
-    () => setActiveTab('home')
+    () => setActiveTab('home'),
+    shortContentBlockerEnabled
   );
 
   const [showYoutubeConfirmToast, setShowYoutubeConfirmToast] = useState(false);
@@ -1125,11 +1144,20 @@ const MainApp: React.FC = () => {
     const loadData = async () => {
       let stats = await getStats();
 
-      // Run Daily XP & Ranking Update
-      const updatedStats = processDailyUpdates(stats);
-      if (updatedStats.lastProcessedDate !== stats.lastProcessedDate) {
+      // Run Daily XP & Ranking Update + No Shorts & Reels daily streak rollover
+      let updatedStats = processDailyUpdates(stats);
+      updatedStats = applyShortsFreeDailyRollover(updatedStats);
+      if (
+        updatedStats.lastProcessedDate !== stats.lastProcessedDate ||
+        updatedStats.shortsFreeLastDate !== stats.shortsFreeLastDate ||
+        updatedStats.shortsFreeStreak !== stats.shortsFreeStreak
+      ) {
         saveStats(updatedStats);
         stats = updatedStats;
+      }
+      if (typeof stats.shortContentBlockerEnabled === 'boolean') {
+        writeShortContentBlockerEnabled(stats.shortContentBlockerEnabled);
+        setShortContentBlockerEnabledState(stats.shortContentBlockerEnabled);
       }
 
       // Initial Sort: High > Medium > Low
@@ -1204,12 +1232,15 @@ const MainApp: React.FC = () => {
       const today = getTodayDateString();
       const currentStats = userStatsRef.current;
 
-      // Check if we have processed for today
-      if (currentStats.lastProcessedDate && currentStats.lastProcessedDate !== today) {
+      // Check if we have processed for today (also catches No Shorts streak day rollover)
+      if (
+        (currentStats.lastProcessedDate && currentStats.lastProcessedDate !== today) ||
+        (currentStats.shortContentBlockerEnabled !== false && currentStats.shortsFreeLastDate !== today)
+      ) {
         console.log(`[Midnight Watchdog] New Day Detected: ${today}. Processing updates...`);
 
-        // Run Daily Logic
-        const updatedStats = processDailyUpdates(currentStats);
+        // Run Daily Logic + No Shorts & Reels daily streak rollover
+        const updatedStats = applyShortsFreeDailyRollover(processDailyUpdates(currentStats));
 
         // Update State & Storage
         setUserStats(updatedStats);
@@ -3871,6 +3902,8 @@ const MainApp: React.FC = () => {
                 onSetTextColorMode={handleSetTextColorMode}
                 accentTheme={accentTheme}
                 onAccentThemeChange={handleAccentThemeChange}
+                shortContentBlockerEnabled={shortContentBlockerEnabled}
+                onSetShortContentBlockerEnabled={handleSetShortContentBlockerEnabled}
                 isLiteMode={isLiteMode}
                 autoLiteDetected={liteModeInfo.autoDetected}
                 onToggleLiteMode={handleToggleLiteMode}

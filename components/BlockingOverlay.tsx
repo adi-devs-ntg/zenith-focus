@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ShieldAlert, Shield, Lock, Play, Youtube, Target, ExternalLink, AlertTriangle, Clock, CheckCircle2 } from 'lucide-react';
+import { ShieldAlert, ShieldBan, Shield, Lock, Play, Youtube, Target, ExternalLink, AlertTriangle, Clock, CheckCircle2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { TypingChallenge } from './TypingChallenge';
 import { GuardianInterrogationModal } from './GuardianInterrogationModal';
@@ -7,7 +7,7 @@ import { PopupShell, PopupAccent, POPUP_BADGE_CLASSES, POPUP_PRIMARY_BTN_CLASSES
 import { SHARED_DISTRACTION_LIMIT_MINUTES } from '../constants';
 import { usePopupSpeech } from '../hooks/usePopupSpeech';
 
-export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION' | 'YOUTUBE_DISTRACTION' | 'YOUTUBE_INSTRUCTION' | 'YOUTUBE_USUAL' | 'YOUTUBE_UNVERIFIED';
+export type BlockingType = 'HARD' | 'SOFT_FOCUS' | 'SOFT_UNMET' | 'SOFT_MET' | 'LIMIT_REACHED' | 'INTERROGATION' | 'YOUTUBE_DISTRACTION' | 'YOUTUBE_INSTRUCTION' | 'YOUTUBE_USUAL' | 'YOUTUBE_UNVERIFIED' | 'SHORTS_REELS_BLOCKED';
 
 export interface BlockingOverlayProps {
     type: BlockingType;
@@ -70,6 +70,10 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = (props) => {
                 onNavigateSafeViewer={props.onNavigateSafeViewer}
             />
         );
+    }
+
+    if (props.type === 'SHORTS_REELS_BLOCKED') {
+        return <ShortsReelsBlockedCard {...props} />;
     }
 
     if (props.type === 'YOUTUBE_DISTRACTION') {
@@ -393,6 +397,75 @@ const YouTubeUnverifiedCard: React.FC<BlockingOverlayProps> = ({
     );
 };
 
+const ShortsReelsBlockedCard: React.FC<BlockingOverlayProps> = ({
+    appName,
+    winTitle,
+    winUrl,
+    onSpeechDone,
+    onClose,
+}) => {
+    usePopupSpeech(
+        'Short-form content is blocked to protect your focus.',
+        true,
+        `shorts-reels|${appName}|${winUrl || ''}`,
+        onSpeechDone
+    );
+
+    return (
+        <PopupShell
+            size="md"
+            accent="danger"
+            zIndexClass="z-[9999]"
+            closeOnBackdrop={false}
+            showCloseButton={false}
+            disableEscapeClose
+            className="max-w-[460px] font-sans select-none"
+        >
+            <div className="flex items-start gap-3 pb-4 mb-4 border-b border-white/10">
+                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${POPUP_BADGE_CLASSES.danger}`}>
+                    <ShieldBan size={19} />
+                </div>
+                <div className="min-w-0">
+                    <span className="text-[10px] font-mono font-bold tracking-wider uppercase text-rose-400">
+                        {appName || 'Short-Form Video'} • Protected
+                    </span>
+                    <h2 className="text-base font-bold popup-title tracking-tight mt-0.5">
+                        Shorts &amp; Reels Blocked
+                    </h2>
+                </div>
+            </div>
+
+            <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                    <p className="text-sm font-semibold popup-title leading-snug">
+                        Short-form content is blocked to protect your focus.
+                    </p>
+                    {winTitle && (
+                        <p className="text-xs text-zinc-300 truncate">{winTitle}</p>
+                    )}
+                    {winUrl && (
+                        <p className="text-[11px] font-mono text-zinc-400 truncate">{winUrl}</p>
+                    )}
+                </div>
+
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
+                    <span>Closing tab automatically after notice…</span>
+                </div>
+
+                <button
+                    type="button"
+                    onClick={() => (onSpeechDone ? onSpeechDone() : onClose?.())}
+                    style={{ color: '#ffffff' }}
+                    className="w-full min-h-11 py-2.5 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                >
+                    <Target size={14} />
+                    Return to Zenith
+                </button>
+            </div>
+        </PopupShell>
+    );
+};
+
 const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     winTitle,
     winUrl,
@@ -408,12 +481,11 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     onGoToFocusTimer,
     onGrantAccess
 }) => {
-    const [markedUsual, setMarkedUsual] = useState(false);
     const [granting, setGranting] = useState(false);
     const effectiveExhausted = isRestLockedByPomodoro || isQuotaExhausted || remainingQuota < 1;
     const waitForSpeech = !isFocusSessionActive && (isRestLockedByPomodoro || effectiveExhausted);
     const totalSeconds = isFocusSessionActive ? 3 : 10;
-    const countdownActive = !markedUsual && !granting && !waitForSpeech;
+    const countdownActive = !granting && !waitForSpeech;
     const secondsLeft = useCountdown(totalSeconds, countdownActive, `${winTitle || ''}|${isFocusSessionActive}|${isRestLockedByPomodoro}`);
     const onAutoTimeoutRef = useRef(onAutoTimeout || onClose);
     useEffect(() => {
@@ -430,7 +502,7 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
         isFocusSessionActive
             ? 'Focus session active. Closing unusual YouTube tab.'
             : isRestLockedByPomodoro
-            ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+            ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
             : effectiveExhausted
             ? 'Daily shared rest limit reached. Closing YouTube tab.'
             : `Distraction detected on YouTube.${objectiveTitle ? ` Your objective is ${objectiveTitle}.` : ''} Return to productive content.`,
@@ -442,11 +514,6 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
     const handleSearchObjective = () => {
         openYouTubeUsualSearch(objectiveTitle);
         onClose?.();
-    };
-
-    const handleMarkAsUsual = () => {
-        setMarkedUsual(true);
-        onGrantAccess?.('YouTube Mark Usual', 0, 'Marked as usual');
     };
 
     const handleRest = (mins: number) => {
@@ -530,9 +597,7 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                 <div className="space-y-1.5">
                     <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-mono text-rose-300">
                         <span>
-                            {markedUsual
-                                ? 'Saved as usual'
-                                : granting
+                            {granting
                                 ? 'Starting rest timer'
                                 : waitForSpeech
                                 ? (isRestLockedByPomodoro ? 'Returning to Focus Timer…' : 'Closing after notice…')
@@ -553,13 +618,13 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                 </div>
 
                 {/* Primary Actions */}
-                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <div className="flex flex-wrap gap-2.5 pt-1">
                     {isRestLockedByPomodoro ? (
                         <button
                             type="button"
                             onClick={() => (onGoToFocusTimer ? onGoToFocusTimer() : onClose?.())}
                             style={{ color: '#ffffff' }}
-                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                            className="flex-1 min-h-11 py-2.5 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap shadow-[0_0_20px_rgba(255,91,31,0.35)]"
                         >
                             <Target size={14} />
                             Go to Focus Timer
@@ -569,26 +634,16 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
                             type="button"
                             onClick={handleSearchObjective}
                             style={{ color: '#ffffff' }}
-                            className="flex-1 h-11 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(255,91,31,0.35)]"
+                            className="flex-1 min-h-11 py-2.5 px-4 rounded-xl bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap shadow-[0_0_20px_rgba(255,91,31,0.35)]"
                         >
-                            <ExternalLink size={14} />
-                            {objectiveTitle ? `Search "${objectiveTitle}"` : 'Search Productive Video'}
-                        </button>
-                    )}
-                    {onGrantAccess && (
-                        <button
-                            type="button"
-                            onClick={handleMarkAsUsual}
-                            className="h-11 px-4 rounded-xl bg-[#a3e635]/15 hover:bg-[#a3e635]/25 border border-[#a3e635]/40 text-[#a3e635] font-bold text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                        >
-                            <CheckCircle2 size={14} />
-                            Mark as Usual
+                            <ExternalLink size={14} className="shrink-0" />
+                            Search Study Video
                         </button>
                     )}
                     <button
                         type="button"
                         onClick={onClose}
-                        className="h-11 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+                        className="min-h-11 py-2.5 px-5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap"
                     >
                         Return to Focus
                     </button>
@@ -596,7 +651,7 @@ const YouTubeDistractionCard: React.FC<BlockingOverlayProps> = ({
 
                 {isRestLockedByPomodoro && (
                     <p className="text-[11px] font-mono text-center popup-muted pt-1">
-                        Complete at least one Pomodoro session (25m) to have a rest.
+                        Rest time is exceeded. You can unlock rest after a Pomodoro session.
                     </p>
                 )}
 
@@ -672,7 +727,7 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
         canExtend
             ? `Time is up for YouTube. Want ${extMins} more ${unit}? You have ${remainingQuota} minutes of shared rest left today.`
             : isRestLockedByPomodoro
-            ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+            ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
             : 'You have reached your rest time. Focus on your objectives.',
         true,
         `yt-limit|${winTitle || ''}|${winUrl || ''}|${canExtend}|${isRestLockedByPomodoro}|${remainingQuota}`,
@@ -733,7 +788,7 @@ const YouTubeLimitExceededCard: React.FC<BlockingOverlayProps> = ({
                         {canExtend
                             ? `Need +${extMins} more ${unit}? (${remainingQuota}m / ${appLimit}m left)`
                             : isRestLockedByPomodoro
-                            ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                            ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
                             : 'Your rest time is over. Focus on your objectives.'}
                     </p>
                     {winTitle && (
@@ -863,7 +918,7 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
             message: canExtendLimit
                 ? `Need +${extMins} more ${unit} on ${appName}? (${remainingQuota}m / ${appLimit}m shared rest left)`
                 : isRestLockedByPomodoro
-                ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
                 : 'Your rest time is over. Focus on your objectives.',
             action: null
         },
@@ -914,6 +969,14 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
             title: 'Study or Break?',
             message: 'AI check unavailable — confirm whether this video is for study or a break.',
             action: null
+        },
+        SHORTS_REELS_BLOCKED: {
+            accent: 'danger',
+            color: 'text-rose-500',
+            icon: ShieldBan,
+            title: 'Shorts & Reels Blocked',
+            message: 'Short-form content is blocked to protect your focus.',
+            action: null
         }
     };
 
@@ -923,7 +986,7 @@ const StandardBlockingOverlay: React.FC<BlockingOverlayProps> = ({
     usePopupSpeech(
         type === 'LIMIT_REACHED' && !canExtendLimit
             ? (isRestLockedByPomodoro
-                ? 'Rest time is over. Complete at least one Pomodoro session of 25 minutes to unlock rest again.'
+                ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
                 : 'You have reached your rest time. Focus on your objectives.')
             : `${config.title}. ${config.message}`,
         true,

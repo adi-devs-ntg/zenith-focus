@@ -7,6 +7,7 @@ import {
   Moon,
   Pencil,
   Settings,
+  ShieldBan,
   ShieldCheck,
   Sun,
   X,
@@ -202,27 +203,39 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
             </div>
           </div>
 
-          {/* Quick stats */}
-          <div className="grid grid-cols-3 gap-2">
-            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+          {/* Quick stats (2x2 grid for clean breathing room) */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
               <ShieldCheck size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
               <div className="text-xs font-semibold tracking-[-0.01em] leading-none truncate">{rankLabel}</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] tabular-nums leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 {stats.xp || 0} XP
               </div>
             </div>
-            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+            <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
               <Flame size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
               <div className="text-xs font-semibold tabular-nums leading-none">{stats.streak || 0}d</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 Streak
               </div>
             </div>
-            <div className={`px-2 py-2.5 rounded-xl border text-center ${tileClass}`}>
+            <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
               <Clock size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
               <div className="text-xs font-semibold tabular-nums leading-none whitespace-nowrap">{totalFocusLabel}</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 Total
+              </div>
+            </div>
+            <div
+              title="Daily streak with Shorts & Reels blocking enabled"
+              className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}
+            >
+              <ShieldBan size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <div className="text-xs font-semibold tabular-nums leading-none whitespace-nowrap">
+                {stats.shortsFreeStreak || 0}d
+              </div>
+              <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
+                No Shorts
               </div>
             </div>
           </div>

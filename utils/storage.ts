@@ -48,7 +48,58 @@ export const INITIAL_STATS: UserStats = {
   showGoalWidget: false,
   showObjectiveWidget: false,
   showHabitWidget: false,
-  scheduledItems: []
+  scheduledItems: [],
+  shortContentBlockerEnabled: true,
+  shortsFreeStreak: 0,
+  shortsFreeLastDate: ''
+};
+
+export const SHORT_CONTENT_BLOCKER_KEY = 'zenith_short_content_blocker_v1';
+
+export const readShortContentBlockerEnabled = (): boolean => {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    return localStorage.getItem(SHORT_CONTENT_BLOCKER_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+};
+
+export const writeShortContentBlockerEnabled = (enabled: boolean): void => {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(SHORT_CONTENT_BLOCKER_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const getYesterdayLocalDateString = (): string => {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+/** Auto-increments the separate No Shorts & Reels daily streak when protection is ON. */
+export const applyShortsFreeDailyRollover = (stats: UserStats): UserStats => {
+  const enabled = stats.shortContentBlockerEnabled !== false && readShortContentBlockerEnabled();
+  if (!enabled) return stats;
+  const today = getLocalDateString();
+  if (stats.shortsFreeLastDate === today) return stats;
+  const yesterday = getYesterdayLocalDateString();
+  const nextStreak =
+    stats.shortsFreeLastDate === yesterday
+      ? (stats.shortsFreeStreak || 0) + 1
+      : 1;
+  return {
+    ...stats,
+    shortContentBlockerEnabled: true,
+    shortsFreeStreak: nextStreak,
+    shortsFreeLastDate: today,
+  };
 };
 
 export const getStats = async (): Promise<UserStats> => {
@@ -240,6 +291,20 @@ export const mergeUserStats = (
   const xp = Math.max(local.xp || 0, cloud.xp || 0);
   const streak = Math.max(local.streak || 0, cloud.streak || 0);
   const onboardingComplete = Boolean(local.onboardingComplete || cloud.onboardingComplete);
+  const shortContentBlockerEnabled =
+    typeof local.shortContentBlockerEnabled === 'boolean'
+      ? local.shortContentBlockerEnabled
+      : typeof cloud.shortContentBlockerEnabled === 'boolean'
+      ? cloud.shortContentBlockerEnabled
+      : true;
+  const shortsFreeStreak = shortContentBlockerEnabled
+    ? Math.max(local.shortsFreeStreak || 0, cloud.shortsFreeStreak || 0)
+    : 0;
+  const shortsFreeLastDate = shortContentBlockerEnabled
+    ? ((local.shortsFreeLastDate || '') >= (cloud.shortsFreeLastDate || '')
+        ? local.shortsFreeLastDate || ''
+        : cloud.shortsFreeLastDate || '')
+    : '';
 
   const localHasMore =
     localAddedSession ||
@@ -265,6 +330,9 @@ export const mergeUserStats = (
     xp,
     streak,
     onboardingComplete,
+    shortContentBlockerEnabled,
+    shortsFreeStreak,
+    shortsFreeLastDate,
     dailyGoalSeconds: cloud.dailyGoalSeconds || local.dailyGoalSeconds || INITIAL_STATS.dailyGoalSeconds,
     currentGoalMinutes: cloud.currentGoalMinutes || local.currentGoalMinutes || INITIAL_STATS.currentGoalMinutes,
     dreamGoalSeconds: cloud.dreamGoalSeconds || local.dreamGoalSeconds || INITIAL_STATS.dreamGoalSeconds,

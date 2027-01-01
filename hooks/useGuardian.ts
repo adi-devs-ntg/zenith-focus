@@ -59,50 +59,97 @@ const normalizeAppKey = (str: string): string => {
 const MAX_REST_EXTENSIONS = 1;
 const POMODOROS_TO_UNLOCK_REST = 1;
 const LOCKOUT_DURATION_MS = 180000;
-const REST_LOCK_STORAGE_KEY = 'zenith_rest_locked_until_pomodoro';
+const REST_STATE_STORAGE_KEY = 'zenith_rest_state_v1';
+const LEGACY_REST_LOCK_KEY = 'zenith_rest_locked_until_pomodoro';
 
-interface RestLockState {
-    locked: boolean;
+interface GlobalRestState {
+    date: string;
+    extensionsUsed: 0 | 1;
+    lockedUntilPomodoro: boolean;
     pomodorosCompletedSinceLock: number;
 }
 
-const readRestLockState = (): RestLockState => {
-    if (typeof localStorage === 'undefined') return { locked: false, pomodorosCompletedSinceLock: 0 };
+const defaultGlobalRestState = (): GlobalRestState => ({
+    date: getLocalDateString(),
+    extensionsUsed: 0,
+    lockedUntilPomodoro: false,
+    pomodorosCompletedSinceLock: 0,
+});
+
+const readGlobalRestState = (): GlobalRestState => {
+    if (typeof localStorage === 'undefined') return defaultGlobalRestState();
+    const today = getLocalDateString();
     try {
-        const raw = localStorage.getItem(REST_LOCK_STORAGE_KEY);
-        if (!raw) return { locked: false, pomodorosCompletedSinceLock: 0 };
-        const parsed = JSON.parse(raw);
-        if (parsed?.locked && parsed?.date === getLocalDateString()) {
-            return {
-                locked: true,
-                pomodorosCompletedSinceLock: Math.max(0, Number(parsed?.pomodorosCompletedSinceLock) || 0),
-            };
+        const raw = localStorage.getItem(REST_STATE_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.date === today) {
+                return {
+                    date: today,
+                    extensionsUsed: parsed?.extensionsUsed >= 1 ? 1 : 0,
+                    lockedUntilPomodoro: Boolean(parsed?.lockedUntilPomodoro),
+                    pomodorosCompletedSinceLock: Math.max(0, Number(parsed?.pomodorosCompletedSinceLock) || 0),
+                };
+            }
+            const fresh = defaultGlobalRestState();
+            localStorage.setItem(REST_STATE_STORAGE_KEY, JSON.stringify(fresh));
+            return fresh;
         }
-        localStorage.removeItem(REST_LOCK_STORAGE_KEY);
-        return { locked: false, pomodorosCompletedSinceLock: 0 };
+        // Migrate legacy key cleanly once
+        const legacy = localStorage.getItem(LEGACY_REST_LOCK_KEY);
+        if (legacy) {
+            const parsed = JSON.parse(legacy);
+            localStorage.removeItem(LEGACY_REST_LOCK_KEY);
+            if (parsed?.locked && parsed?.date === today) {
+                const migrated: GlobalRestState = {
+                    date: today,
+                    extensionsUsed: 1,
+                    lockedUntilPomodoro: true,
+                    pomodorosCompletedSinceLock: Math.max(0, Number(parsed?.pomodorosCompletedSinceLock) || 0),
+                };
+                localStorage.setItem(REST_STATE_STORAGE_KEY, JSON.stringify(migrated));
+                return migrated;
+            }
+        }
+        return defaultGlobalRestState();
     } catch {
-        return { locked: false, pomodorosCompletedSinceLock: 0 };
+        return defaultGlobalRestState();
     }
 };
 
-const writeRestLockState = (locked: boolean, pomodorosCompletedSinceLock: number = 0): void => {
+const writeGlobalRestState = (state: GlobalRestState): void => {
     if (typeof localStorage === 'undefined') return;
     try {
-        if (locked) {
-            localStorage.setItem(
-                REST_LOCK_STORAGE_KEY,
-                JSON.stringify({
-                    locked: true,
-                    date: getLocalDateString(),
-                    pomodorosCompletedSinceLock: Math.max(0, pomodorosCompletedSinceLock),
-                })
-            );
-        } else {
-            localStorage.removeItem(REST_LOCK_STORAGE_KEY);
-        }
+        localStorage.setItem(REST_STATE_STORAGE_KEY, JSON.stringify(state));
+        localStorage.removeItem(LEGACY_REST_LOCK_KEY);
     } catch {
         // ignore storage errors
     }
+};
+
+const getShortFormMatch = (url: string): { isShortForm: boolean; label: string; isYouTube: boolean } => {
+    const raw = (url || '').trim();
+    if (!raw) return { isShortForm: false, label: '', isYouTube: false };
+    const host = getUrlHostname(raw);
+    if (
+        (host === 'youtube.com' || host.endsWith('.youtube.com')) &&
+        /\/shorts(\/|$|\?)/i.test(raw)
+    ) {
+        return { isShortForm: true, label: 'YouTube Shorts', isYouTube: true };
+    }
+    if (
+        (host === 'instagram.com' || host.endsWith('.instagram.com')) &&
+        /\/reels?(\/|$|\?)/i.test(raw)
+    ) {
+        return { isShortForm: true, label: 'Instagram Reels', isYouTube: false };
+    }
+    if (
+        (host === 'facebook.com' || host.endsWith('.facebook.com')) &&
+        /\/reels?(\/|$|\?)/i.test(raw)
+    ) {
+        return { isShortForm: true, label: 'Facebook Reels', isYouTube: false };
+    }
+    return { isShortForm: false, label: '', isYouTube: false };
 };
 
 interface ActiveRestSession {
@@ -188,7 +235,8 @@ export const useGuardian = (
     activeObjectiveTitle?: string,
     sharedPoolUsedSeconds: number = 0,
     isFocusSessionActive: boolean = false,
-    onRedirectToFocusTimer?: () => void
+    onRedirectToFocusTimer?: () => void,
+    shortContentBlockerEnabled: boolean = true
 ) => {
     const [blockingState, setBlockingState] = useState<{ 
         type: BlockingType; 
@@ -213,32 +261,74 @@ export const useGuardian = (
     const [activeEmergencyGrant, setActiveEmergencyGrant] = useState<{ appName: string; remainingSeconds: number } | null>(null);
     const [isProductiveYouTube, setIsProductiveYouTube] = useState(false);
     const [youtubeConfirmation, setYoutubeConfirmation] = useState<{ title: string; reason: string; timestamp: number } | null>(null);
-    const initialRestLock = readRestLockState();
-    const [isRestLockedByPomodoro, setIsRestLockedByPomodoroState] = useState<boolean>(() => initialRestLock.locked);
+    const initialRestState = readGlobalRestState();
+    const [isRestLockedByPomodoro, setIsRestLockedByPomodoroState] = useState<boolean>(() => initialRestState.lockedUntilPomodoro);
 
     const blockingStateRef = useRef<typeof blockingState>(null);
-    const isRestLockedByPomodoroRef = useRef<boolean>(initialRestLock.locked);
-    const pomodorosCompletedSinceLockRef = useRef<number>(initialRestLock.pomodorosCompletedSinceLock);
+    const globalRestStateRef = useRef<GlobalRestState>(initialRestState);
+    const isRestLockedByPomodoroRef = useRef<boolean>(initialRestState.lockedUntilPomodoro);
+    const syncGlobalRestState = (next: GlobalRestState) => {
+        globalRestStateRef.current = next;
+        isRestLockedByPomodoroRef.current = next.lockedUntilPomodoro;
+        writeGlobalRestState(next);
+        setIsRestLockedByPomodoroState(next.lockedUntilPomodoro);
+    };
+    const ensureTodayGlobalRestState = (): GlobalRestState => {
+        const today = getLocalDateString();
+        if (globalRestStateRef.current.date !== today) {
+            const fresh = defaultGlobalRestState();
+            syncGlobalRestState(fresh);
+            return fresh;
+        }
+        return globalRestStateRef.current;
+    };
     const setRestLockedByPomodoro = (locked: boolean, completedCount: number = 0) => {
-        isRestLockedByPomodoroRef.current = locked;
-        pomodorosCompletedSinceLockRef.current = locked ? completedCount : 0;
-        writeRestLockState(locked, locked ? completedCount : 0);
-        setIsRestLockedByPomodoroState(locked);
+        const cur = ensureTodayGlobalRestState();
+        syncGlobalRestState({
+            date: cur.date,
+            extensionsUsed: locked ? cur.extensionsUsed : 0,
+            lockedUntilPomodoro: locked,
+            pomodorosCompletedSinceLock: locked ? completedCount : 0,
+        });
+    };
+    const setGlobalExtensionUsed = (used: 0 | 1) => {
+        const cur = ensureTodayGlobalRestState();
+        syncGlobalRestState({
+            ...cur,
+            extensionsUsed: used,
+        });
     };
     const unlockRestAfterPomodoro = () => {
-        if (!isRestLockedByPomodoroRef.current) return;
-        const nextCount = pomodorosCompletedSinceLockRef.current + 1;
+        const cur = ensureTodayGlobalRestState();
+        if (!cur.lockedUntilPomodoro) {
+            // Even if not locked yet, completing a 25m Pomodoro resets daily extension allowance
+            syncGlobalRestState({
+                date: cur.date,
+                extensionsUsed: 0,
+                lockedUntilPomodoro: false,
+                pomodorosCompletedSinceLock: 0,
+            });
+            lockedOutAppsRef.current = {};
+            return;
+        }
+        const nextCount = cur.pomodorosCompletedSinceLock + 1;
         if (nextCount >= POMODOROS_TO_UNLOCK_REST) {
-            setRestLockedByPomodoro(false, 0);
-            restExtensionCountRef.current = {};
+            syncGlobalRestState({
+                date: cur.date,
+                extensionsUsed: 0,
+                lockedUntilPomodoro: false,
+                pomodorosCompletedSinceLock: 0,
+            });
             lockedOutAppsRef.current = {};
         } else {
-            setRestLockedByPomodoro(true, nextCount);
+            syncGlobalRestState({
+                ...cur,
+                pomodorosCompletedSinceLock: nextCount,
+            });
         }
     };
     const activeRestRef = useRef<ActiveRestSession | null>(null);
     const lockedOutAppsRef = useRef<{ [key: string]: number }>({});
-    const restExtensionCountRef = useRef<{ [key: string]: number }>({});
     const inFlightSignatureRef = useRef<string>('');
     const inFlightStartedAtRef = useRef<number>(0);
     const IN_FLIGHT_MAX_MS = 4000;
@@ -338,7 +428,8 @@ export const useGuardian = (
         hasCompletedAllObjectives,
         rewardAllowList,
         activeObjectiveTitle: resolvedObjectiveTitle,
-        isFocusSessionActive
+        isFocusSessionActive,
+        shortContentBlockerEnabled
     });
 
     useEffect(() => {
@@ -419,14 +510,6 @@ export const useGuardian = (
         const remainingSeconds = Math.max(0, Math.ceil((session.endAt - Date.now()) / 1000));
         if (remainingSeconds <= 0) return false;
 
-        const oldKey = session.key;
-        if (oldKey !== newKey) {
-            const usedExt = restExtensionCountRef.current[oldKey] || 0;
-            if (usedExt > 0) {
-                restExtensionCountRef.current[newKey] = Math.max(restExtensionCountRef.current[newKey] || 0, usedExt);
-                delete restExtensionCountRef.current[oldKey];
-            }
-        }
         session.key = newKey;
         session.appName = newAppName;
         session.isBrowser = isBrowserApp(win?.owner?.name || '');
@@ -591,9 +674,10 @@ export const useGuardian = (
             hasCompletedAllObjectives,
             rewardAllowList,
             activeObjectiveTitle: resolvedObjectiveTitle,
-            isFocusSessionActive
+            isFocusSessionActive,
+            shortContentBlockerEnabled
         };
-    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList, resolvedObjectiveTitle, isFocusSessionActive]);
+    }, [isActive, dailyGoalMet, blockedAppsList, pendingObjectives.length, completedObjectives.length, hasCompletedAllObjectives, rewardAllowList, resolvedObjectiveTitle, isFocusSessionActive, shortContentBlockerEnabled]);
 
     const getAppQuota = (detectedName: string) => {
         const key = normalizeAppKey(detectedName);
@@ -687,9 +771,10 @@ export const useGuardian = (
         }
         const maxAllowed = appLimit > 0 ? Math.min(10, remainingQuota) : 10;
         const isExtension = reason.toLowerCase().includes('extension');
-        const usedExtensions = restExtensionCountRef.current[key] || 0;
+        const restStateNow = ensureTodayGlobalRestState();
+        const usedExtensions = restStateNow.extensionsUsed;
 
-        // Strictly cap "+2 More Minutes" extensions per rest session
+        // Strictly cap "+2 More Minutes" extension globally across ALL apps (persisted in zenith_rest_state_v1)
         if (isExtension && usedExtensions >= MAX_REST_EXTENSIONS) {
             setRestLockedByPomodoro(true);
             lockedOutAppsRef.current[key] = now + LOCKOUT_DURATION_MS;
@@ -711,7 +796,7 @@ export const useGuardian = (
                 isBrowser: targetIsBrowser,
                 winTitle: currentWin?.title,
                 winUrl: currentWin?.url,
-                distractionReason: 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.',
+                distractionReason: 'Rest time is exceeded. You can unlock rest after a Pomodoro session.',
                 objectiveTitle: currentState.current.activeObjectiveTitle,
                 remainingQuota,
                 appLimit,
@@ -726,12 +811,7 @@ export const useGuardian = (
         }
 
         if (isExtension) {
-            restExtensionCountRef.current[key] = usedExtensions + 1;
-        } else {
-            const lockoutUntil = lockedOutAppsRef.current[key] || 0;
-            if (now >= lockoutUntil) {
-                restExtensionCountRef.current[key] = 0;
-            }
+            setGlobalExtensionUsed(1);
         }
 
         const durationMins = Math.max(1, Math.min(maxAllowed, minutes || 1));
@@ -932,12 +1012,29 @@ export const useGuardian = (
                     }
                     // Keep active INTERROGATION / LIMIT_REACHED open if user focused Zenith to answer it,
                     // but never keep stale activeWindowRef around for closed tabs.
-                    const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD';
+                    const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD' || currentType === 'SHORTS_REELS_BLOCKED';
                     clearStaleWindowAndPopup(!keepSticky);
                     return;
                 }
                 const activeType = blockingStateRef.current?.type;
-                if (activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED') {
+                if (activeType === 'LIMIT_REACHED' || activeType === 'SHORTS_REELS_BLOCKED') {
+                    // Never auto-dismiss an active expiry or Shorts/Reels block card on URL flicker or Short swipes
+                    const freshHost = getUrlHostname(freshWin.url || '');
+                    const targetHost = interrogationTargetRef.current?.host || '';
+                    if (
+                        activeType === 'SHORTS_REELS_BLOCKED' ||
+                        !freshHost ||
+                        !targetHost ||
+                        matchesActiveInterrogationTarget(freshWin)
+                    ) {
+                        return;
+                    }
+                    // Only clear LIMIT_REACHED when the user genuinely navigates to a different site with a real URL
+                    interrogationTargetRef.current = null;
+                    windowGenRef.current += 1;
+                    clearInFlight();
+                    setBlockingState(null);
+                } else if (activeType === 'INTERROGATION') {
                     if (matchesActiveInterrogationTarget(freshWin)) {
                         return;
                     }
@@ -996,7 +1093,7 @@ export const useGuardian = (
                     }).catch(() => {});
                     return;
                 }
-                const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD';
+                const keepSticky = currentType === 'INTERROGATION' || currentType === 'LIMIT_REACHED' || currentType === 'HARD' || currentType === 'SHORTS_REELS_BLOCKED';
                 clearStaleWindowAndPopup(!keepSticky);
                 return;
             }
@@ -1023,7 +1120,23 @@ export const useGuardian = (
                     if (sameTitle && sameUrl) {
                         return;
                     }
-                } else if (activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED') {
+                } else if (activeType === 'LIMIT_REACHED' || activeType === 'SHORTS_REELS_BLOCKED') {
+                    // Pin LIMIT_REACHED & SHORTS_REELS_BLOCKED across Shorts swipes, title changes, and brief empty URLs
+                    const freshHost = getUrlHostname(win.url || '');
+                    const targetHost = interrogationTargetRef.current?.host || '';
+                    if (
+                        activeType === 'SHORTS_REELS_BLOCKED' ||
+                        !freshHost ||
+                        !targetHost ||
+                        matchesActiveInterrogationTarget(win)
+                    ) {
+                        return;
+                    }
+                    interrogationTargetRef.current = null;
+                    windowGenRef.current += 1;
+                    clearInFlight();
+                    setBlockingState(null);
+                } else if (activeType === 'INTERROGATION') {
                     if (matchesActiveInterrogationTarget(win)) {
                         return;
                     }
@@ -1049,6 +1162,45 @@ export const useGuardian = (
                 dailyPenalty('ADULT CONTENT BLOCKED');
                 setBlockingState({ type: 'HARD', appName: 'ADULT CONTENT BLOCKED', isBrowser: isBrowserHard });
                 return;
+            }
+
+            // 1.2 SHORTS & REELS COMPLETE BLOCK (when protection toggle is ON — zero rest, zero AI wait!)
+            if (currentState.current.shortContentBlockerEnabled) {
+                const sf = getShortFormMatch(win.url || '');
+                if (sf.isShortForm) {
+                    clearInFlight();
+                    console.log(`[Guardian] Shorts/Reels hard block: "${sf.label}" url="${win.url || ''}"`);
+                    const sfKey = sf.isYouTube ? 'youtube' : normalizeAppKey(sf.label);
+                    armSpeechLockedPopup({
+                        key: sfKey,
+                        appName: sf.isYouTube ? 'YouTube' : sf.label,
+                        processId: win.owner?.processId,
+                        isBrowser: true,
+                        winUrl: win.url || '',
+                        winTitle: win.title || sf.label,
+                        redirectHome: false,
+                    });
+                    focusFallbackIfNoFloatingPopup();
+                    interrogationTargetRef.current = {
+                        key: sfKey,
+                        host: getUrlHostname(win.url || ''),
+                        appName: (win.owner?.name || '').toLowerCase(),
+                        processId: win.owner?.processId,
+                        isBrowser: true,
+                    };
+                    setBlockingState({
+                        type: 'SHORTS_REELS_BLOCKED',
+                        appName: sf.label,
+                        processId: win.owner?.processId,
+                        isBrowser: true,
+                        winTitle: win.title || sf.label,
+                        winUrl: win.url || '',
+                        distractionReason: 'Short-form content is blocked to protect your focus.',
+                        isQuotaExhausted: true,
+                        canExtend: false,
+                    });
+                    return;
+                }
             }
 
             // 1.5 Quiet window after closing a distraction popup so the user has time to close the tab
@@ -1709,12 +1861,13 @@ export const useGuardian = (
         const showLimitReachedForGrant = (grant: ActiveRestSession, key: string, targetWin: any) => {
             const now = Date.now();
             const expiredQuota = getAppQuota(grant.appName);
-            const usedExtensions = restExtensionCountRef.current[key] || 0;
+            const restStateNow = ensureTodayGlobalRestState();
+            const usedExtensions = restStateNow.extensionsUsed;
             const hitExtensionCap = usedExtensions >= MAX_REST_EXTENSIONS;
             const canExtend =
                 !expiredQuota.isQuotaExhausted &&
                 !hitExtensionCap &&
-                !isRestLockedByPomodoroRef.current &&
+                !restStateNow.lockedUntilPomodoro &&
                 !currentState.current.isFocusSessionActive;
             const targetIsBrowser = Boolean(grant.isBrowser || isBrowserApp(targetWin?.owner?.name || ''));
             focusFallbackIfNoFloatingPopup();
@@ -1727,16 +1880,9 @@ export const useGuardian = (
                 isBrowser: targetIsBrowser,
             };
 
-            const isLiveOnDistraction = Boolean(
-                targetWin &&
-                !isZenithWindow(targetWin) &&
-                !isDesktopOrShellWindow(targetWin) &&
-                isWindowMatchingGrant(targetWin, key, true, grant)
-            );
-
             if (!canExtend) {
-                // Persist strict "Complete 1 Pomodoro (25m) to unlock rest" lock after Rest + 1 extension.
-                // Wait for full spoken notice to finish before closing the distracting tab & returning to Zenith Focus!
+                // Persist strict global Pomodoro lock after Rest + 1 extension (or exhausted pool).
+                // Wait for full spoken notice to finish before closing the distracting tab & returning to Focus Timer!
                 if (hitExtensionCap) {
                     setRestLockedByPomodoro(true);
                 }
@@ -1769,7 +1915,7 @@ export const useGuardian = (
                 winTitle: targetWin?.title,
                 winUrl: targetWin?.url,
                 distractionReason: lockedNow
-                    ? 'Rest time is over. Complete at least one Pomodoro session (25m) to unlock rest again.'
+                    ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
                     : 'Rest time is complete — get back to focus.',
                 objectiveTitle: currentState.current.activeObjectiveTitle,
                 remainingQuota: expiredQuota.remainingQuota,

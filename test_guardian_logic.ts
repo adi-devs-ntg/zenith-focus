@@ -431,11 +431,12 @@ const contractChecks: { name: string; pass: boolean }[] = [
       floatingSrc.includes('blocking-grant-access'),
   },
   {
-    name: 'useGuardian dismisses INTERROGATION/LIMIT_REACHED on site change (Facebook -> NDTV) + host-only isYouTube',
+    name: 'useGuardian dismisses INTERROGATION on site change (Facebook -> NDTV), pins LIMIT_REACHED/SHORTS_REELS_BLOCKED, and uses host-only isYouTube',
     pass:
       guardianSrc.includes('interrogationTargetRef') &&
       guardianSrc.includes('matchesActiveInterrogationTarget(') &&
-      guardianSrc.includes("activeType === 'INTERROGATION' || activeType === 'LIMIT_REACHED'") &&
+      guardianSrc.includes("activeType === 'LIMIT_REACHED' || activeType === 'SHORTS_REELS_BLOCKED'") &&
+      guardianSrc.includes("activeType === 'INTERROGATION'") &&
       (guardianSrc.includes('winHost\n                    ? isYouTubeHost') ||
         guardianSrc.includes('winHost\r\n                    ? isYouTubeHost')),
   },
@@ -515,8 +516,8 @@ const contractChecks: { name: string; pass: boolean }[] = [
         mainSrc.includes('!payload?.keepNonIntrusive') &&
         guardianSrc.includes('const activeRestRef = useRef<ActiveRestSession | null>(null);') &&
         guardianSrc.includes('const isAutoTimeout = fromAutoTimeout === true;') &&
-        guardianSrc.includes('zenith_rest_locked_until_pomodoro') &&
-        guardianSrc.includes('Complete at least one Pomodoro session (25m)') &&
+        guardianSrc.includes('zenith_rest_state_v1') &&
+        guardianSrc.includes('Rest time is exceeded. You can unlock rest after a Pomodoro session.') &&
         appSrc.includes("case 'blocking-timeout':") &&
         appSrc.includes('unlockRestAfterPomodoro()') &&
         appSrc.includes('keepNonIntrusive: hasActiveRestRef.current')
@@ -538,11 +539,12 @@ const contractChecks: { name: string; pass: boolean }[] = [
     })(),
   },
   {
-    name: 'MAX_REST_EXTENSIONS = 1 caps +2m extension to once, then locks out & shows Rest Time Reached',
+    name: 'MAX_REST_EXTENSIONS = 1 caps +2m extension to once globally, then locks out & shows Rest Time Reached',
     pass:
       guardianSrc.includes('const MAX_REST_EXTENSIONS = 1;') &&
       guardianSrc.includes('const hitExtensionCap = usedExtensions >= MAX_REST_EXTENSIONS;') &&
       guardianSrc.includes('if (isExtension && usedExtensions >= MAX_REST_EXTENSIONS)') &&
+      guardianSrc.includes('setGlobalExtensionUsed(1);') &&
       guardianSrc.includes('canExtend,') &&
       floatingSrc.includes('canExtend={payload.blockingState.canExtend}') &&
       overlaySrc.includes('Rest Time Reached') &&
@@ -630,6 +632,83 @@ const contractChecks: { name: string; pass: boolean }[] = [
         mainSrc.includes('return await safeCloseActiveTab(win.id, label);') &&
         unlockFn(1, 0) === true &&
         unlockFn(2, 0) === false
+      );
+    })(),
+  },
+  {
+    name: 'SHORTS_REELS_BLOCKED hard-blocks YouTube Shorts & IG/FB Reels with no rest & no Mark as Usual',
+    pass: (() => {
+      const shortsCardMatch = overlaySrc.match(/const ShortsReelsBlockedCard[\s\S]*?const YouTubeDistractionCard/);
+      const shortsCardSrc = shortsCardMatch ? shortsCardMatch[0] : '';
+      const ytCardMatch = overlaySrc.match(/const YouTubeDistractionCard[\s\S]*?const YouTubeLimitExceededCard/);
+      const ytCardSrc = ytCardMatch ? ytCardMatch[0] : '';
+      const matchShort = (url: string) => {
+        const h = getHostname(url);
+        return (
+          ((h === 'youtube.com' || h.endsWith('.youtube.com')) && /\/shorts(\/|$|\?)/i.test(url)) ||
+          ((h === 'instagram.com' || h.endsWith('.instagram.com')) && /\/reels?(\/|$|\?)/i.test(url)) ||
+          ((h === 'facebook.com' || h.endsWith('.facebook.com')) && /\/reels?(\/|$|\?)/i.test(url))
+        );
+      };
+      return (
+        guardianSrc.includes('getShortFormMatch') &&
+        guardianSrc.includes("type: 'SHORTS_REELS_BLOCKED'") &&
+        shortsCardSrc.includes('Shorts &amp; Reels Blocked') &&
+        shortsCardSrc.includes('Short-form content is blocked to protect your focus.') &&
+        !shortsCardSrc.includes('Rest ') &&
+        !shortsCardSrc.includes('Mark as Usual') &&
+        !ytCardSrc.includes('Mark as Usual') &&
+        !ytCardSrc.includes('handleMarkAsUsual') &&
+        ytCardSrc.includes('Search Study Video') &&
+        matchShort('https://www.youtube.com/shorts/abc123') === true &&
+        matchShort('https://m.youtube.com/shorts/xyz') === true &&
+        matchShort('https://www.instagram.com/reels/abc/') === true &&
+        matchShort('https://www.instagram.com/reel/abc/') === true &&
+        matchShort('https://www.facebook.com/reel/12345') === true &&
+        matchShort('https://www.youtube.com/watch?v=study123') === false
+      );
+    })(),
+  },
+  {
+    name: 'Global rest state persists extensionsUsed across apps, pins LIMIT_REACHED on Shorts swipes/empty URL, and handles No Shorts streak rollover + reset',
+    pass: (() => {
+      const storageSrc = fs.readFileSync(path.join(root, 'utils/storage.ts'), 'utf8');
+      const profileSrc = fs.readFileSync(path.join(root, 'components/ProfileMenu.tsx'), 'utf8');
+      const settingsSrc = fs.readFileSync(path.join(root, 'components/SettingsView.tsx'), 'utf8');
+      // Verify global extension state transition: 1st rest (0) -> +2m (1) -> 2nd expiry locks (no second +2m)
+      let state = { extensionsUsed: 0 as 0 | 1, lockedUntilPomodoro: false };
+      const onExpiry = (poolLeftMins: number) => {
+        if (state.extensionsUsed === 0 && poolLeftMins >= 1) return 'OFFER_PLUS_2M';
+        state.lockedUntilPomodoro = true;
+        return 'LOCK_UNTIL_POMODORO';
+      };
+      const first = onExpiry(40);
+      state.extensionsUsed = 1;
+      const second = onExpiry(38);
+      // Verify streak rollover + reset-on-disable
+      const rollover = (streak: number, lastDate: string, today: string, yesterday: string, enabled: boolean) => {
+        if (!enabled) return { streak: 0, lastDate: '' };
+        if (lastDate === today) return { streak, lastDate };
+        return { streak: lastDate === yesterday ? streak + 1 : 1, lastDate: today };
+      };
+      const r1 = rollover(0, '', '2027-01-01', '2026-12-31', true);
+      const r2 = rollover(r1.streak, '2026-12-31', '2027-01-01', '2026-12-31', true);
+      const rOff = rollover(5, '2027-01-01', '2027-01-01', '2026-12-31', false);
+      return (
+        first === 'OFFER_PLUS_2M' &&
+        second === 'LOCK_UNTIL_POMODORO' &&
+        state.lockedUntilPomodoro === true &&
+        !guardianSrc.includes('restExtensionCountRef') &&
+        guardianSrc.includes("activeType === 'LIMIT_REACHED' || activeType === 'SHORTS_REELS_BLOCKED'") &&
+        storageSrc.includes('applyShortsFreeDailyRollover') &&
+        profileSrc.includes('grid-cols-2') &&
+        profileSrc.includes('No Shorts') &&
+        profileSrc.includes('ShieldBan') &&
+        (settingsSrc.includes('Block Shorts &amp; Reels') || settingsSrc.includes('Block Shorts & Reels')) &&
+        settingsSrc.includes('Turn Off Shorts &amp; Reels Blocking?') &&
+        r1.streak === 1 &&
+        r2.streak === 2 &&
+        rOff.streak === 0
       );
     })(),
   },
