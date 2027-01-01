@@ -36,6 +36,8 @@ const isAllowlistedWebHost = (url: string): boolean => {
 
 const isStickyModal = (type?: BlockingType | null): boolean =>
     type === 'INTERROGATION' ||
+    type === 'LIMIT_REACHED' ||
+    type === 'SHORTS_REELS_BLOCKED' ||
     type === 'YOUTUBE_DISTRACTION' ||
     type === 'YOUTUBE_INSTRUCTION' ||
     type === 'YOUTUBE_USUAL' ||
@@ -796,7 +798,7 @@ export const useGuardian = (
                 isBrowser: targetIsBrowser,
                 winTitle: currentWin?.title,
                 winUrl: currentWin?.url,
-                distractionReason: 'Rest time is exceeded. You can unlock rest after a Pomodoro session.',
+                distractionReason: 'Rest time is over. You can rest after completing a 25-minute Pomodoro session.',
                 objectiveTitle: currentState.current.activeObjectiveTitle,
                 remainingQuota,
                 appLimit,
@@ -820,8 +822,10 @@ export const useGuardian = (
         // Flush any previous rest session before starting the new wall-clock countdown
         flushActiveRest(true);
 
-        const grantHost = getUrlHostname(currentWin?.url || '');
-        const grantVideoId = key === 'youtube' ? extractYouTubeVideoId(currentWin?.url || '') : null;
+        const currentBlocking = blockingStateRef.current;
+        const effectiveUrl = currentWin?.url || currentBlocking?.winUrl || '';
+        const grantHost = getUrlHostname(effectiveUrl) || (key === 'youtube' ? 'youtube.com' : '');
+        const grantVideoId = key === 'youtube' ? extractYouTubeVideoId(effectiveUrl) : null;
         const endAt = now + budgetSeconds * 1000;
         activeRestRef.current = {
             endAt,
@@ -831,8 +835,8 @@ export const useGuardian = (
             committedSeconds: 0,
             appName,
             key,
-            processId: processId || currentWin?.owner?.processId,
-            isBrowser: targetIsBrowser,
+            processId: processId || currentWin?.owner?.processId || currentBlocking?.processId,
+            isBrowser: targetIsBrowser || key === 'youtube',
             host: grantHost || undefined,
             videoId: grantVideoId,
         };
@@ -844,6 +848,7 @@ export const useGuardian = (
         delete lockedOutAppsRef.current[key];
         pendingExpiredRef.current = null;
         interrogationTargetRef.current = null;
+        blockingStateRef.current = null;
 
         setRewardAllowList([{ appName, expiry: endAt }]);
         setActiveEmergencyGrant({ appName, remainingSeconds: budgetSeconds });
@@ -944,6 +949,7 @@ export const useGuardian = (
             clearInFlight();
             windowGenRef.current += 1;
             if (clearPopup) {
+                blockingStateRef.current = null;
                 youtubeDistractionRawTitleRef.current = '';
                 youtubeCardUrlRef.current = '';
                 lastYouTubeVideoRef.current = null;
@@ -984,7 +990,8 @@ export const useGuardian = (
                     if (consecutiveNullWinRef.current === 5 || consecutiveNullWinRef.current % 30 === 0) {
                         console.warn(`[Guardian] getActiveWindow() returned null (${consecutiveNullWinRef.current} consecutive polls).`);
                     }
-                    clearStaleWindowAndPopup(true);
+                    const stickyType = blockingStateRef.current?.type;
+                    clearStaleWindowAndPopup(stickyType !== 'LIMIT_REACHED' && stickyType !== 'SHORTS_REELS_BLOCKED');
                     return;
                 }
                 consecutiveNullWinRef.current = 0;
@@ -996,7 +1003,8 @@ export const useGuardian = (
                     finishSpeechLockedPopup(0);
                 }
                 if (isDesktopOrShellWindow(freshWin)) {
-                    clearStaleWindowAndPopup(true);
+                    const stickyType = blockingStateRef.current?.type;
+                    clearStaleWindowAndPopup(stickyType !== 'LIMIT_REACHED' && stickyType !== 'SHORTS_REELS_BLOCKED');
                     return;
                 }
                 if (isZenithWindow(freshWin)) {
@@ -1060,7 +1068,8 @@ export const useGuardian = (
                 if (consecutiveNullWinRef.current === 5 || consecutiveNullWinRef.current % 30 === 0) {
                     console.warn(`[Guardian] getActiveWindow() returned null (${consecutiveNullWinRef.current} consecutive polls).`);
                 }
-                clearStaleWindowAndPopup(true);
+                const stickyType = blockingStateRef.current?.type;
+                clearStaleWindowAndPopup(stickyType !== 'LIMIT_REACHED' && stickyType !== 'SHORTS_REELS_BLOCKED');
                 return;
             }
             consecutiveNullWinRef.current = 0;
@@ -1073,7 +1082,8 @@ export const useGuardian = (
                 finishSpeechLockedPopup(0);
             }
             if (isDesktopOrShellWindow(win)) {
-                clearStaleWindowAndPopup(true);
+                const stickyType = blockingStateRef.current?.type;
+                clearStaleWindowAndPopup(stickyType !== 'LIMIT_REACHED' && stickyType !== 'SHORTS_REELS_BLOCKED');
                 return;
             }
             const title = (win.title || "").toLowerCase();
@@ -1874,7 +1884,7 @@ export const useGuardian = (
 
             interrogationTargetRef.current = {
                 key,
-                host: grant.host || getUrlHostname(targetWin?.url || ''),
+                host: grant.host || getUrlHostname(targetWin?.url || '') || (key === 'youtube' ? 'youtube.com' : ''),
                 appName: (targetWin?.owner?.name || grant.appName || '').toLowerCase(),
                 processId: grant.processId || targetWin?.owner?.processId,
                 isBrowser: targetIsBrowser,
@@ -1907,16 +1917,16 @@ export const useGuardian = (
             }
 
             const lockedNow = isRestLockedByPomodoroRef.current;
-            setBlockingState({
-                type: 'LIMIT_REACHED',
+            const nextLimitState = {
+                type: 'LIMIT_REACHED' as BlockingType,
                 appName: grant.appName,
                 processId: grant.processId || targetWin?.owner?.processId,
                 isBrowser: targetIsBrowser,
                 winTitle: targetWin?.title,
                 winUrl: targetWin?.url,
                 distractionReason: lockedNow
-                    ? 'Rest time is exceeded. You can unlock rest after a Pomodoro session.'
-                    : 'Rest time is complete — get back to focus.',
+                    ? 'Rest time is over. You can rest after completing a 25-minute Pomodoro session.'
+                    : 'Your rest time is over. Acknowledge and get back to focus.',
                 objectiveTitle: currentState.current.activeObjectiveTitle,
                 remainingQuota: expiredQuota.remainingQuota,
                 appLimit: expiredQuota.appLimit,
@@ -1926,7 +1936,11 @@ export const useGuardian = (
                 canExtend,
                 dailyGoalMet: currentState.current.dailyGoalMet,
                 isFocusSessionActive: currentState.current.isFocusSessionActive
-            });
+            };
+            // Synchronously update blockingStateRef BEFORE setBlockingState so 1s polls / window-changed
+            // events can NEVER overwrite LIMIT_REACHED with YOUTUBE_DISTRACTION before React commits!
+            blockingStateRef.current = nextLimitState;
+            setBlockingState(nextLimitState);
         };
 
         const grantTimerInterval = setInterval(() => {
@@ -1958,20 +1972,8 @@ export const useGuardian = (
                 setRewardAllowList([]);
                 setActiveEmergencyGrant(null);
 
-                const liveCheck = (liveWin: any) => {
-                    const targetWin = liveWin && !isZenithWindow(liveWin) && !isDesktopOrShellWindow(liveWin)
-                        ? liveWin
-                        : activeWindowRef.current;
-                    void isTransientFocusGap(targetWin);
-                    showLimitReachedForGrant(finished, finished.key, targetWin);
-                };
-                if (window.electronAPI?.getActiveWindow) {
-                    window.electronAPI.getActiveWindow()
-                        .then(liveCheck)
-                        .catch(() => liveCheck(activeWindowRef.current));
-                } else {
-                    liveCheck(activeWindowRef.current);
-                }
+                // Show expiry popup IMMEDIATELY — never block/delay on getActiveWindow() or PowerShell!
+                showLimitReachedForGrant(finished, finished.key, activeWindowRef.current);
                 return;
             }
 

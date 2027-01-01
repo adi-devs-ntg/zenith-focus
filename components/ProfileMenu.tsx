@@ -44,12 +44,24 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftName, setDraftName] = useState('');
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   const rawName = (user?.name || stats.userProfile?.name || '').trim();
   const displayName = rawName && rawName !== 'Alex' ? rawName : 'Operator';
   const email = user?.email || stats.userProfile?.email || 'Local workspace';
   const isLocal = !user?.id || user.id === 'local-operator';
+  const avatarUrl = (user?.avatar || stats.userProfile?.avatar || '').trim();
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
+
+  useEffect(() => {
+    const onOnline = () => setAvatarFailed(false);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -98,6 +110,24 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
     ? 'text-zinc-700 hover:bg-zinc-100'
     : 'text-zinc-200 hover:bg-white/[0.07]';
 
+  const renderAvatar = (textSizeClass: string) =>
+    avatarUrl && !avatarFailed ? (
+      <img
+        src={avatarUrl}
+        alt={displayName}
+        referrerPolicy="no-referrer"
+        onError={() => setAvatarFailed(true)}
+        className="w-full h-full object-cover"
+      />
+    ) : (
+      <span
+        style={{ color: 'var(--accent-on)' }}
+        className={`w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] flex items-center justify-center font-bold tracking-[0.04em] ${textSizeClass}`}
+      >
+        {getInitials(displayName)}
+      </span>
+    );
+
   return (
     <div
       ref={wrapperRef}
@@ -118,13 +148,7 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
             : 'ring-white/20 hover:ring-[#FF5B1F]/70'
         }`}
       >
-        {user?.avatar ? (
-          <img src={user.avatar} alt={displayName} className="w-full h-full object-cover" />
-        ) : (
-          <span className="w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] text-white flex items-center justify-center">
-            {getInitials(displayName)}
-          </span>
-        )}
+        {renderAvatar('text-xs')}
       </button>
 
       {open && (
@@ -134,13 +158,7 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
           {/* Header: avatar + name/edit + email */}
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-full overflow-hidden shrink-0 ring-2 ring-[#FF5B1F]/40">
-              {user?.avatar ? (
-                <img src={user.avatar} alt={displayName} className="w-full h-full object-cover" />
-              ) : (
-                <div className="w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] text-white text-sm font-bold tracking-[0.04em] flex items-center justify-center">
-                  {getInitials(displayName)}
-                </div>
-              )}
+              {renderAvatar('text-sm')}
             </div>
 
             <div className="min-w-0 flex-1 space-y-0.5">

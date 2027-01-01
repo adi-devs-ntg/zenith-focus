@@ -517,7 +517,7 @@ const contractChecks: { name: string; pass: boolean }[] = [
         guardianSrc.includes('const activeRestRef = useRef<ActiveRestSession | null>(null);') &&
         guardianSrc.includes('const isAutoTimeout = fromAutoTimeout === true;') &&
         guardianSrc.includes('zenith_rest_state_v1') &&
-        guardianSrc.includes('Rest time is exceeded. You can unlock rest after a Pomodoro session.') &&
+        guardianSrc.includes('Rest time is over. You can rest after completing a 25-minute Pomodoro session.') &&
         appSrc.includes("case 'blocking-timeout':") &&
         appSrc.includes('unlockRestAfterPomodoro()') &&
         appSrc.includes('keepNonIntrusive: hasActiveRestRef.current')
@@ -539,7 +539,7 @@ const contractChecks: { name: string; pass: boolean }[] = [
     })(),
   },
   {
-    name: 'MAX_REST_EXTENSIONS = 1 caps +2m extension to once globally, then locks out & shows Rest Time Reached',
+    name: 'MAX_REST_EXTENSIONS = 1 caps +2m extension to once globally, then locks out & shows Rest Time Exceeded',
     pass:
       guardianSrc.includes('const MAX_REST_EXTENSIONS = 1;') &&
       guardianSrc.includes('const hitExtensionCap = usedExtensions >= MAX_REST_EXTENSIONS;') &&
@@ -547,9 +547,9 @@ const contractChecks: { name: string; pass: boolean }[] = [
       guardianSrc.includes('setGlobalExtensionUsed(1);') &&
       guardianSrc.includes('canExtend,') &&
       floatingSrc.includes('canExtend={payload.blockingState.canExtend}') &&
-      overlaySrc.includes('Rest Time Reached') &&
-      overlaySrc.includes('Your rest time is over. Focus on your objectives.') &&
-      overlaySrc.includes('Focus on Objectives'),
+      overlaySrc.includes('Rest Time Exceeded') &&
+      overlaySrc.includes('Rest time is over. You can rest after completing a 25-minute Pomodoro session.') &&
+      overlaySrc.includes('Go to Focus Timer'),
   },
   {
     name: 'Extension cap state transition: initial (0, 40m) -> canExtend=true; after extension (1, 38m) -> canExtend=false',
@@ -573,7 +573,7 @@ const contractChecks: { name: string; pass: boolean }[] = [
         inFlightCheckIdx > localCheckIdx &&
         guardianSrc.includes('isZeincyVoiceEnabled() ? 8000 : 2500') &&
         guardianSrc.includes('clearSpeechLock();') &&
-        mainSrc.includes("payload?.kind === 'blocking' ||") &&
+        mainSrc.includes("payload?.kind === 'blocking' && !isStayOnSitePopup") &&
         mainSrc.includes('const key = String(hwnd);') &&
         mainSrc.includes('timeout: 2500') &&
         mainSrc.includes('const ttl = cached?.url ? 3000 : 1000;')
@@ -709,6 +709,26 @@ const contractChecks: { name: string; pass: boolean }[] = [
         r1.streak === 1 &&
         r2.streak === 2 &&
         rOff.streak === 0
+      );
+    })(),
+  },
+  {
+    name: 'Fullscreen expiry popup fires immediately, steals top z-order, exits HTML5 fullscreen before tab close, and enriches active URL',
+    pass: (() => {
+      const mainSrc = fs.readFileSync(path.join(root, 'electron/main.js'), 'utf8');
+      return (
+        guardianSrc.includes('showLimitReachedForGrant(finished, finished.key, activeWindowRef.current);') &&
+        guardianSrc.includes('blockingStateRef.current = nextLimitState;') &&
+        /isStickyModal[\s\S]*?'LIMIT_REACHED'[\s\S]*?'SHORTS_REELS_BLOCKED'/.test(guardianSrc) &&
+        !mainSrc.slice(mainSrc.indexOf('const revealFloatingPopupWindow'), mainSrc.indexOf('const ensureFloatingPopupWindow')).includes('app.focus(') &&
+        mainSrc.includes('isStayOnSitePopup') &&
+        mainSrc.includes("$wshell.SendKeys('{ESC}')") &&
+        mainSrc.includes('enrichActiveWindowWithUrl(rawWin)') &&
+        mainSrc.includes('if ($tabCount -le 1)') &&
+        overlaySrc.includes('Your rest time is over. Acknowledge and get back to focus.') &&
+        !overlaySrc.includes('Do you want +') &&
+        overlaySrc.includes('+{extMins} Minutes') &&
+        overlaySrc.includes('Go to Focus Timer')
       );
     })(),
   },

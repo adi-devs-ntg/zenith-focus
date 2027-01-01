@@ -795,7 +795,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     return days;
   }, [validSessions, now, streakDaysMap, stats?.dailyGoalSeconds]);
 
-  const maxWeeklySecs = Math.max(3600, ...weeklyFocus.map((d) => d.secs));
+  const peakWeeklySecs = Math.max(0, ...weeklyFocus.map((d) => d.secs));
   const weeklyAvgLabel = formatFocusDuration(
     weeklyFocus.reduce((a, d) => a + d.secs, 0) / 7
   );
@@ -1076,49 +1076,78 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
               <span className={`text-[11px] tabular-nums ${subtleClass}`}>7 day avg {weeklyAvgLabel}</span>
             </div>
 
-            <div className="grid grid-cols-7 gap-2.5 items-end flex-1 min-h-[120px] pt-2">
-              {weeklyFocus.map((day, idx) => {
-                const hPct =
-                  day.secs === 0 ? 12 : Math.max(22, Math.round((day.secs / maxWeeklySecs) * 100));
-                return (
-                  <div
-                    key={idx}
-                    className="flex flex-col items-center gap-1.5 h-full justify-end"
-                    title={`${day.label}: ${day.durationLabel}`}
-                  >
+            <div className="flex flex-col flex-1 pt-1 gap-1.5 min-h-[136px]">
+              {/* Top duration labels aligned cleanly on a fixed row */}
+              <div className="grid grid-cols-7 gap-2.5 h-4 items-end shrink-0">
+                {weeklyFocus.map((day, idx) => {
+                  const isPeak = peakWeeklySecs > 0 && day.secs === peakWeeklySecs;
+                  return (
                     <span
-                      className={`text-[10px] font-semibold tabular-nums whitespace-nowrap ${
-                        day.secs > 0
-                          ? isLight
-                            ? 'text-[#C2410C]'
-                            : 'text-[#FF9E6D]'
+                      key={idx}
+                      className={`text-[10px] text-center tabular-nums whitespace-nowrap leading-none ${
+                        isPeak
+                          ? 'font-bold text-[#FF5B1F]'
+                          : day.secs > 0
+                          ? `font-semibold ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`
                           : subtleClass
                       }`}
                     >
                       {day.secs > 0 ? day.durationLabel : ''}
                     </span>
-                    <div
-                      className={`w-full rounded-md transition-all ${
-                        day.secs > 0 || day.isToday
-                          ? `bg-gradient-to-t from-[#FF5B1F] via-[#FF7138] to-[#FF9E6D] shadow-[0_0_16px_rgba(255,91,31,0.5)] ${
-                              day.isToday ? 'ring-1 ring-[#FFC2A3]/70' : ''
-                            }`
-                          : isLight
-                          ? 'bg-black/[0.08]'
-                          : 'bg-white/[0.14]'
-                      }`}
-                      style={{ height: `${hPct}%` }}
-                    />
-                    <span
-                      className={`text-[10px] font-semibold ${
-                        day.isToday ? 'text-[#FF5B1F]' : day.secs > 0 ? primaryTextClass : subtleClass
-                      }`}
-                    >
-                      {day.label}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+
+              {/* Full-height bar track: peak reaches 100% (touches top), older lower bars step clearly below */}
+              <div className="relative flex-1 min-h-[96px] w-full">
+                <div className="grid grid-cols-7 gap-2.5 h-full items-end">
+                  {weeklyFocus.map((day, idx) => {
+                    const isActiveBar = peakWeeklySecs > 0 && day.secs > 0;
+                    const isPeak = isActiveBar && day.secs === peakWeeklySecs;
+                    const hPct = !isActiveBar
+                      ? 0
+                      : isPeak
+                      ? 100
+                      : Math.min(88, Math.max(10, Math.round((day.secs / peakWeeklySecs) * 90)));
+                    return (
+                      <div
+                        key={idx}
+                        className="relative h-full w-full flex items-end overflow-visible"
+                        title={`${day.label}: ${day.durationLabel}`}
+                      >
+                        <div
+                          className={`w-full rounded-md transition-all duration-300 ${
+                            isActiveBar
+                              ? `bg-gradient-to-t from-[#FF5B1F] via-[#FF7138] to-[#FF9E6D] ${
+                                  isPeak
+                                    ? 'opacity-100 shadow-[0_0_16px_rgba(255,91,31,0.5)]'
+                                    : 'opacity-75 shadow-none'
+                                }`
+                              : `${isLight ? 'bg-black/[0.08]' : 'bg-white/[0.14]'} ${
+                                  day.isToday ? 'ring-1 ring-[#FF5B1F]/40' : ''
+                                }`
+                          }`}
+                          style={{ height: isActiveBar ? `${hPct}%` : '6px' }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bottom weekday labels */}
+              <div className="grid grid-cols-7 gap-2.5 h-4 items-center shrink-0">
+                {weeklyFocus.map((day, idx) => (
+                  <span
+                    key={idx}
+                    className={`text-[10px] text-center font-semibold leading-none ${
+                      day.isToday ? 'text-[#FF5B1F]' : day.secs > 0 ? primaryTextClass : subtleClass
+                    }`}
+                  >
+                    {day.label}
+                  </span>
+                ))}
+              </div>
             </div>
           </section>
 

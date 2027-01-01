@@ -1830,6 +1830,14 @@ if (!gotTheLock) {
             win.showInactive();
             win.moveTop();
         }
+        // Re-assert ONLY the floating popup's z-order after Chromium's fullscreen compositor settles
+        // (never pull mainWindow up behind the popup).
+        setTimeout(() => {
+            if (win && !win.isDestroyed()) {
+                win.setAlwaysOnTop(true, 'screen-saver');
+                win.moveTop();
+            }
+        }, 150);
     };
 
     const ensureFloatingPopupWindow = () => {
@@ -1903,8 +1911,11 @@ if (!gotTheLock) {
                         floatingPopupWindow.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
                     }
                 }, 60);
+                const isStayOnSitePopup =
+                    payload?.blockingState?.type === 'YOUTUBE_INSTRUCTION' ||
+                    payload?.blockingState?.type === 'YOUTUBE_USUAL';
                 const shouldFocusPopup =
-                    payload?.kind === 'blocking' ||
+                    (payload?.kind === 'blocking' && !isStayOnSitePopup) ||
                     (payload?.kind === 'idle' &&
                         !payload?.keepNonIntrusive &&
                         !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()));
@@ -1932,8 +1943,11 @@ if (!gotTheLock) {
             win.setBounds(getFloatingPopupBounds(payload?.textSize, payload?.zoomFactor));
             if (!win.webContents.isLoading() && pendingFloatingPopupPayload) {
                 win.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
+                const isStayOnSitePopup =
+                    payload?.blockingState?.type === 'YOUTUBE_INSTRUCTION' ||
+                    payload?.blockingState?.type === 'YOUTUBE_USUAL';
                 const shouldFocusPopup =
-                    payload?.kind === 'blocking' ||
+                    (payload?.kind === 'blocking' && !isStayOnSitePopup) ||
                     (payload?.kind === 'idle' &&
                         !payload?.keepNonIntrusive &&
                         !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()));
@@ -2024,7 +2038,8 @@ if (!gotTheLock) {
         const safePattern = escapePsSingleQuoted(matchPattern);
         const psScript = [
             "Add-Type -AssemblyName UIAutomationClient",
-            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinFocus { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); }'",
+            "Add-Type -AssemblyName System.Windows.Forms",
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public struct RECT { public int Left, Top, Right, Bottom; } public static class WinFocus { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect); }'",
             "$prevHwnd = [WinFocus]::GetForegroundWindow()",
             "$wshell = New-Object -ComObject WScript.Shell",
             "$procs = Get-Process -Name chrome,brave,msedge,firefox,opera,vivaldi,arc,chromium,waterfox,librewolf,thorium,zen -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }",
@@ -2052,6 +2067,14 @@ if (!gotTheLock) {
             "    if ([WinFocus]::IsIconic($hwnd)) { [void][WinFocus]::ShowWindow($hwnd, 9); Start-Sleep -Milliseconds 120 }",
             "    [void][WinFocus]::SetForegroundWindow($hwnd)",
             "    Start-Sleep -Milliseconds 120",
+            "    $wr = New-Object RECT",
+            "    if ([WinFocus]::GetWindowRect($hwnd, [ref]$wr)) {",
+            "      $sb = [System.Windows.Forms.Screen]::FromHandle($hwnd).Bounds",
+            "      if ([Math]::Abs(($wr.Right - $wr.Left) - $sb.Width) -le 8 -and [Math]::Abs(($wr.Bottom - $wr.Top) - $sb.Height) -le 8) {",
+            "        $wshell.SendKeys('{ESC}')",
+            "        Start-Sleep -Milliseconds 180",
+            "      }",
+            "    }",
             "    if ($null -ne $matchedTab) {",
             "      $selPattern = $null",
             "      if ($matchedTab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPattern)) {",
@@ -2111,8 +2134,22 @@ if (!gotTheLock) {
         }
         const psScript = [
             "Add-Type -AssemblyName UIAutomationClient",
-            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinSafe { [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); }'",
+            "Add-Type -AssemblyName System.Windows.Forms",
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public struct RECT { public int Left, Top, Right, Bottom; } public static class WinSafe { [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect); }'",
             `$hwnd = [IntPtr]${numericHwnd}`,
+            "if ([WinSafe]::IsIconic($hwnd)) { [void][WinSafe]::ShowWindow($hwnd, 9); Start-Sleep -Milliseconds 120 }",
+            "[void][WinSafe]::SetForegroundWindow($hwnd)",
+            "Start-Sleep -Milliseconds 100",
+            "$wshell = New-Object -ComObject WScript.Shell",
+            // Exit HTML5 fullscreen (e.g. YouTube) ONLY if the window covers full display bounds (not normal maximized)
+            "$wr = New-Object RECT",
+            "if ([WinSafe]::GetWindowRect($hwnd, [ref]$wr)) {",
+            "  $sb = [System.Windows.Forms.Screen]::FromHandle($hwnd).Bounds",
+            "  if ([Math]::Abs(($wr.Right - $wr.Left) - $sb.Width) -le 8 -and [Math]::Abs(($wr.Bottom - $wr.Top) - $sb.Height) -le 8) {",
+            "    $wshell.SendKeys('{ESC}')",
+            "    Start-Sleep -Milliseconds 180",
+            "  }",
+            "}",
             "$el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)",
             "$tabCount = 0",
             "if ($null -ne $el) {",
@@ -2122,13 +2159,9 @@ if (!gotTheLock) {
             "    $tabCount = $tabs.Count",
             "  } catch {}",
             "}",
-            "if ([WinSafe]::IsIconic($hwnd)) { [void][WinSafe]::ShowWindow($hwnd, 9); Start-Sleep -Milliseconds 120 }",
-            "[void][WinSafe]::SetForegroundWindow($hwnd)",
-            "Start-Sleep -Milliseconds 100",
-            "$wshell = New-Object -ComObject WScript.Shell",
             "if ($tabCount -le 1) {",
             "  $wshell.SendKeys('^t')",
-            "  Start-Sleep -Milliseconds 140",
+            "  Start-Sleep -Milliseconds 150",
             "  $wshell.SendKeys('^+{TAB}')",
             "  Start-Sleep -Milliseconds 100",
             "  $wshell.SendKeys('^w')",
@@ -2168,7 +2201,8 @@ if (!gotTheLock) {
             ? activeWinFunc.default
             : (typeof activeWinFunc === 'function' ? activeWinFunc : null);
         if (fn) {
-            const win = await fn();
+            const rawWin = await fn();
+            const win = await enrichActiveWindowWithUrl(rawWin);
             const title = (win?.title || '').toLowerCase();
             const url = (win?.url || '').toLowerCase();
             const appName = (win?.owner?.name || '').toLowerCase();

@@ -260,6 +260,7 @@ const MainApp: React.FC = () => {
   });
   const isBlackText = textColorMode === 'black';
   const [showSplash, setShowSplash] = useState(true);
+  const [splashExiting, setSplashExiting] = useState(false);
 
   // Focus Timer Display Size & Font Style State
   const [timerSize, setTimerSize] = useState<'normal' | 'large' | 'xl' | 'huge'>(() => {
@@ -1179,22 +1180,24 @@ const MainApp: React.FC = () => {
       if (stats.userProfile) setCurrentUser(stats.userProfile);
       setUserStats(stats);
 
-      // Render local data immediately on frame 1; sync cloud in background only when online
+      // Render local data immediately on frame 1; defer cloud sync & startup speech until after splash animation
       const uid = stats.userProfile?.id;
       const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
       if (uid && uid !== 'local-operator' && isOnline) {
-        loadUserStatsResult(uid).then((cloudRes) => {
-          if (cloudRes.ok) {
-            setUserStats(prev => {
-              const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
-              saveStats(merged, { skipCloud: !localHasMore });
-              return merged;
-            });
-          }
-        }).catch(() => {});
+        setTimeout(() => {
+          loadUserStatsResult(uid).then((cloudRes) => {
+            if (cloudRes.ok) {
+              setUserStats(prev => {
+                const { merged, localHasMore } = mergeUserStats(prev, cloudRes.data);
+                saveStats(merged, { skipCloud: !localHasMore });
+                return merged;
+              });
+            }
+          }).catch(() => {});
+        }, 1850);
       }
 
-      // Play human startup greeting once per app launch session
+      // Play human startup greeting once per app launch session (after splash completes)
       const hasGreetedThisSession = sessionStorage.getItem('zenith_startup_greeted') === 'true';
       const isVoiceOn = localStorage.getItem('zenith_zeincy_voice_enabled') !== 'false';
       if (!hasGreetedThisSession && isVoiceOn && stats.onboardingComplete) {
@@ -1214,7 +1217,7 @@ const MainApp: React.FC = () => {
             greeting += ` All objectives are clear. Ready to begin your day?`;
           }
           speakZeincy(greeting);
-        }, 1200);
+        }, 1900);
       }
     };
     loadData();
@@ -1596,7 +1599,6 @@ const MainApp: React.FC = () => {
         break;
       case 'blocking-grant-access':
         grantAccess(action.appName, action.minutes, action.reason, blockingState?.processId);
-        setBlockingState(null);
         break;
       case 'blocking-safe-viewer':
         if (blockingState?.type === 'YOUTUBE_INSTRUCTION') {
@@ -3143,7 +3145,13 @@ const MainApp: React.FC = () => {
   if (!currentUser) {
     return (
       <>
-        {showSplash && <SplashIntro isLight={isBlackText} onFinish={() => setShowSplash(false)} />}
+        {showSplash && (
+          <SplashIntro
+            isLight={isBlackText}
+            onStartExit={() => setSplashExiting(true)}
+            onFinish={() => setShowSplash(false)}
+          />
+        )}
         <React.Suspense
           fallback={
             <div
@@ -3222,9 +3230,18 @@ const MainApp: React.FC = () => {
 
   return (
     <>
-    {showSplash && <SplashIntro isLight={isBlackText} onFinish={() => setShowSplash(false)} />}
+    {showSplash && (
+      <SplashIntro
+        isLight={isBlackText}
+        onStartExit={() => setSplashExiting(true)}
+        onFinish={() => setShowSplash(false)}
+      />
+    )}
     <MotionConfig reducedMotion={isLiteMode ? 'always' : 'user'}>
-    <div className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#09090b] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}>
+    <div
+      style={showSplash && !splashExiting ? { visibility: 'hidden' } : undefined}
+      className={`flex h-screen ${isBlackText ? 'bg-[#f4f4f5] black-text-mode' : 'bg-[#09090b] text-white'} font-mono overflow-hidden select-none transition-colors duration-300`}
+    >
 
 
       <React.Suspense fallback={null}>
