@@ -558,6 +558,47 @@ const contractChecks: { name: string; pass: boolean }[] = [
       return canOffer(0, 40, false, false) === true && canOffer(1, 38, false, false) === false && canOffer(0, 0, true, false) === false;
     })(),
   },
+  {
+    name: 'Stale inFlightSignatureRef (>4s) expires, instant local check runs first, speechLock fallback 8s/2.5s, and blocking popup focuses on top',
+    pass: (() => {
+      const mainSrc = fs.readFileSync(path.join(root, 'electron/main.js'), 'utf8');
+      const localCheckIdx = guardianSrc.indexOf('const instant = localClassifyDistraction(');
+      const inFlightCheckIdx = guardianSrc.indexOf('if (signature === inFlightSignatureRef.current && !isInFlightStale())');
+      return (
+        guardianSrc.includes('const IN_FLIGHT_MAX_MS = 4000;') &&
+        guardianSrc.includes('isInFlightStale()') &&
+        localCheckIdx > 0 &&
+        inFlightCheckIdx > localCheckIdx &&
+        guardianSrc.includes('isZeincyVoiceEnabled() ? 8000 : 2500') &&
+        guardianSrc.includes('clearSpeechLock();') &&
+        mainSrc.includes("payload?.kind === 'blocking' ||") &&
+        mainSrc.includes('const key = String(hwnd);') &&
+        mainSrc.includes('timeout: 2500') &&
+        mainSrc.includes('const ttl = cached?.url ? 3000 : 1000;')
+      );
+    })(),
+  },
+  {
+    name: 'isNewTabBrowserWindow rejects generic browser titles / empty titles with no URL (only explicit newtab URL or literal "new tab")',
+    pass: (() => {
+      const isNewTab = (rawUrl: string, rawTitle: string) => {
+        const u = rawUrl.trim().toLowerCase();
+        const t = rawTitle.trim().toLowerCase();
+        if (/^(chrome|edge|brave|about):(\/\/)?(newtab|blank|home)/i.test(u)) return true;
+        return !u && t === 'new tab';
+      };
+      return (
+        guardianSrc.includes('return !rawUrl && rawTitle === \'new tab\';') &&
+        !guardianSrc.includes("rawTitle === 'brave' ||\n                    rawTitle === 'google chrome'") &&
+        isNewTab('brave://newtab', '') === true &&
+        isNewTab('', 'New Tab') === true &&
+        isNewTab('', 'Brave') === false &&
+        isNewTab('', 'Google Chrome') === false &&
+        isNewTab('', 'Microsoft Edge') === false &&
+        isNewTab('', '') === false
+      );
+    })(),
+  },
 ];
 
 let failed = 0;

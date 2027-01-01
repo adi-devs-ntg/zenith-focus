@@ -218,6 +218,18 @@ export const useGuardian = (
     const lockedOutAppsRef = useRef<{ [key: string]: number }>({});
     const restExtensionCountRef = useRef<{ [key: string]: number }>({});
     const inFlightSignatureRef = useRef<string>('');
+    const inFlightStartedAtRef = useRef<number>(0);
+    const IN_FLIGHT_MAX_MS = 4000;
+    const consecutiveNullWinRef = useRef<number>(0);
+    const clearInFlight = () => {
+        inFlightSignatureRef.current = '';
+        inFlightStartedAtRef.current = 0;
+    };
+    const isInFlightStale = (now: number = Date.now()): boolean =>
+        Boolean(
+            inFlightSignatureRef.current &&
+            (inFlightStartedAtRef.current === 0 || now - inFlightStartedAtRef.current > IN_FLIGHT_MAX_MS)
+        );
     const youtubeAcknowledgedRef = useRef<boolean>(false);
     const youtubeGraceRef = useRef<{ title: string; until: number } | null>(null);
     const youtubeDistractionRawTitleRef = useRef<string>('');
@@ -309,6 +321,9 @@ export const useGuardian = (
 
     useEffect(() => {
         blockingStateRef.current = blockingState;
+        if (!blockingState && speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) {
+            clearSpeechLock();
+        }
     }, [blockingState]);
 
     useEffect(() => {
@@ -498,7 +513,7 @@ export const useGuardian = (
         redirectHome: boolean;
     }) => {
         clearSpeechLock();
-        const safetyMs = isZeincyVoiceEnabled() ? 12000 : 3500;
+        const safetyMs = isZeincyVoiceEnabled() ? 8000 : 2500;
         const lock = {
             ...target,
             settled: false,
@@ -785,7 +800,17 @@ export const useGuardian = (
                     );
                 }
                 if (target.host && !winHost) {
-                    return (w.title || '').toLowerCase().includes(target.key);
+                    const lowerTitle = (w.title || '').trim().toLowerCase();
+                    if (
+                        lowerTitle === '' ||
+                        lowerTitle === 'brave' ||
+                        lowerTitle === 'google chrome' ||
+                        lowerTitle === 'microsoft edge'
+                    ) {
+                        // Brief empty URL / generic browser title flicker on the same window -> keep popup active
+                        return target.processId == null || w.owner?.processId == null || target.processId === w.owner.processId;
+                    }
+                    return lowerTitle.includes(target.key);
                 }
                 return (
                     (w.owner?.name || '').toLowerCase() === target.appName &&
@@ -802,26 +827,19 @@ export const useGuardian = (
             if (!w || !isBrowserApp(w.owner?.name || '')) return false;
             const rawTitle = (w.title || '').trim().toLowerCase();
             const rawUrl = (w.url || '').trim().toLowerCase();
-            if (/^(chrome|edge|brave|about):(newtab|blank|home)/i.test(rawUrl)) return true;
-            return (
-                !rawUrl &&
-                (rawTitle === 'new tab' ||
-                    rawTitle === 'brave' ||
-                    rawTitle === 'google chrome' ||
-                    rawTitle === 'microsoft edge' ||
-                    rawTitle === '')
-            );
+            if (/^(chrome|edge|brave|about):(\/\/)?(newtab|blank|home)/i.test(rawUrl)) return true;
+            return !rawUrl && rawTitle === 'new tab';
         };
 
         const clearStaleWindowAndPopup = (clearPopup: boolean) => {
             activeWindowRef.current = null;
             setActiveWindow(null);
             // Wall-clock rest timer keeps running uninterrupted even when switching to Zenith/Desktop/null.
-            if (!hasActiveRestSession()) {
+            if (!hasActiveRestSession() || currentState.current.isFocusSessionActive) {
                 ytIsDistractionRef.current = false;
             }
             setIsProductiveYouTube(false);
-            inFlightSignatureRef.current = '';
+            clearInFlight();
             windowGenRef.current += 1;
             if (clearPopup) {
                 youtubeDistractionRawTitleRef.current = '';
@@ -852,11 +870,30 @@ export const useGuardian = (
         };
 
         const recheckForegroundWindow = () => {
-            if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) return;
             if (Date.now() < globalDismissCooldownUntilRef.current) return;
+            if (isInFlightStale()) {
+                console.warn('[Guardian] Expiring stale in-flight classification (>4s) during recheck.');
+                clearInFlight();
+            }
             window.electronAPI?.getActiveWindow?.().then((freshWin) => {
                 if (Date.now() < globalDismissCooldownUntilRef.current) return;
-                if (!freshWin || isDesktopOrShellWindow(freshWin)) {
+                if (!freshWin) {
+                    consecutiveNullWinRef.current += 1;
+                    if (consecutiveNullWinRef.current === 5 || consecutiveNullWinRef.current % 30 === 0) {
+                        console.warn(`[Guardian] getActiveWindow() returned null (${consecutiveNullWinRef.current} consecutive polls).`);
+                    }
+                    clearStaleWindowAndPopup(true);
+                    return;
+                }
+                consecutiveNullWinRef.current = 0;
+                if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) {
+                    if (isZenithWindow(freshWin) || isDesktopOrShellWindow(freshWin) || matchesActiveInterrogationTarget(freshWin)) {
+                        return;
+                    }
+                    console.warn('[Guardian] User switched away during speechLock — closing previous locked target.');
+                    finishSpeechLockedPopup(0);
+                }
+                if (isDesktopOrShellWindow(freshWin)) {
                     clearStaleWindowAndPopup(true);
                     return;
                 }
@@ -885,22 +922,38 @@ export const useGuardian = (
                     // Foreground moved away from the blocked site/app -> cancel its popup & 10s timer immediately
                     interrogationTargetRef.current = null;
                     windowGenRef.current += 1;
-                    inFlightSignatureRef.current = '';
+                    clearInFlight();
                     setBlockingState(null);
                 } else if (blockingStateRef.current !== null) {
                     return;
                 }
-                if (inFlightSignatureRef.current) return;
+                if (inFlightSignatureRef.current && !isInFlightStale()) return;
                 handleWindowChangeRef.current(freshWin);
-            }).catch(() => {});
+            }).catch((err) => {
+                console.warn('[Guardian] getActiveWindow() failed during recheck:', err?.message || err);
+            });
         };
         recheckForegroundWindowRef.current = recheckForegroundWindow;
 
         const handleWindowChange = (win: any) => {
-            if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) {
+            if (!win) {
+                consecutiveNullWinRef.current += 1;
+                if (consecutiveNullWinRef.current === 5 || consecutiveNullWinRef.current % 30 === 0) {
+                    console.warn(`[Guardian] getActiveWindow() returned null (${consecutiveNullWinRef.current} consecutive polls).`);
+                }
+                clearStaleWindowAndPopup(true);
                 return;
             }
-            if (!win || isDesktopOrShellWindow(win)) {
+            consecutiveNullWinRef.current = 0;
+            if (speechLockedPopupRef.current && !speechLockedPopupRef.current.settled) {
+                if (isZenithWindow(win) || isDesktopOrShellWindow(win) || matchesActiveInterrogationTarget(win)) {
+                    console.warn('[Guardian] Skipping window change due to speechLock on active locked target.');
+                    return;
+                }
+                console.warn('[Guardian] User switched to another window during speechLock — closing previous locked target.');
+                finishSpeechLockedPopup(0);
+            }
+            if (isDesktopOrShellWindow(win)) {
                 clearStaleWindowAndPopup(true);
                 return;
             }
@@ -976,8 +1029,12 @@ export const useGuardian = (
                 return;
             }
 
-            // 1.5 Quiet window after closing a distraction popup so the user has time to close the tab (at least 3s)
+            // 1.5 Quiet window after closing a distraction popup so the user has time to close the tab
             if (Date.now() < globalDismissCooldownUntilRef.current) {
+                const probe = localClassifyDistraction(win.owner?.name || '', win.title || '', win.url || '');
+                if (probe.isDistraction) {
+                    console.warn(`[Guardian] Skipping "${probe.label || win.owner?.name}" due to cooldown (${globalDismissCooldownUntilRef.current - Date.now()}ms left).`);
+                }
                 return;
             }
 
@@ -1019,6 +1076,10 @@ export const useGuardian = (
                 allowlistedDesktop || (isBrowser && isAllowlistedWebHost(url)) || isNewTabBrowserWindow(win)
             );
             if (isProductive) {
+                const probe = !isNewTabBrowserWindow(win) ? localClassifyDistraction(win.owner?.name || '', win.title || '', win.url || '') : { isDistraction: false, label: '' };
+                if (probe.isDistraction) {
+                    console.warn(`[Guardian] Skipping "${probe.label || win.owner?.name}" due to allowlist.`);
+                }
                 // Keep any active wall-clock rest session running uninterrupted.
                 if (lastDistractionKeyRef.current) {
                     delete dismissCooldownUntilRef.current[lastDistractionKeyRef.current];
@@ -1046,11 +1107,13 @@ export const useGuardian = (
                 lastDistractionKeyRef.current = key;
 
                 if (now < (dismissCooldownUntilRef.current[key] || 0)) {
+                    console.warn(`[Guardian] Skipping "${detectedName}" due to cooldown (${(dismissCooldownUntilRef.current[key] || 0) - now}ms left).`);
                     return;
                 }
 
                 const restLocked = isRestLockedByPomodoroRef.current;
                 if (restLocked || isQuotaExhausted || (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key])) {
+                    console.warn(`[Guardian] Enforcing lock on "${detectedName}" due to ${restLocked ? 'restLocked' : isQuotaExhausted ? 'quotaExhausted' : 'lockout'}.`);
                     const targetIsBrowser = isBrowserApp(win.owner?.name || '');
                     armSpeechLockedPopup({
                         key,
@@ -1099,9 +1162,11 @@ export const useGuardian = (
                 );
                 if (hasActiveRestSession() && !isHardBlocked && !currentState.current.isFocusSessionActive && !isQuotaExhausted) {
                     if (updateActiveRestLabel(key, detectedName, win)) {
+                        console.warn(`[Guardian] Skipping popup for "${detectedName}" due to rest (pill updated).`);
                         return;
                     }
                 }
+                console.log(`[Guardian] Blocking "${detectedName}" | app="${win.owner?.name || ''}" url="${win.url || ''}" title="${win.title || ''}" focusMode=${currentState.current.isFocusSessionActive}`);
 
                 focusFallbackIfNoFloatingPopup();
                 const targetIsBrowser = isBrowserApp(win.owner?.name || '');
@@ -1135,13 +1200,36 @@ export const useGuardian = (
                 });
             };
 
+            // Run instant local distraction classifier synchronously BEFORE checking inFlightSignatureRef
+            // so known distractions (Instagram, Pinterest, Facebook, JioHotstar, etc.) NEVER wait on Gemini/oEmbed.
+            if (!isYouTube && !(isBrowser && isSearchEnginePage(win.url || '', win.title || ''))) {
+                const instant = localClassifyDistraction(win.owner?.name || '', win.title || '', win.url || '');
+                if (instant.isDistraction) {
+                    clearInFlight();
+                    setIsProductiveYouTube(false);
+                    const detectedName =
+                        instant.label && !(isBrowser && isBrowserApp(instant.label))
+                            ? instant.label
+                            : isBrowser
+                            ? extractSiteLabel(win.url || '', win.title || '')
+                            : win.owner?.name || 'Distraction';
+                    applyDistractionBlock(detectedName, 'INTERROGATION');
+                    return;
+                }
+            }
+
             // 3. YouTube Objective-Aware Evaluation (allows productive/educational videos, flags movie reviews, Shorts, entertainment)
             const activeObj = currentState.current.activeObjectiveTitle;
             const signature = `${appName}|${title}|${url}|${isYouTube ? activeObj : ''}`;
-            if (signature === inFlightSignatureRef.current) {
+            if (signature === inFlightSignatureRef.current && !isInFlightStale()) {
                 return;
             }
+            if (isInFlightStale()) {
+                console.warn('[Guardian] Expiring stale in-flight classification (>4s).');
+                clearInFlight();
+            }
             inFlightSignatureRef.current = signature;
+            inFlightStartedAtRef.current = Date.now();
 
             const requestGen = windowGenRef.current;
 
@@ -1416,20 +1504,7 @@ export const useGuardian = (
                 return;
             }
 
-            // 4. Instant-first local distraction check, then Gemini fallback for unknown sites/clones
-            const instant = localClassifyDistraction(win.owner?.name || '', win.title || '', win.url || '');
-            if (instant.isDistraction) {
-                inFlightSignatureRef.current = '';
-                const detectedName =
-                    instant.label && !(isBrowser && isBrowserApp(instant.label))
-                        ? instant.label
-                        : isBrowser
-                        ? extractSiteLabel(win.url || '', win.title || '')
-                        : win.owner?.name || 'Distraction';
-                applyDistractionBlock(detectedName, 'INTERROGATION');
-                return;
-            }
-
+            // 4. Gemini fallback for unknown sites/clones (instant local check already ran above)
             classifyWindowDistraction(win.owner?.name || '', win.title || '', win.url || '')
                 .then(async (classification) => {
                     // Ignore stale responses if the user already closed/navigated away from this tab
@@ -1627,7 +1702,7 @@ export const useGuardian = (
         const enforcementInterval = setInterval(() => {
             if (Date.now() < globalDismissCooldownUntilRef.current) return;
             recheckForegroundWindow();
-        }, 2000);
+        }, 1000);
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('beforeunload', handleBeforeUnload);

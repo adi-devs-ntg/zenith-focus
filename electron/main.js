@@ -411,6 +411,7 @@ const BROWSER_NAMES = ['chrome', 'brave', 'msedge', 'edge', 'firefox', 'opera', 
 const BROWSER_PROCESS_REGEX = new RegExp(`\\b(google chrome|microsoft edge|mozilla firefox|${BROWSER_NAMES.join('|')})\\b`, 'i');
 const browserUrlCache = new Map();
 const inFlightUrlLookups = new Map();
+let consecutiveNullActiveWinCount = 0;
 
 function getPlatformCapabilities() {
     const isWin = process.platform === 'win32';
@@ -431,7 +432,7 @@ ipcMain.handle('get-capabilities', () => getPlatformCapabilities());
 
 function getBrowserUrlFromHwnd(hwnd, titleHint = '') {
     if (!hwnd || process.platform !== 'win32') return Promise.resolve('');
-    const key = `${hwnd}|${titleHint}`;
+    const key = String(hwnd);
     const existing = inFlightUrlLookups.get(key);
     if (existing) return existing;
 
@@ -452,7 +453,7 @@ function getBrowserUrlFromHwnd(hwnd, titleHint = '') {
             '  }',
             '}',
         ].join('; ');
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 2000, windowsHide: true }, (err, stdout) => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 2500, windowsHide: true }, (err, stdout) => {
             inFlightUrlLookups.delete(key);
             if (err || !stdout) return resolve('');
             const raw = String(stdout).trim().split(/\r?\n/)[0]?.trim() || '';
@@ -475,8 +476,8 @@ async function enrichActiveWindowWithUrl(result) {
     const title = result.title || '';
     const cacheKey = `${result.owner?.processId || 0}|${result.id || 0}|${title}`;
     const cached = browserUrlCache.get(cacheKey);
-    // Cache real URLs for 3s, but only cache empty '' for 500ms so loading tabs re-check immediately.
-    const ttl = cached?.url ? 3000 : 500;
+    // Cache real URLs for 3s, and empty '' for 1000ms so loading tabs re-check without starving CPU.
+    const ttl = cached?.url ? 3000 : 1000;
     if (cached && Date.now() - cached.ts < ttl) {
         return cached.url ? { ...result, url: cached.url } : result;
     }
@@ -1903,9 +1904,10 @@ if (!gotTheLock) {
                     }
                 }, 60);
                 const shouldFocusPopup =
-                    payload?.kind === 'idle' &&
-                    !payload?.keepNonIntrusive &&
-                    !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed());
+                    payload?.kind === 'blocking' ||
+                    (payload?.kind === 'idle' &&
+                        !payload?.keepNonIntrusive &&
+                        !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()));
                 revealFloatingPopupWindow(floatingPopupWindow, shouldFocusPopup);
             }
         });
@@ -1931,9 +1933,10 @@ if (!gotTheLock) {
             if (!win.webContents.isLoading() && pendingFloatingPopupPayload) {
                 win.webContents.send('floating-popup-data', pendingFloatingPopupPayload);
                 const shouldFocusPopup =
-                    payload?.kind === 'idle' &&
-                    !payload?.keepNonIntrusive &&
-                    !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed());
+                    payload?.kind === 'blocking' ||
+                    (payload?.kind === 'idle' &&
+                        !payload?.keepNonIntrusive &&
+                        !(emergencyOverlayWindow && !emergencyOverlayWindow.isDestroyed()));
                 revealFloatingPopupWindow(win, shouldFocusPopup);
             }
             return { ok: true };
@@ -2639,7 +2642,10 @@ if (!gotTheLock) {
     powerMonitor.on('resume', () => { isSystemIdleOrLocked = false; });
 
     setInterval(async () => {
-        if (isSystemIdleOrLocked) return;
+        if (isSystemIdleOrLocked) {
+            consecutiveNullActiveWinCount = 0;
+            return;
+        }
         try {
             const activeWinFunc = await getActiveWinModule();
             if (!activeWinFunc) return;
@@ -2648,6 +2654,14 @@ if (!gotTheLock) {
             if (!fn) return;
 
             const rawResult = await fn();
+            if (!rawResult) {
+                consecutiveNullActiveWinCount += 1;
+                if (consecutiveNullActiveWinCount === 6 || consecutiveNullActiveWinCount % 30 === 0) {
+                    console.warn(`[Main] active-win returned null for ${consecutiveNullActiveWinCount} consecutive polls.`);
+                }
+                return;
+            }
+            consecutiveNullActiveWinCount = 0;
             const result = await enrichActiveWindowWithUrl(rawResult);
             
             if (result && (!lastActiveWindow || lastActiveWindow.id !== result.id || lastActiveWindow.title !== result.title || (lastActiveWindow.url || '') !== (result.url || '') || lastActiveWindow.owner?.processId !== result.owner?.processId)) {
