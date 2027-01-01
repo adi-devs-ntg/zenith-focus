@@ -2353,6 +2353,9 @@ if (!gotTheLock) {
         });
     });
 
+    const googleTtsCache = new Map();
+    const GOOGLE_TTS_CACHE_MAX = 60;
+
     ipcMain.handle('get-google-tts', async (event, { text, lang }) => {
         try {
             const cleanText = (text || '')
@@ -2364,6 +2367,14 @@ if (!gotTheLock) {
             if (!cleanText) return { success: false, error: 'Empty text' };
 
             const targetLang = lang || 'en-GB';
+            const cacheKey = `${targetLang}|${cleanText}`;
+            const cachedUrls = googleTtsCache.get(cacheKey);
+            if (cachedUrls && cachedUrls.length > 0) {
+                // Refresh LRU recency
+                googleTtsCache.delete(cacheKey);
+                googleTtsCache.set(cacheKey, cachedUrls);
+                return { success: true, audioUrls: cachedUrls, audioDataUrl: cachedUrls[0], cached: true };
+            }
 
             // Split text into chunks <= 140 chars to bypass Google TTS query limit
             const splitTextIntoTTSChunks = (rawText, maxLength = 140) => {
@@ -2403,12 +2414,12 @@ if (!gotTheLock) {
             const chunks = splitTextIntoTTSChunks(cleanText, 140);
 
             // Fetch with timeout and race both Google TTS endpoints in parallel so the fastest wins
-            const fetchAudioBytes = async (url, headers, timeoutMs = 4500) => {
+            const fetchAudioBytes = async (url, headers, timeoutMs = 6500) => {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), timeoutMs);
                 try {
                     const res = await fetch(url, { headers, signal: controller.signal });
-                    if (!res || !res.ok) throw new Error('TTS HTTP ' + (res?.status || 0));
+                    if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 0}`);
                     const arrayBuffer = await res.arrayBuffer();
                     if (!arrayBuffer || arrayBuffer.byteLength < 100) throw new Error('Empty TTS audio');
                     return `data:audio/mp3;base64,${Buffer.from(arrayBuffer).toString('base64')}`;
@@ -2417,35 +2428,60 @@ if (!gotTheLock) {
                 }
             };
 
-            const fetchChunk = async (chunk) => {
+            const formatAggError = (err) => {
+                if (err?.errors && Array.isArray(err.errors)) {
+                    return err.errors.map((e) => e?.message || String(e)).join(' / ');
+                }
+                return err?.message || String(err);
+            };
+
+            const fetchChunkOnce = (chunk) => {
                 const encoded = encodeURIComponent(chunk);
                 const gtxUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${targetLang}&q=${encoded}`;
                 const twUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encoded}&tl=${targetLang}&client=tw-ob`;
+                return Promise.any([
+                    fetchAudioBytes(gtxUrl, {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                    }),
+                    fetchAudioBytes(twUrl, {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        'Referer': 'https://translate.google.com/'
+                    })
+                ]);
+            };
+
+            const fetchChunk = async (chunk) => {
                 try {
-                    return await Promise.any([
-                        fetchAudioBytes(gtxUrl, {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-                        }),
-                        fetchAudioBytes(twUrl, {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                            'Referer': 'https://translate.google.com/'
-                        })
-                    ]);
-                } catch {
-                    return null;
+                    return await fetchChunkOnce(chunk);
+                } catch (firstErr) {
+                    console.warn(`[Google TTS] First attempt failed (${targetLang}): ${formatAggError(firstErr)} — retrying in 300ms`);
+                    await new Promise((r) => setTimeout(r, 300));
+                    try {
+                        return await fetchChunkOnce(chunk);
+                    } catch (retryErr) {
+                        console.warn(`[Google TTS] Retry failed (${targetLang}): ${formatAggError(retryErr)}`);
+                        return null;
+                    }
                 }
             };
 
-            const chunkResults = await Promise.all(chunks.map(chunk => fetchChunk(chunk)));
+            const chunkResults = await Promise.all(chunks.map((chunk) => fetchChunk(chunk)));
             const audioUrls = chunkResults.filter(Boolean);
 
-            if (audioUrls.length === 0) {
-                return { success: false, error: 'Failed to synthesize Google voice chunks' };
+            if (audioUrls.length !== chunks.length) {
+                console.warn(`[Google TTS] Incomplete synthesis (${audioUrls.length}/${chunks.length} chunks) — falling back to complete local voice`);
+                return { success: false, error: `Incomplete Google voice chunks (${audioUrls.length}/${chunks.length})` };
             }
+
+            if (googleTtsCache.size >= GOOGLE_TTS_CACHE_MAX) {
+                const oldestKey = googleTtsCache.keys().next().value;
+                if (oldestKey) googleTtsCache.delete(oldestKey);
+            }
+            googleTtsCache.set(cacheKey, audioUrls);
 
             return { success: true, audioUrls, audioDataUrl: audioUrls[0] };
         } catch (err) {
-            console.error('[Google TTS Main Error]', err);
+            console.warn('[Google TTS] Handler error:', err?.message || err);
             return { success: false, error: err.message };
         }
     });

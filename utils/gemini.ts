@@ -373,10 +373,11 @@ const playAudioChunks = (
     urls: string[],
     speechId: number,
     onEnd?: () => void,
-    onPlaybackFailure?: () => void
+    onPlaybackFailure?: (reason?: string) => void
 ): void => {
     let currentIndex = 0;
     let startedAnyChunk = false;
+    let retriedFirstPlay = false;
     let ended = false;
 
     const finishOnce = () => {
@@ -428,12 +429,13 @@ const playAudioChunks = (
 
         const handleFailure = (err?: unknown) => {
             if (speechId !== activeSpeechId) return;
-            console.warn('[Zeincy TTS] Playback error:', err);
+            const reason = err instanceof Error ? err.message : String(err || 'audio playback failed');
+            console.warn('[Zeincy TTS] Playback error:', reason);
             // If playback failed before speaking a single chunk, fall back cleanly instead of going silent
             if (!startedAnyChunk && onPlaybackFailure) {
                 currentAudio = null;
                 preloadedAudio = null;
-                onPlaybackFailure();
+                onPlaybackFailure(`audio playback error (${reason})`);
                 return;
             }
             advance();
@@ -447,7 +449,19 @@ const playAudioChunks = (
         };
         audio.onended = advance;
         audio.onerror = handleFailure;
-        audio.play().catch(handleFailure);
+        audio.play().catch((err) => {
+            if (speechId !== activeSpeechId) return;
+            if (!startedAnyChunk && !retriedFirstPlay) {
+                retriedFirstPlay = true;
+                setTimeout(() => {
+                    if (speechId !== activeSpeechId) return;
+                    applySpeechRate(audio);
+                    audio.play().catch(handleFailure);
+                }, 150);
+                return;
+            }
+            handleFailure(err);
+        });
     };
 
     playNext();
@@ -636,8 +650,9 @@ export const speakZeincy = (
     };
 
     // Fallback order for Google voices: Google TTS -> Native Windows SAPI -> Web Speech API
-    const fallbackSpeak = () => {
+    const fallbackSpeak = (reason: string) => {
         if (thisSpeechId !== activeSpeechId) return;
+        console.warn('[Zeincy TTS] Falling back to local voice because:', reason);
         if (typeof window !== 'undefined' && window.electronAPI?.speakNative) {
             speakWithNativeFallback(cleanText, preferBritish, fallbackVoiceName, thisSpeechId, onEnd, webSpeechFallback);
             return;
@@ -648,7 +663,7 @@ export const speakZeincy = (
     // Handle Fluent Google Voices
     if (isGoogleVoice) {
         const lang = targetVoice === 'google_us_female' ? 'en-US' : 'en-GB';
-        const cacheKey = `${targetVoice}|${cleanText}`;
+        const cacheKey = `${targetVoice}|${lang}|${cleanText}`;
         const cachedUrls = ttsChunkCache.get(cacheKey);
         if (cachedUrls && cachedUrls.length > 0) {
             playAudioChunks(cachedUrls, thisSpeechId, onEnd, fallbackSpeak);
@@ -670,12 +685,10 @@ export const speakZeincy = (
                     }
                     playAudioChunks(urls, thisSpeechId, onEnd, fallbackSpeak);
                 } else {
-                    console.warn('[Zeincy TTS] Google TTS returned no audio:', res?.error || 'unknown error');
-                    fallbackSpeak();
+                    fallbackSpeak(res?.error || 'Google TTS returned no audio');
                 }
             }).catch((err) => {
-                console.warn('[Zeincy TTS] Google TTS IPC failed:', err?.message || err);
-                fallbackSpeak();
+                fallbackSpeak(`Google TTS IPC failed (${err?.message || err})`);
             });
             return;
         }
