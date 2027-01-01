@@ -109,7 +109,6 @@ const YouTubeInstructionCard: React.FC<BlockingOverlayProps> = ({
 
     const handleAcknowledge = () => {
         onAcknowledge?.();
-        onClose?.();
     };
 
     return (

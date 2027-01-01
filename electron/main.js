@@ -2103,6 +2103,59 @@ if (!gotTheLock) {
         });
     };
 
+    const safeCloseActiveTab = (hwnd, label = 'tab') => {
+        if (process.platform !== 'win32') return Promise.resolve(false);
+        const numericHwnd = Number(hwnd);
+        if (!Number.isFinite(numericHwnd) || numericHwnd <= 0) {
+            return sendCloseTabShortcut(label);
+        }
+        const psScript = [
+            "Add-Type -AssemblyName UIAutomationClient",
+            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinSafe { [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); }'",
+            `$hwnd = [IntPtr]${numericHwnd}`,
+            "$el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)",
+            "$tabCount = 0",
+            "if ($null -ne $el) {",
+            "  try {",
+            "    $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)",
+            "    $tabs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)",
+            "    $tabCount = $tabs.Count",
+            "  } catch {}",
+            "}",
+            "if ([WinSafe]::IsIconic($hwnd)) { [void][WinSafe]::ShowWindow($hwnd, 9); Start-Sleep -Milliseconds 120 }",
+            "[void][WinSafe]::SetForegroundWindow($hwnd)",
+            "Start-Sleep -Milliseconds 100",
+            "$wshell = New-Object -ComObject WScript.Shell",
+            "if ($tabCount -le 1) {",
+            "  $wshell.SendKeys('^t')",
+            "  Start-Sleep -Milliseconds 140",
+            "  $wshell.SendKeys('^+{TAB}')",
+            "  Start-Sleep -Milliseconds 100",
+            "  $wshell.SendKeys('^w')",
+            "} else {",
+            "  $wshell.SendKeys('^w')",
+            "}",
+            "Write-Output $tabCount"
+        ].join('\n');
+        return new Promise((resolve) => {
+            execFile(
+                'powershell.exe',
+                ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+                { timeout: 4500, windowsHide: true },
+                (err, stdout) => {
+                    if (err) {
+                        console.warn(`[Main] safeCloseActiveTab(${label}) failed:`, err?.message || err);
+                        resolve(false);
+                        return;
+                    }
+                    const count = parseInt(String(stdout || '0').trim().split(/\r?\n/).pop() || '0', 10) || 0;
+                    console.log(`[Main] Safely closed ${label} (tabCount=${count})`);
+                    resolve(true);
+                }
+            );
+        });
+    };
+
     const closeActiveBrowserTabIfMatches = async (predicate, label, fallbackPattern = '') => {
         if (floatingPopupWindow && !floatingPopupWindow.isDestroyed()) {
             floatingPopupWindow.destroy();
@@ -2121,7 +2174,7 @@ if (!gotTheLock) {
             const appName = (win?.owner?.name || '').toLowerCase();
             const isZenith = title.includes('zenith') || appName.includes('electron');
             if (!isZenith && predicate({ appName, title, url })) {
-                return sendCloseTabShortcut(label);
+                return await safeCloseActiveTab(win.id, label);
             }
         }
         if (fallbackPattern) {

@@ -599,6 +599,40 @@ const contractChecks: { name: string; pass: boolean }[] = [
       );
     })(),
   },
+  {
+    name: 'YouTubeInstructionCard Acknowledge calls ONLY onAcknowledge (no onClose redirect to Zenith)',
+    pass: (() => {
+      const instMatch = overlaySrc.match(/const YouTubeInstructionCard[\s\S]*?const YouTubeUsualCard|const YouTubeInstructionCard[\s\S]*?const YouTubeDistractionCard/);
+      const instSrc = instMatch ? instMatch[0] : '';
+      const ackFn = instSrc.match(/const handleAcknowledge = \(\) => \{[\s\S]*?\};/);
+      return Boolean(
+        ackFn &&
+        ackFn[0].includes('onAcknowledge?.();') &&
+        !ackFn[0].includes('onClose')
+      );
+    })(),
+  },
+  {
+    name: 'Instant /shorts/ fast-path runs before YOUTUBE_INSTRUCTION/oEmbed/Gemini with POMODOROS_TO_UNLOCK_REST = 1 & safe single-tab close',
+    pass: (() => {
+      const mainSrc = fs.readFileSync(path.join(root, 'electron/main.js'), 'utf8');
+      const shortsIdx = guardianSrc.indexOf('if (isShortsUrl)');
+      const instIdx = guardianSrc.indexOf("if (!youtubeAcknowledgedRef.current && !focusActiveNow && !restLockedNow)");
+      const oembedIdx = guardianSrc.indexOf('fetchYouTubeOEmbedTitle(incomingVideoId)');
+      const unlockFn = (needed: number, completed: number) => completed + 1 >= needed;
+      return (
+        guardianSrc.includes('const POMODOROS_TO_UNLOCK_REST = 1;') &&
+        guardianSrc.includes('pomodorosCompletedSinceLock') &&
+        shortsIdx > 0 &&
+        instIdx > shortsIdx &&
+        oembedIdx > shortsIdx &&
+        mainSrc.includes('const safeCloseActiveTab = (hwnd, label') &&
+        mainSrc.includes('return await safeCloseActiveTab(win.id, label);') &&
+        unlockFn(1, 0) === true &&
+        unlockFn(2, 0) === false
+      );
+    })(),
+  },
 ];
 
 let failed = 0;

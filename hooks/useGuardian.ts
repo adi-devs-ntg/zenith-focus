@@ -57,32 +57,45 @@ const normalizeAppKey = (str: string): string => {
 };
 
 const MAX_REST_EXTENSIONS = 1;
+const POMODOROS_TO_UNLOCK_REST = 1;
 const LOCKOUT_DURATION_MS = 180000;
 const REST_LOCK_STORAGE_KEY = 'zenith_rest_locked_until_pomodoro';
 
-const readRestLockedByPomodoro = (): boolean => {
-    if (typeof localStorage === 'undefined') return false;
+interface RestLockState {
+    locked: boolean;
+    pomodorosCompletedSinceLock: number;
+}
+
+const readRestLockState = (): RestLockState => {
+    if (typeof localStorage === 'undefined') return { locked: false, pomodorosCompletedSinceLock: 0 };
     try {
         const raw = localStorage.getItem(REST_LOCK_STORAGE_KEY);
-        if (!raw) return false;
+        if (!raw) return { locked: false, pomodorosCompletedSinceLock: 0 };
         const parsed = JSON.parse(raw);
         if (parsed?.locked && parsed?.date === getLocalDateString()) {
-            return true;
+            return {
+                locked: true,
+                pomodorosCompletedSinceLock: Math.max(0, Number(parsed?.pomodorosCompletedSinceLock) || 0),
+            };
         }
         localStorage.removeItem(REST_LOCK_STORAGE_KEY);
-        return false;
+        return { locked: false, pomodorosCompletedSinceLock: 0 };
     } catch {
-        return false;
+        return { locked: false, pomodorosCompletedSinceLock: 0 };
     }
 };
 
-const writeRestLockedByPomodoro = (locked: boolean): void => {
+const writeRestLockState = (locked: boolean, pomodorosCompletedSinceLock: number = 0): void => {
     if (typeof localStorage === 'undefined') return;
     try {
         if (locked) {
             localStorage.setItem(
                 REST_LOCK_STORAGE_KEY,
-                JSON.stringify({ locked: true, date: getLocalDateString() })
+                JSON.stringify({
+                    locked: true,
+                    date: getLocalDateString(),
+                    pomodorosCompletedSinceLock: Math.max(0, pomodorosCompletedSinceLock),
+                })
             );
         } else {
             localStorage.removeItem(REST_LOCK_STORAGE_KEY);
@@ -200,19 +213,28 @@ export const useGuardian = (
     const [activeEmergencyGrant, setActiveEmergencyGrant] = useState<{ appName: string; remainingSeconds: number } | null>(null);
     const [isProductiveYouTube, setIsProductiveYouTube] = useState(false);
     const [youtubeConfirmation, setYoutubeConfirmation] = useState<{ title: string; reason: string; timestamp: number } | null>(null);
-    const [isRestLockedByPomodoro, setIsRestLockedByPomodoroState] = useState<boolean>(() => readRestLockedByPomodoro());
+    const initialRestLock = readRestLockState();
+    const [isRestLockedByPomodoro, setIsRestLockedByPomodoroState] = useState<boolean>(() => initialRestLock.locked);
 
     const blockingStateRef = useRef<typeof blockingState>(null);
-    const isRestLockedByPomodoroRef = useRef<boolean>(isRestLockedByPomodoro);
-    const setRestLockedByPomodoro = (locked: boolean) => {
+    const isRestLockedByPomodoroRef = useRef<boolean>(initialRestLock.locked);
+    const pomodorosCompletedSinceLockRef = useRef<number>(initialRestLock.pomodorosCompletedSinceLock);
+    const setRestLockedByPomodoro = (locked: boolean, completedCount: number = 0) => {
         isRestLockedByPomodoroRef.current = locked;
-        writeRestLockedByPomodoro(locked);
+        pomodorosCompletedSinceLockRef.current = locked ? completedCount : 0;
+        writeRestLockState(locked, locked ? completedCount : 0);
         setIsRestLockedByPomodoroState(locked);
     };
     const unlockRestAfterPomodoro = () => {
-        setRestLockedByPomodoro(false);
-        restExtensionCountRef.current = {};
-        lockedOutAppsRef.current = {};
+        if (!isRestLockedByPomodoroRef.current) return;
+        const nextCount = pomodorosCompletedSinceLockRef.current + 1;
+        if (nextCount >= POMODOROS_TO_UNLOCK_REST) {
+            setRestLockedByPomodoro(false, 0);
+            restExtensionCountRef.current = {};
+            lockedOutAppsRef.current = {};
+        } else {
+            setRestLockedByPomodoro(true, nextCount);
+        }
     };
     const activeRestRef = useRef<ActiveRestSession | null>(null);
     const lockedOutAppsRef = useRef<{ [key: string]: number }>({});
@@ -1112,6 +1134,38 @@ export const useGuardian = (
                 }
 
                 const restLocked = isRestLockedByPomodoroRef.current;
+                const focusActiveNow = currentState.current.isFocusSessionActive;
+                // Priority 1: Focus Session Active -> strict 3s close, zero rest allowed
+                if (focusActiveNow) {
+                    console.log(`[Guardian] Priority 1 (Focus Session) blocking "${detectedName}"`);
+                    focusFallbackIfNoFloatingPopup();
+                    const targetIsBrowser = isBrowserApp(win.owner?.name || '');
+                    interrogationTargetRef.current = {
+                        key,
+                        host: getUrlHostname(win.url || ''),
+                        appName: (win.owner?.name || '').toLowerCase(),
+                        processId: win.owner?.processId,
+                        isBrowser: targetIsBrowser,
+                    };
+                    setBlockingState({
+                        type: blockType,
+                        appName: detectedName,
+                        processId: win.owner?.processId,
+                        isBrowser: targetIsBrowser,
+                        winTitle: extra?.winTitle || win.title,
+                        winUrl: win.url,
+                        distractionReason: extra?.distractionReason,
+                        objectiveTitle: extra?.objectiveTitle,
+                        remainingQuota,
+                        appLimit,
+                        appUsed,
+                        isQuotaExhausted,
+                        dailyGoalMet,
+                        isFocusSessionActive: true,
+                    });
+                    return;
+                }
+                // Priority 2: Rest Locked by Pomodoro / quota exhausted / lockout -> speak full sentence, close tab, redirect home
                 if (restLocked || isQuotaExhausted || (lockedOutAppsRef.current[key] && now < lockedOutAppsRef.current[key])) {
                     console.warn(`[Guardian] Enforcing lock on "${detectedName}" due to ${restLocked ? 'restLocked' : isQuotaExhausted ? 'quotaExhausted' : 'lockout'}.`);
                     const targetIsBrowser = isBrowserApp(win.owner?.name || '');
@@ -1140,7 +1194,7 @@ export const useGuardian = (
                         winTitle: win.title,
                         winUrl: win.url,
                         distractionReason: restLocked
-                            ? 'Complete at least one Pomodoro session (25m) to have a rest.'
+                            ? `Complete at least ${POMODOROS_TO_UNLOCK_REST} Pomodoro session (25m) to unlock rest again.`
                             : undefined,
                         remainingQuota,
                         appLimit,
@@ -1234,20 +1288,115 @@ export const useGuardian = (
             const requestGen = windowGenRef.current;
 
             if (isYouTube) {
-                const restRunningNow = hasActiveRestSession() && !currentState.current.isFocusSessionActive;
+                const focusActiveNow = currentState.current.isFocusSessionActive;
+                const restRunningNow = hasActiveRestSession() && !focusActiveNow;
+                const restLockedNow = isRestLockedByPomodoroRef.current;
                 const incomingVideoIdEarly = extractYouTubeVideoId(win.url || '') || '';
+                const isShortsUrl = /\/shorts(\/|$|\?)/i.test(win.url || '');
 
+                // Priority 3: Active Rest Timer -> uninterrupted pill, zero duplicate popups
                 if (restRunningNow) {
-                    // During an active wall-clock rest, NEVER show YOUTUBE_INSTRUCTION,
-                    // YOUTUBE_DISTRACTION, or YOUTUBE_UNVERIFIED — just keep pill synced to YouTube.
-                    inFlightSignatureRef.current = '';
+                    clearInFlight();
                     youtubeAcknowledgedRef.current = true;
                     updateActiveRestLabel('youtube', 'YouTube', win, incomingVideoIdEarly);
                     return;
                 }
 
-                if (!youtubeAcknowledgedRef.current) {
-                    inFlightSignatureRef.current = '';
+                // Fast-path YouTube /shorts/: NEVER wait on YOUTUBE_INSTRUCTION, oEmbed, or Gemini!
+                if (isShortsUrl) {
+                    clearInFlight();
+                    ytIsDistractionRef.current = true;
+                    setIsProductiveYouTube(false);
+                    const ytQuota = getAppQuota('YouTube');
+                    const shortsTitle = (win.title || '').replace(/\s*-\s*youtube$/i, '').trim() || 'YouTube Shorts';
+                    youtubeDistractionRawTitleRef.current = win.title || '';
+                    youtubeCardUrlRef.current = win.url || '';
+
+                    // Priority 1: Focus Session Active -> strict 3s close, zero rest allowed
+                    if (focusActiveNow) {
+                        console.log(`[Guardian] Priority 1 (Focus Session) fast-blocking Shorts: url="${win.url || ''}"`);
+                        focusFallbackIfNoFloatingPopup();
+                        setBlockingState({
+                            type: 'YOUTUBE_DISTRACTION',
+                            appName: 'YouTube',
+                            processId: win.owner?.processId,
+                            isBrowser: true,
+                            winTitle: shortsTitle,
+                            winUrl: win.url || '',
+                            distractionReason: 'YouTube Shorts blocked during active Focus Session.',
+                            objectiveTitle: activeObj,
+                            remainingQuota: ytQuota.remainingQuota,
+                            appLimit: ytQuota.appLimit,
+                            appUsed: ytQuota.appUsed,
+                            isQuotaExhausted: ytQuota.isQuotaExhausted,
+                            dailyGoalMet: currentState.current.dailyGoalMet,
+                            isFocusSessionActive: true,
+                        });
+                        return;
+                    }
+
+                    // Priority 2: Rest Locked by Pomodoro / quota exhausted / lockout -> speak full sentence, close tab, redirect home
+                    const isLockedOut = Boolean(lockedOutAppsRef.current['youtube'] && Date.now() < lockedOutAppsRef.current['youtube']);
+                    if (restLockedNow || ytQuota.isQuotaExhausted || isLockedOut) {
+                        console.warn(`[Guardian] Priority 2 fast-locking Shorts (${restLockedNow ? 'restLocked' : ytQuota.isQuotaExhausted ? 'quotaExhausted' : 'lockout'}).`);
+                        armSpeechLockedPopup({
+                            key: 'youtube',
+                            appName: 'YouTube',
+                            processId: win.owner?.processId,
+                            isBrowser: true,
+                            winUrl: win.url || '',
+                            winTitle: shortsTitle,
+                            redirectHome: restLockedNow,
+                        });
+                        focusFallbackIfNoFloatingPopup();
+                        setBlockingState({
+                            type: restLockedNow ? 'YOUTUBE_DISTRACTION' : 'LIMIT_REACHED',
+                            appName: 'YouTube',
+                            processId: win.owner?.processId,
+                            isBrowser: true,
+                            winTitle: shortsTitle,
+                            winUrl: win.url || '',
+                            distractionReason: restLockedNow
+                                ? `Complete at least ${POMODOROS_TO_UNLOCK_REST} Pomodoro session (25m) to unlock rest again.`
+                                : 'Rest time is complete — get back to focus.',
+                            objectiveTitle: activeObj,
+                            remainingQuota: ytQuota.remainingQuota,
+                            appLimit: ytQuota.appLimit,
+                            appUsed: ytQuota.appUsed,
+                            isQuotaExhausted: restLockedNow || ytQuota.isQuotaExhausted,
+                            isRestLockedByPomodoro: restLockedNow,
+                            canExtend: false,
+                            dailyGoalMet: currentState.current.dailyGoalMet,
+                        });
+                        return;
+                    }
+
+                    // Priority 4: Normal Idle State -> instant Rest popup (1m-5m)
+                    console.log(`[Guardian] Priority 4 (Idle) fast-blocking Shorts: url="${win.url || ''}"`);
+                    focusFallbackIfNoFloatingPopup();
+                    setBlockingState({
+                        type: 'YOUTUBE_DISTRACTION',
+                        appName: 'YouTube',
+                        processId: win.owner?.processId,
+                        isBrowser: true,
+                        winTitle: shortsTitle,
+                        winUrl: win.url || '',
+                        distractionReason: 'YouTube Shorts detected.',
+                        objectiveTitle: activeObj,
+                        remainingQuota: ytQuota.remainingQuota,
+                        appLimit: ytQuota.appLimit,
+                        appUsed: ytQuota.appUsed,
+                        isQuotaExhausted: ytQuota.isQuotaExhausted,
+                        dailyGoalMet: currentState.current.dailyGoalMet,
+                        isFocusSessionActive: false,
+                    });
+                    return;
+                }
+
+                // Only show YOUTUBE_INSTRUCTION in Priority 4 (Idle) before acknowledging;
+                // never hide Priority 1 (Focus) or Priority 2 (Pomodoro Lock) behind it on video pages!
+                if (!youtubeAcknowledgedRef.current && !focusActiveNow && !restLockedNow) {
+                    clearInFlight();
                     focusFallbackIfNoFloatingPopup();
                     setBlockingState({
                         type: 'YOUTUBE_INSTRUCTION',
@@ -1435,8 +1584,9 @@ export const useGuardian = (
                         }
                         const ytQuota = getAppQuota('YouTube');
                         const restLockedYt = isRestLockedByPomodoroRef.current;
+                        const focusActiveYt = currentState.current.isFocusSessionActive;
                         const isLockedOut = Boolean(lockedOutAppsRef.current['youtube'] && Date.now() < lockedOutAppsRef.current['youtube']);
-                        if (restLockedYt || ytQuota.isQuotaExhausted || isLockedOut) {
+                        if (!focusActiveYt && (restLockedYt || ytQuota.isQuotaExhausted || isLockedOut)) {
                             armSpeechLockedPopup({
                                 key: 'youtube',
                                 appName: 'YouTube',
@@ -1454,7 +1604,7 @@ export const useGuardian = (
                                 winTitle: ytResult.cleanTitle,
                                 winUrl: win.url || ytResult.url,
                                 distractionReason: restLockedYt
-                                    ? 'Complete at least one Pomodoro session (25m) to have a rest.'
+                                    ? `Complete at least ${POMODOROS_TO_UNLOCK_REST} Pomodoro session (25m) to unlock rest again.`
                                     : 'Rest time is complete — get back to focus.',
                                 objectiveTitle: activeObj,
                                 remainingQuota: ytQuota.remainingQuota,
