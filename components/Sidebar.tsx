@@ -3,6 +3,7 @@ import React from 'react';
 import { Clock, Settings, CheckSquare, CalendarDays, Layout, PenLine, Bot } from 'lucide-react';
 import { User, UserStats } from '../types';
 import { ProfileMenu } from './ProfileMenu';
+import { GooeyNav } from './GooeyNav';
 
 interface SidebarProps {
   activeTab: string;
@@ -27,30 +28,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isGlassmorphism = true,
   isBlackText = false
 }) => {
-  const [zoomFactor, setZoomFactor] = React.useState<number>(() => {
-    if (typeof window !== 'undefined' && window.electronAPI?.getZoomFactor) {
-      return window.electronAPI.getZoomFactor();
-    }
-    return 1.0;
-  });
-
-  React.useEffect(() => {
-    const updateZoom = () => {
-      if (window.electronAPI?.getZoomFactor) {
-        setZoomFactor(window.electronAPI.getZoomFactor());
-      }
-    };
-    updateZoom();
-    window.addEventListener('resize', updateZoom);
-    window.addEventListener('keydown', updateZoom);
-    window.addEventListener('keyup', updateZoom);
-    return () => {
-      window.removeEventListener('resize', updateZoom);
-      window.removeEventListener('keydown', updateZoom);
-      window.removeEventListener('keyup', updateZoom);
-    };
-  }, []);
-
   const navItems = [
     { id: 'planner', icon: CalendarDays, label: 'Planner Dashboard' },
     { id: 'home', icon: Clock, label: 'Focus' },
@@ -62,49 +39,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <div className={`w-20 h-full flex flex-col items-center py-8 z-50 transition-all duration-300 ${
+    <div className={`w-20 h-full flex flex-col items-center py-6 z-50 transition-all duration-300 ${
       isGlassmorphism
-        ? 'glass-panel border-r'
+        ? 'bg-transparent'
         : isBlackText
         ? 'bg-white border-r border-black/10'
         : 'bg-[#09090b] border-r border-white/[0.08]'
     }`}>
-      <div className="mb-12">
+      <div className="mb-4">
         <span className={`text-xl font-black tracking-tighter italic leading-none transition-colors ${
           isBlackText ? 'text-black' : 'text-white'
         }`}>
-          FGX
+          ZF
         </span>
       </div>
 
-      <div className="flex-1 flex flex-col gap-8">
-        {navItems.map((item) => {
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onTabChange(item.id)}
-              title={item.label}
-              aria-label={item.label}
-              className={`p-3 rounded-xl transition-all group relative ${
-                isActive 
-                  ? (isBlackText
-                      ? 'bg-white/35 text-black shadow-sm border border-white/40'
-                      : (isGlassmorphism ? 'bg-white/15 text-white shadow-sm' : 'bg-[#111] text-white'))
-                  : (isBlackText 
-                      ? 'text-zinc-600 hover:text-black hover:bg-white/20' 
-                      : 'text-zinc-400 hover:text-white hover:bg-white/5')
-              }`}
-            >
-              <item.icon size={20} strokeWidth={isActive ? 2.5 : 2} />
-              {isActive && (
-                <div className={`absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-6 rounded-r-full bg-[#FF5B1F] ${
-                  isBlackText ? '' : 'shadow-[0_0_10px_rgba(255,91,31,0.75)]'
-                }`} />
-              )}
-            </button>
-          );
-        })}
+      <div className="flex-1 w-full flex flex-col items-center justify-center">
+        <GooeyNav
+          items={navItems.map((item) => ({
+            id: item.id,
+            label: item.label,
+            icon: <item.icon size={20} strokeWidth={activeTab === item.id ? 2.4 : 2} />,
+          }))}
+          activeIndex={Math.max(0, navItems.findIndex((i) => i.id === activeTab))}
+          onChange={(_, item) => item.id && onTabChange(item.id)}
+          orientation="vertical"
+          iconOnly={true}
+          frame={true}
+          theme={isBlackText ? 'light' : 'dark'}
+          particleCount={9}
+          spread={20}
+          animationTime={520}
+          timeVariance={220}
+          gooeyness={0.35}
+          wobble={0.18}
+          hoverEffect={true}
+          className="gap-[12px]"
+        />
       </div>
 
       <div className="mt-auto flex flex-col items-center gap-3">
@@ -118,17 +89,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onOpenSettings={() => onTabChange('settings')}
             onSignOut={onSignOut}
           />
-        )}
-
-        {window.electronAPI?.getZoomFactor && (
-          <div className={`flex flex-col items-center gap-1 text-[9px] font-black uppercase tracking-widest ${
-            isBlackText ? 'text-zinc-600' : 'text-gray-400'
-          }`}>
-            <span className="opacity-40 select-none">SCALE</span>
-            <span className="text-[#FF7A45] border border-[#FF5B1F]/30 bg-[#FF5B1F]/10 px-2 py-0.5 rounded font-mono shadow-[0_0_10px_rgba(255,91,31,0.12)] select-none">
-              {Math.round(zoomFactor * 100)}%
-            </span>
-          </div>
         )}
       </div>
     </div>

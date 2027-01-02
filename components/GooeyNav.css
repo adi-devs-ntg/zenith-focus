@@ -1,0 +1,207 @@
+.gooey-nav {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gooey-nav--vertical {
+  flex-direction: column;
+  width: fit-content;
+}
+
+.gooey-nav--framed {
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 18px 40px -12px rgba(0, 0, 0, 0.62),
+    0 6px 16px -6px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(var(--glass-blur, 20px)) saturate(var(--glass-sat, 165%));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 20px)) saturate(var(--glass-sat, 165%));
+}
+
+.gooey-nav--light.gooey-nav--framed {
+  background: rgba(255, 255, 255, 0.44);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 16px 36px -14px rgba(15, 12, 10, 0.18),
+    0 4px 12px -6px rgba(15, 12, 10, 0.10);
+}
+
+.gooey-nav--no-frame {
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.gooey-nav__canvas {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  display: block;
+  border-radius: 0;
+}
+
+.gooey-nav__fallback {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: 999px;
+  background: var(--gooey-accent, var(--accent));
+  box-shadow: 0 4px 16px var(--accent-glow);
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+  will-change: transform, width, height;
+}
+
+.gooey-nav__list {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+}
+
+.gooey-nav--vertical .gooey-nav__list {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.gooey-nav__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gooey-nav__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: rgba(161, 161, 170, 0.95);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  transition: color 0.18s ease, transform 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gooey-nav--light .gooey-nav__btn {
+  color: rgba(82, 82, 91, 0.95);
+}
+
+.gooey-nav--icon-only .gooey-nav__btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.gooey-nav__btn:hover:not(.gooey-nav__btn--active) {
+  color: #ffffff;
+}
+
+.gooey-nav--light .gooey-nav__btn:hover:not(.gooey-nav__btn--active) {
+  color: #09090b;
+}
+
+.gooey-nav__btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+.gooey-nav__hover-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.07);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.gooey-nav--light .gooey-nav__hover-bg {
+  background: rgba(9, 9, 11, 0.06);
+}
+
+.gooey-nav__btn:hover:not(.gooey-nav__btn--active) .gooey-nav__hover-bg {
+  opacity: 1;
+}
+
+.gooey-nav__icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.gooey-nav__icon svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.gooey-nav__label {
+  position: relative;
+  z-index: 1;
+  white-space: nowrap;
+}
+
+/* Clipped active overlay layer rendered in contrasting --accent-on ink, matching container padding */
+.gooey-nav__overlay {
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  display: flex;
+  flex-direction: inherit;
+  align-items: inherit;
+  justify-content: inherit;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.gooey-nav__overlay .gooey-nav__btn,
+.gooey-nav__overlay .gooey-nav__btn:hover {
+  color: var(--gooey-on, var(--accent-on, #ffffff));
+  cursor: default;
+}
+
+.gooey-nav__overlay .gooey-nav__hover-bg {
+  display: none;
+}
+
+body.lite-mode .gooey-nav__canvas {
+  display: none !important;
+}
+
+body.lite-mode .gooey-nav__fallback {
+  transition: none;
+}
