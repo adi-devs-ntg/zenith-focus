@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, Notification, session, powerMonitor, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, Notification, session, powerMonitor, screen, net } = require('electron');
 const { exec, execFile } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -122,66 +122,98 @@ function isAllowedUpdateUrl(rawUrl) {
     }
 }
 
-function fetchHttps(url, redirectCount = 0) {
-    return new Promise((resolve, reject) => {
-        if (redirectCount > 5) return reject(new Error('Too many redirects'));
-        if (!isAllowedUpdateUrl(url)) return reject(new Error('Blocked untrusted update URL'));
-        const req = https.get(url, { headers: { 'User-Agent': 'ZenithFocus-Updater' }, timeout: 15000 }, (res) => {
-            if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-                res.resume();
-                const nextUrl = new URL(res.headers.location, url).toString();
-                resolve(fetchHttps(nextUrl, redirectCount + 1));
-                return;
-            }
-            resolve(res);
+async function fetchUpdateWithRedirects(url, redirectCount = 0) {
+    if (redirectCount > 6) throw new Error('Too many redirects');
+    if (!isAllowedUpdateUrl(url)) throw new Error('Blocked untrusted update URL');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+        const res = await net.fetch(url, {
+            method: 'GET',
+            headers: { 'User-Agent': 'ZenithFocus-Updater' },
+            redirect: 'manual',
+            signal: controller.signal,
         });
-        req.on('timeout', () => { req.destroy(new Error('Update request timed out')); });
-        req.on('error', reject);
-    });
+        if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const loc = res.headers.get('location');
+            if (loc) {
+                const nextUrl = new URL(loc, url).toString();
+                return fetchUpdateWithRedirects(nextUrl, redirectCount + 1);
+            }
+        }
+        return res;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function fetchUpdateRetry(url) {
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            return await fetchUpdateWithRedirects(url);
+        } catch (err) {
+            lastErr = err;
+            if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 500));
+            }
+        }
+    }
+    throw lastErr;
 }
 
 async function fetchJson(url) {
-    const res = await fetchHttps(url);
-    if (res.statusCode === 404) {
-        res.resume();
+    const res = await fetchUpdateRetry(url);
+    if (res.status === 404) {
         return null;
     }
-    if (res.statusCode !== 200) {
-        res.resume();
-        throw new Error(`HTTP ${res.statusCode}`);
+    if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
     }
-    const chunks = [];
-    for await (const chunk of res) chunks.push(chunk);
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return await res.json();
 }
 
 async function downloadFileWithProgress(url, destPath, onProgress) {
-    const res = await fetchHttps(url);
-    if (res.statusCode !== 200) {
-        res.resume();
-        throw new Error(`Download failed (HTTP ${res.statusCode})`);
+    const res = await fetchUpdateRetry(url);
+    if (!res.ok) {
+        throw new Error(`Download failed (HTTP ${res.status})`);
     }
-    const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+    const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
     let received = 0;
     let lastEmit = 0;
     const hash = crypto.createHash('sha256');
     const out = fs.createWriteStream(destPath);
 
-    await new Promise((resolve, reject) => {
-        res.on('data', (chunk) => {
-            received += chunk.length;
-            hash.update(chunk);
-            const now = Date.now();
-            if (total > 0 && (now - lastEmit > 120 || received >= total)) {
-                lastEmit = now;
-                onProgress?.((received / total) * 100);
+    try {
+        if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+            for await (const rawChunk of res.body) {
+                const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+                received += chunk.length;
+                hash.update(chunk);
+                if (!out.write(chunk)) {
+                    await new Promise((resolve) => out.once('drain', resolve));
+                }
+                const now = Date.now();
+                if (total > 0 && (now - lastEmit > 120 || received >= total)) {
+                    lastEmit = now;
+                    onProgress?.((received / total) * 100);
+                }
             }
+        } else {
+            const buf = Buffer.from(await res.arrayBuffer());
+            hash.update(buf);
+            out.write(buf);
+            onProgress?.(100);
+        }
+        await new Promise((resolve, reject) => {
+            out.on('error', reject);
+            out.end(resolve);
         });
-        res.on('error', (err) => { out.destroy(); reject(err); });
-        out.on('error', reject);
-        out.on('finish', resolve);
-        res.pipe(out);
-    });
+    } catch (err) {
+        out.destroy();
+        throw err;
+    }
 
     return hash.digest('hex');
 }
