@@ -31,7 +31,7 @@ interface NotAnotherPlannerProps {
   stats?: UserStats;
   onToggleTask?: (id: string) => void;
   onAddTask?: (task: Omit<Task, 'id' | 'totalTimeSpent' | 'completed'>) => void;
-  onStartFocus?: () => void;
+  onStartFocus?: (item?: { id: string; title: string; meta?: string }) => void;
   onStreakChange?: (delta: 1 | -1) => void;
   onReconfigureLifeWheel?: () => void;
   isBlackText?: boolean;
@@ -1691,14 +1691,14 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                             {item.meta && <div className={`text-[10px] mt-0.5 ${subtleClass}`}>{item.meta}</div>}
                           </div>
 
-                          {/* Focus Button (for today objectives) + Delete + Checkbox */}
+                          {/* Focus Button (for today objectives) + Delete + Status/Checkbox */}
                           <div className="pt-1.5 flex items-center gap-1.5 shrink-0">
                             {isViewingToday && matchesObjective && !item.done && (
                               <button
                                 type="button"
-                                onClick={() => onStartFocus?.()}
+                                onClick={() => onStartFocus?.({ id: item.id, title: item.title, meta: item.meta })}
                                 className="px-2 py-1 rounded-lg bg-[#FF5B1F]/15 hover:bg-[#FF5B1F] text-[#FF8A5B] hover:text-white border border-[#FF5B1F]/35 text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer shrink-0"
-                                title={`Focus on ${item.title}`}
+                                title={`Start focus session for ${item.title}`}
                               >
                                 Focus
                               </button>
@@ -1728,31 +1728,43 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                                 >
                                   <Trash2 size={12} />
                                 </button>
-                                <EmberCheckbox
-                                  checked={item.done}
-                                  isLight={isLight}
-                                  label={`Toggle ${item.title}`}
-                                  onClick={() => {
-                                    if (isViewingToday) {
-                                      update({
-                                        plan: state.plan.map((p) => (p.id === item.id ? { ...p, done: !p.done } : p)),
-                                      });
-                                    } else {
-                                      const existing = Array.isArray(state.planByDate?.[selectedPlanDate])
-                                        ? state.planByDate![selectedPlanDate]
-                                        : [];
-                                      persistAndNotify({
-                                        ...state,
-                                        planByDate: {
-                                          ...(state.planByDate || {}),
-                                          [selectedPlanDate]: existing.map((p) =>
-                                            p.id === item.id ? { ...p, done: !p.done } : p
-                                          ),
-                                        },
-                                      });
-                                    }
-                                  }}
-                                />
+                                {matchesObjective ? (
+                                  item.done ? (
+                                    <span
+                                      title="Completed via focus session"
+                                      aria-label={`${item.title} completed`}
+                                      className="w-[18px] h-[18px] rounded-full bg-[#FF5B1F] text-white flex items-center justify-center shrink-0 pointer-events-none"
+                                    >
+                                      <Check size={10} strokeWidth={3} />
+                                    </span>
+                                  ) : null
+                                ) : (
+                                  <EmberCheckbox
+                                    checked={item.done}
+                                    isLight={isLight}
+                                    label={`Toggle ${item.title}`}
+                                    onClick={() => {
+                                      if (isViewingToday) {
+                                        update({
+                                          plan: state.plan.map((p) => (p.id === item.id ? { ...p, done: !p.done } : p)),
+                                        });
+                                      } else {
+                                        const existing = Array.isArray(state.planByDate?.[selectedPlanDate])
+                                          ? state.planByDate![selectedPlanDate]
+                                          : [];
+                                        persistAndNotify({
+                                          ...state,
+                                          planByDate: {
+                                            ...(state.planByDate || {}),
+                                            [selectedPlanDate]: existing.map((p) =>
+                                              p.id === item.id ? { ...p, done: !p.done } : p
+                                            ),
+                                          },
+                                        });
+                                      }
+                                    }}
+                                  />
+                                )}
                               </>
                             )}
                           </div>

@@ -187,6 +187,7 @@ const MainApp: React.FC = () => {
   const [userStats, setUserStats] = useState<UserStats>(INITIAL_STATS);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [autoSessionTitle, setAutoSessionTitle] = useState<string | null>(null);
+  const activePlanBlockRef = useRef<{ id?: string; title: string } | null>(null);
   const [plannedObjectives, setPlannedObjectives] = useState<PlannedObjectiveItem[]>(() => readTodayPlannedObjectives());
 
   useEffect(() => {
@@ -2093,6 +2094,7 @@ const MainApp: React.FC = () => {
   const clearObjectiveState = useCallback(() => {
     setActiveTaskId(null);
     setAutoSessionTitle(null);
+    activePlanBlockRef.current = null;
     setPendingSelectionTaskId(null);
     setIsModeLocked(false);
     setAccumulatedSeconds(0);
@@ -2116,24 +2118,63 @@ const MainApp: React.FC = () => {
     });
   }, []);
 
-  const completePlannedObjective = useCallback((planId: string) => {
+  const completeMatchingPlannedObjective = useCallback((title?: string | null, planId?: string | null) => {
     try {
       const raw = localStorage.getItem(PLANNER_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed?.plan)) return;
-      const today = getTodayDateString();
-      const nextPlan = parsed.planDate === today
-        ? parsed.plan.map((item: any) => (String(item?.id || item?.title) === planId ? { ...item, done: true } : item))
+
+      const localToday = getLocalDateString();
+      const utcToday = getTodayDateString();
+      const isTodayPlan = parsed.planDate === localToday || parsed.planDate === utcToday;
+      const sourcePlan = isTodayPlan
+        ? parsed.plan
         : parsed.plan
             .filter((item: any) => item && (item.isRepeating || String(item.id || '').startsWith('onboard-plan-')))
-            .map((item: any) => ({ ...item, done: String(item.id || item.title) === planId }));
-      localStorage.setItem(PLANNER_STORAGE_KEY, JSON.stringify({ ...parsed, planDate: today, plan: nextPlan }));
+            .map((item: any) => ({ ...item, done: false }));
+
+      const normTarget = title ? normalizeObjectiveText(title) : '';
+      const baseTarget = title ? stripDurationSuffix(title) : '';
+      if (!planId && !normTarget) return;
+
+      let changed = false;
+      const nextPlan = sourcePlan.map((item: any) => {
+        if (!item || item.done) return item;
+        const itemId = String(item.id || item.title || '');
+        const itemNorm = normalizeObjectiveText(String(item.title || ''));
+        const itemBase = stripDurationSuffix(String(item.title || ''));
+        const matchesId = Boolean(planId && itemId === planId);
+        const matchesTitle = Boolean(
+          normTarget && (itemNorm === normTarget || (baseTarget && itemBase === baseTarget))
+        );
+        if (matchesId || matchesTitle) {
+          changed = true;
+          return { ...item, done: true };
+        }
+        return item;
+      });
+
+      if (!changed) return;
+      localStorage.setItem(
+        PLANNER_STORAGE_KEY,
+        JSON.stringify({
+          ...parsed,
+          planDate: localToday,
+          protocolsDate: localToday,
+          plan: nextPlan,
+          updatedAt: Date.now(),
+        })
+      );
       window.dispatchEvent(new Event('zenith-planner-updated'));
     } catch {
       // Ignore malformed storage or quota errors
     }
   }, []);
+
+  const completePlannedObjective = useCallback((planId: string) => {
+    completeMatchingPlannedObjective(null, planId);
+  }, [completeMatchingPlannedObjective]);
 
   const handleToggleTask = useCallback((id: string, currentStats?: UserStats) => {
     if (id.startsWith('plan:')) {
@@ -2170,6 +2211,9 @@ const MainApp: React.FC = () => {
     });
 
     if (isMarkingComplete) {
+      if (toggledTask && isObjectiveTask(toggledTask)) {
+        completeMatchingPlannedObjective(toggledTask.title);
+      }
       setActiveTaskId(prev => (prev === id ? null : prev));
       setPendingSelectionTaskId(prev => (prev === id ? null : prev));
       if (activeTaskId === id && !isActive) {
@@ -2179,7 +2223,7 @@ const MainApp: React.FC = () => {
       }
       dismissLinkedScheduleAlert(id, toggledTask?.title);
     }
-  }, [activeTaskId, isActive, dismissLinkedScheduleAlert, completePlannedObjective]);
+  }, [activeTaskId, isActive, dismissLinkedScheduleAlert, completePlannedObjective, completeMatchingPlannedObjective]);
 
   const handleDeleteTask = useCallback((id: string) => {
     if (id.startsWith('plan:')) return;
@@ -2236,6 +2280,11 @@ const MainApp: React.FC = () => {
 
   const handleObjectiveComplete = useCallback((stats?: UserStats) => {
     const completedTaskId = activeTaskId;
+    const completedPlanRef = activePlanBlockRef.current;
+    const completedAutoTitle = autoSessionTitle;
+    const sourceTasks = (stats || userStatsRef.current).tasks;
+    const completedTask = completedTaskId ? sourceTasks.find(t => t.id === completedTaskId) : undefined;
+
     setIsActive(false);
     setPauseStartTime(null);
     clearObjectiveState();
@@ -2249,11 +2298,15 @@ const MainApp: React.FC = () => {
     setAwarenessMessage("OBJECTIVE COMPLETED");
     speakAsJarvis("Objective target achieved. System ready for next directive.");
 
-    // Mark Task Complete - PASSING STATS to avoid race condition
+    // Mark linked Task + Today's Plan objective complete automatically
     if (completedTaskId) {
       handleToggleTask(completedTaskId, stats);
     }
-  }, [activeTaskId, handleToggleTask, clearObjectiveState, speakAsJarvis]);
+    completeMatchingPlannedObjective(
+      completedTask?.title || completedAutoTitle || completedPlanRef?.title,
+      completedPlanRef?.id
+    );
+  }, [activeTaskId, autoSessionTitle, handleToggleTask, clearObjectiveState, completeMatchingPlannedObjective, speakAsJarvis]);
 
   const handleTimerComplete = useCallback(() => {
     // Check if we are finishing a BREAK (regardless of mode)
@@ -2298,6 +2351,9 @@ const MainApp: React.FC = () => {
     }
 
     // Handle WORK session completion
+    const activePlanSnap = activePlanBlockRef.current;
+    const autoTitleSnap = autoSessionTitle;
+
     if (mode === TimerMode.POMODORO) {
       // Work Session Complete
       const currentSessionDuration = sessionSecondsElapsed;
@@ -2320,6 +2376,11 @@ const MainApp: React.FC = () => {
       if (isObjectiveMet) {
         handleObjectiveComplete(updatedStats);
         return;
+      }
+
+      if (!activeTaskId && verdict !== 'INVALID' && (autoTitleSnap || activePlanSnap)) {
+        completeMatchingPlannedObjective(autoTitleSnap || activePlanSnap?.title, activePlanSnap?.id);
+        activePlanBlockRef.current = null;
       }
 
       setPomodoroState(PomodoroState.BREAK);
@@ -2353,6 +2414,11 @@ const MainApp: React.FC = () => {
           speakAsJarvis(`Session complete. ${Math.ceil((objectiveTargetSeconds - totalProgress) / 60)} minutes remaining for objective.`);
         }
       } else {
+        if (!activeTaskId && verdict !== 'INVALID' && (autoTitleSnap || activePlanSnap)) {
+          completeMatchingPlannedObjective(autoTitleSnap || activePlanSnap?.title, activePlanSnap?.id);
+          activePlanBlockRef.current = null;
+          setAutoSessionTitle(null);
+        }
         if (mode === TimerMode.STOPWATCH) {
           speakAsJarvis("Session completed. Focus protocols verified.");
         } else if (mode === TimerMode.TIMER) {
@@ -2360,7 +2426,7 @@ const MainApp: React.FC = () => {
         }
       }
     }
-  }, [presenceSeconds, sessionSecondsElapsed, sessionStartTimeLeft, userStats.trustScore, triggerVerdict, mode, pomodoroState, accumulatedSeconds, objectiveTargetSeconds, handleObjectiveComplete]);
+  }, [activeTaskId, autoSessionTitle, presenceSeconds, sessionSecondsElapsed, sessionStartTimeLeft, userStats.trustScore, userStats.tasks, triggerVerdict, mode, pomodoroState, accumulatedSeconds, objectiveTargetSeconds, handleObjectiveComplete, completeMatchingPlannedObjective, speakAsJarvis]);
 
   // Helper helper
 
@@ -2408,6 +2474,7 @@ const MainApp: React.FC = () => {
     }
     const secs = (item.durationMinutes || 45) * 60;
     clearObjectiveState();
+    activePlanBlockRef.current = { id: item.id, title: item.title };
     setAutoSessionTitle(item.title);
     setMode(TimerMode.TIMER);
     setPomodoroState(PomodoroState.WORK);
@@ -3989,7 +4056,32 @@ const MainApp: React.FC = () => {
                 stats={userStats}
                 onToggleTask={handleToggleTask}
                 onAddTask={handleAddTask}
-                onStartFocus={() => setActiveTab('home')}
+                onStartFocus={(planItem) => {
+                  if (!planItem) {
+                    setActiveTab('home');
+                    return;
+                  }
+                  const planNorm = normalizeObjectiveText(planItem.title);
+                  const matchingTask = (userStats.tasks || []).find(
+                    (t) =>
+                      !t.completed &&
+                      isObjectiveTask(t) &&
+                      (normalizeObjectiveText(t.title) === planNorm ||
+                        stripDurationSuffix(t.title) === stripDurationSuffix(planItem.title))
+                  );
+                  const mins = parsePlanDurationMinutes(planItem.meta, matchingTask?.defaultDuration || 45);
+                  if (matchingTask) {
+                    activePlanBlockRef.current = { id: planItem.id, title: planItem.title };
+                    handleStartFocusFromDashboard(matchingTask.id, mins);
+                  } else {
+                    handleStartPlannedObjective({
+                      id: planItem.id,
+                      title: planItem.title,
+                      meta: planItem.meta,
+                      durationMinutes: mins,
+                    });
+                  }
+                }}
                 onStreakChange={(delta) => {
                   setUserStats(prev => {
                     const next = { ...prev, streak: Math.max(0, (prev.streak || 0) + delta) };
