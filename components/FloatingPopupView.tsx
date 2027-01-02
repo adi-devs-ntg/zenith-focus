@@ -195,7 +195,6 @@ export const FloatingPopupView: React.FC = () => {
           onGrantAccess={(appName, minutes, reason) =>
             sendAction({ type: 'blocking-grant-access', appName, minutes, reason })
           }
-          onNavigateSafeViewer={() => sendAction({ type: 'blocking-safe-viewer' })}
         />
       )}
       {payload.kind === 'idle' && (

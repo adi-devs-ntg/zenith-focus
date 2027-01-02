@@ -10,6 +10,7 @@ interface InitiateObjectiveModalProps {
   objectives: Task[];
   currentMode: TimerMode;
   currentTimeLeft: number;
+  defaultFocusTitle?: string | null;
   onSelectObjective: (task: Task) => void;
   onStartDefaultTimer: () => void;
 }
@@ -33,6 +34,7 @@ export const InitiateObjectiveModal: React.FC<InitiateObjectiveModalProps> = ({
   objectives,
   currentMode,
   currentTimeLeft,
+  defaultFocusTitle,
   onSelectObjective,
   onStartDefaultTimer,
 }) => {
@@ -127,8 +129,13 @@ export const InitiateObjectiveModal: React.FC<InitiateObjectiveModalProps> = ({
               <Sparkles size={16} />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold uppercase tracking-wider popup-title">
-                No Objective (Default Timer)
+              <div className="text-xs font-bold uppercase tracking-wider popup-title flex items-center gap-2 flex-wrap">
+                <span>No Objective (Default Timer)</span>
+                {defaultFocusTitle && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#FF5B1F]/15 text-[#FF7A45] border border-[#FF5B1F]/30 normal-case">
+                    Plan: {defaultFocusTitle}
+                  </span>
+                )}
               </div>
               <div className="text-[11px] font-mono popup-muted mt-0.5 truncate">
                 {timerSummary}

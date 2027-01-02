@@ -59,7 +59,6 @@ import minimalBg from './public/minimal-bg.png';
 const Sidebar = React.memo(SidebarComponent);
 
 // Lazy Loaded Components & Views (keeps initial bundle & memory footprint minimal on 2GB RAM)
-const SafeViewer = React.memo(React.lazy(() => import('./components/SafeViewer').then(m => ({ default: m.SafeViewer }))));
 const LoginView = React.lazy(() => import('./components/LoginView').then(m => ({ default: m.LoginView })));
 const OnboardingView = React.lazy(() => import('./components/OnboardingView').then(m => ({ default: m.OnboardingView })));
 const CustomTimerModal = React.lazy(() => import('./components/CustomTimerModal').then(m => ({ default: m.CustomTimerModal })));
@@ -74,7 +73,6 @@ const BlockingOverlay = React.lazy(() => import('./components/BlockingOverlay').
 const InitiateObjectiveModal = React.lazy(() => import('./components/InitiateObjectiveModal').then(m => ({ default: m.InitiateObjectiveModal })));
 const ModeSelectionModal = React.lazy(() => import('./components/ModeSelectionModal').then(m => ({ default: m.ModeSelectionModal })));
 const ZeincyAssistant = React.lazy(() => import('./components/ZeincyAssistant').then(m => ({ default: m.ZeincyAssistant })));
-const PopupLabView = React.lazy(() => import('./components/PopupLabView').then(m => ({ default: m.PopupLabView })));
 const FocusCore = React.lazy(() => import('./components/FocusCore').then(m => ({ default: m.FocusCore })));
 const VisionGuard = React.lazy(() => import('./components/VisionGuard').then(m => ({ default: m.VisionGuard })));
 const StatsView = React.lazy(() => import('./components/StatsView').then(m => ({ default: m.StatsView })));
@@ -176,6 +174,11 @@ const MainApp: React.FC = () => {
   const [isReconfiguringLifeWheel, setIsReconfiguringLifeWheel] = useState(false);
   const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('planner');
+  useEffect(() => {
+    if (activeTab === 'safe-viewer' || activeTab === 'popup-lab') {
+      setActiveTab('planner');
+    }
+  }, [activeTab]);
   const [mode, setMode] = useState<TimerMode>(TimerMode.POMODORO);
   const [pomodoroState, setPomodoroState] = useState<PomodoroState>(PomodoroState.WORK);
   const [timeLeft, setTimeLeft] = useState(DEFAULT_WORK_TIME);
@@ -1600,15 +1603,6 @@ const MainApp: React.FC = () => {
       case 'blocking-grant-access':
         grantAccess(action.appName, action.minutes, action.reason, blockingState?.processId);
         break;
-      case 'blocking-safe-viewer':
-        if (blockingState?.type === 'YOUTUBE_INSTRUCTION') {
-          acknowledgeYouTube();
-        } else {
-          setBlockingState(null);
-        }
-        setActiveTab('safe-viewer');
-        (window as any).electronAPI?.focusApp?.();
-        break;
       case 'idle-start-session': {
         setIsIdleAlertOpen(false);
         (window as any).electronAPI?.setAlwaysOnTop?.(false);
@@ -2652,18 +2646,8 @@ const MainApp: React.FC = () => {
       return;
     }
 
-    // Auto-select today's uncompleted Planner "Deep Focus" session when no objective was manually picked
-    if (!activeTaskId) {
-      const deepFocus = findTodayDeepFocusPlanItem();
-      if (deepFocus) {
-        setAutoSessionTitle(deepFocus.title);
-        startTimerSession(false);
-        return;
-      }
-    }
-
     setIsInitiateModalOpen(true);
-  }, [isActive, mode, timeLeft, pauseStartTime, pomodoroState, activeTaskId, findTodayDeepFocusPlanItem, startTimerSession]);
+  }, [isActive, mode, timeLeft, pauseStartTime, pomodoroState, startTimerSession]);
 
   const savePartialFocusIfEligible = useCallback((elapsedSeconds: number, taskId: string | null) => {
     const isBreak = mode === TimerMode.POMODORO && pomodoroState === PomodoroState.BREAK;
@@ -3303,14 +3287,6 @@ const MainApp: React.FC = () => {
               grantAccess(name, minutes, reason, blockingState.processId);
               setBlockingState(null);
             }}
-            onNavigateSafeViewer={() => {
-              if (blockingState.type === 'YOUTUBE_INSTRUCTION') {
-                acknowledgeYouTube();
-              } else {
-                setBlockingState(null);
-              }
-              setActiveTab('safe-viewer');
-            }}
           />
         )}
       </React.Suspense>
@@ -3360,6 +3336,7 @@ const MainApp: React.FC = () => {
             objectives={getPendingObjectives(userStats.tasks)}
             currentMode={mode}
             currentTimeLeft={timeLeft}
+            defaultFocusTitle={findTodayDeepFocusPlanItem()?.title || null}
             onSelectObjective={handleSelectObjectiveFromInitiate}
             onStartDefaultTimer={handleStartDefaultTimer}
           />
@@ -3430,14 +3407,6 @@ const MainApp: React.FC = () => {
       )}
 
       <main className={`flex-1 flex flex-col overflow-hidden relative z-10 bg-transparent transition-colors duration-500 ${['planner', 'journal', 'zeincy', 'habits', 'settings'].includes(activeTab) ? 'p-0' : 'p-4 md:p-8'}`}>
-        {activeTab === 'safe-viewer' && (
-          <div className="flex-1 w-full h-full overflow-hidden">
-            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Safe Viewer...</div>}>
-              <SafeViewer objectiveTitle={activeObjectiveTitle} />
-            </React.Suspense>
-          </div>
-        )}
-
         <div 
           ref={homeContainerRef}
           className="flex-grow w-full h-full relative overflow-hidden" 
@@ -3946,6 +3915,7 @@ const MainApp: React.FC = () => {
                 onDeleteTask={handleDeleteTask}
                 onAddTask={handleAddTask}
                 onStartFocus={handleStartFocusFromDashboard}
+                isBlackText={isBlackText}
               />
             </React.Suspense>
           </div>
@@ -4007,28 +3977,6 @@ const MainApp: React.FC = () => {
                 }}
                 onNavigateToScheduler={() => setActiveTab('scheduler')}
                 onSwitchToFocus={() => setActiveTab('home')}
-              />
-            </React.Suspense>
-          </div>
-        )}
-
-        {activeTab === 'popup-lab' && (
-          <div className="block w-full h-full overflow-hidden">
-            <React.Suspense fallback={<div className="flex h-full items-center justify-center text-xs font-mono text-zinc-500">Loading Pop-up Lab...</div>}>
-              <PopupLabView
-                isBlackText={isBlackText}
-                onToggleTheme={() => handleSetTextColorMode(isBlackText ? 'white' : 'black')}
-                tasks={userStats.tasks}
-                onTriggerVerdict={(verdict) =>
-                  setShowVerdictCard({
-                    verdict,
-                    xp: verdict === 'VERIFIED' ? 13 : verdict === 'PARTIAL' ? 6 : 0,
-                    trust: verdict === 'VERIFIED' ? 2 : verdict === 'PARTIAL' ? 0 : -5,
-                    violations: verdict === 'VERIFIED' ? 0 : 2,
-                  })
-                }
-                onTriggerPauseChoice={() => setIsPauseChoiceOpen(true)}
-                onTriggerCommitmentViolation={() => setShowCommitmentViolation(true)}
               />
             </React.Suspense>
           </div>

@@ -3,6 +3,8 @@ import { motion } from 'framer-motion';
 import {
   BarChart3,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   Flame,
@@ -187,6 +189,21 @@ const getPlanForDate = (rawPlan: unknown, planDate: string | undefined, today: s
     .map((p: PlanItem) => ({ ...p, done: false }));
 };
 
+const shiftLocalDateStr = (dateStr: string, deltaDays: number): string => {
+  const parts = dateStr.split('-').map((n) => parseInt(n, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return getLocalDateString();
+  return getLocalDateString(new Date(parts[0], parts[1] - 1, parts[2] + deltaDays));
+};
+
+const formatShortDateLabel = (dateStr: string): string => {
+  const parts = dateStr.split('-').map((n) => parseInt(n, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return dateStr;
+  return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+};
+
 const withTodayHistory = (nextState: PlannerState, today: string): PlannerState => {
   const snapshot = buildProtocolHistorySnapshot(nextState.plan, nextState.theList);
   const nextHistory = pruneProtocolHistory({
@@ -230,7 +247,12 @@ const loadPlannerState = (todayOverride?: string): PlannerState => {
       : rawTheList;
 
     const basePlan = getPlanForDate(rawPlan, prevPlanDate, today);
-    const queuedForToday = Array.isArray(parsed?.planByDate?.[today]) ? parsed.planByDate[today] : [];
+    const nextPlanByDate: Record<string, PlanItem[]> =
+      parsed?.planByDate && typeof parsed.planByDate === 'object' ? { ...parsed.planByDate } : {};
+    if (prevPlanDate && prevPlanDate !== today && rawPlan.length > 0 && !Array.isArray(nextPlanByDate[prevPlanDate])) {
+      nextPlanByDate[prevPlanDate] = rawPlan;
+    }
+    const queuedForToday = Array.isArray(nextPlanByDate[today]) ? nextPlanByDate[today] : [];
     const seenKeys = new Set(basePlan.map((p: any) => `${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`));
     const mergedPlan = [
       ...basePlan,
@@ -247,6 +269,7 @@ const loadPlannerState = (todayOverride?: string): PlannerState => {
       planDate: today,
       protocolsDate: today,
       plan: mergedPlan,
+      planByDate: nextPlanByDate,
       theList: nextTheList,
       ...(didPlanRoll ? { water: 0, sleepHours: 0, moveMins: 0, readingPages: 0 } : {}),
       protocolHistory: pruneProtocolHistory(existingHistory),
@@ -612,6 +635,8 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   const [state, setState] = useState<PlannerState>(loadPlannerState);
   const [entryModalMode, setEntryModalMode] = useState<PlannerEntryMode | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [selectedPlanDate, setSelectedPlanDate] = useState<string>(() => getLocalDateString());
+  const prevTodayRef = useRef<string>(getLocalDateString());
   const didMountPersistRef = useRef(false);
   const skipNextPersistEmitRef = useRef(false);
 
@@ -661,8 +686,12 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
         }
         const didPlanRoll = Boolean(prev.planDate && prev.planDate !== today);
         const didProtocolsRoll = Boolean(prevProtocolsDate && prevProtocolsDate !== today);
+        const nextPlanByDate = { ...(prev.planByDate || {}) };
+        if (prev.planDate && prev.planDate !== today && prev.plan.length > 0 && !Array.isArray(nextPlanByDate[prev.planDate])) {
+          nextPlanByDate[prev.planDate] = prev.plan;
+        }
         const basePlan = getPlanForDate(prev.plan, prev.planDate, today);
-        const queuedForToday = Array.isArray(prev.planByDate?.[today]) ? prev.planByDate[today] : [];
+        const queuedForToday = Array.isArray(nextPlanByDate[today]) ? nextPlanByDate[today] : [];
         const seenKeys = new Set(basePlan.map((p) => `${String(p.title || '').toLowerCase()}|${String(p.time || '').toLowerCase()}`));
         const mergedPlan = [
           ...basePlan,
@@ -679,6 +708,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
           planDate: today,
           protocolsDate: today,
           plan: mergedPlan,
+          planByDate: nextPlanByDate,
           theList: nextTheList,
           ...(didPlanRoll ? { water: 0, sleepHours: 0, moveMins: 0, readingPages: 0 } : {}),
           protocolHistory: pruneProtocolHistory(nextHistory),
@@ -732,6 +762,67 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   }, [state.plan, now]);
 
   const todayStr = getLocalDateString(now);
+
+  useEffect(() => {
+    if (todayStr !== prevTodayRef.current) {
+      if (selectedPlanDate === prevTodayRef.current) {
+        setSelectedPlanDate(todayStr);
+      }
+      prevTodayRef.current = todayStr;
+    }
+  }, [todayStr, selectedPlanDate]);
+
+  const yesterdayStr = shiftLocalDateStr(todayStr, -1);
+  const tomorrowStr = shiftLocalDateStr(todayStr, 1);
+  const isViewingToday = selectedPlanDate === todayStr;
+  const isViewingYesterday = selectedPlanDate === yesterdayStr;
+  const isViewingTomorrow = selectedPlanDate === tomorrowStr;
+  const isViewingFuture = selectedPlanDate > todayStr;
+  const planDateShort = formatShortDateLabel(selectedPlanDate);
+  const planHeaderTitle = isViewingToday
+    ? "Today's Plan"
+    : isViewingYesterday
+    ? "Yesterday's Plan"
+    : isViewingTomorrow
+    ? "Tomorrow's Plan"
+    : `Plan · ${planDateShort}`;
+  const planDateChip = isViewingToday
+    ? 'Today'
+    : isViewingYesterday
+    ? 'Yesterday'
+    : isViewingTomorrow
+    ? 'Tomorrow'
+    : planDateShort;
+
+  const displayedPlan = useMemo(() => {
+    if (isViewingToday) {
+      return state.plan.map((item) => ({ ...item, isPreview: false }));
+    }
+    const explicit = Array.isArray(state.planByDate?.[selectedPlanDate])
+      ? state.planByDate![selectedPlanDate].map((item) => ({ ...item, isPreview: false }))
+      : [];
+    if (!isViewingFuture) {
+      return [...explicit].sort((a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time));
+    }
+    const explicitKeys = new Set(
+      explicit.map((p) => `${String(p.title || '').toLowerCase()}|${String(p.time || '').toLowerCase()}`)
+    );
+    const repeatingPreview = state.plan
+      .filter((p) => p.isRepeating || String(p.id || '').startsWith('onboard-plan-'))
+      .filter((p) => !explicitKeys.has(`${String(p.title || '').toLowerCase()}|${String(p.time || '').toLowerCase()}`))
+      .map((p) => ({
+        ...p,
+        id: `preview:${selectedPlanDate}:${p.id}`,
+        done: false,
+        isPreview: true,
+      }));
+    return [...explicit, ...repeatingPreview].sort(
+      (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
+    );
+  }, [isViewingToday, isViewingFuture, selectedPlanDate, state.plan, state.planByDate]);
+
+  const displayedPlanDone = displayedPlan.filter((p) => p.done).length;
+  const selectedDayHistory = !isViewingToday ? state.protocolHistory?.[selectedPlanDate] : undefined;
   const validSessions = useMemo(
     () => (stats?.sessions || []).filter((s) => s.verdict !== 'INVALID'),
     [stats?.sessions]
@@ -1041,10 +1132,26 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
         isRepeating: payload.isRepeating || undefined,
         isObjective: payload.isObjective || undefined,
       };
-      const next = [...state.plan, newItem].sort(
-        (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
-      );
-      persistAndNotify({ ...state, plan: next });
+      if (isViewingToday) {
+        const next = [...state.plan, newItem].sort(
+          (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
+        );
+        persistAndNotify({ ...state, plan: next });
+      } else {
+        const existingForDate = Array.isArray(state.planByDate?.[selectedPlanDate])
+          ? state.planByDate![selectedPlanDate]
+          : [];
+        const nextForDate = [...existingForDate, newItem].sort(
+          (a, b) => parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time)
+        );
+        persistAndNotify({
+          ...state,
+          planByDate: {
+            ...(state.planByDate || {}),
+            [selectedPlanDate]: nextForDate,
+          },
+        });
+      }
       return;
     }
 
@@ -1406,34 +1513,102 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
 
         {/* ROW 2: FILLS ENTIRE REMAINING SCREEN */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch flex-1 min-h-0">
-          {/* TODAY'S PLAN */}
+          {/* PLAN CARD (TODAY / YESTERDAY / TOMORROW) */}
           <section className={`lg:col-span-4 ${cardClass} p-5 flex flex-col min-h-0`}>
-            <div className="flex items-center justify-between mb-3 shrink-0">
-              <div className="flex items-center gap-2">
-                <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
+            <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center shrink-0">
                   <Clock size={12} />
                 </span>
-                <h2 style={headingStyle} className={`text-[21px] leading-none uppercase ${headingClass}`}>
-                  Today&apos;s Plan
+                <h2 style={headingStyle} className={`text-[21px] leading-none uppercase truncate ${headingClass}`}>
+                  {planHeaderTitle}
                 </h2>
               </div>
-              <span className={`text-[11px] tabular-nums ${subtleClass}`}>
-                {planDone} of {state.plan.length}
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div
+                  className={`flex items-center rounded-full border px-0.5 py-0.5 ${
+                    isLight ? 'bg-black/[0.03] border-black/[0.08]' : 'bg-white/[0.04] border-white/[0.08]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlanDate((d) => shiftLocalDateStr(d, -1))}
+                    title="Previous day"
+                    aria-label="Previous day"
+                    className={`p-1 rounded-full transition-colors cursor-pointer ${
+                      isLight
+                        ? 'text-zinc-600 hover:text-zinc-900 hover:bg-black/[0.05]'
+                        : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <ChevronLeft size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlanDate(todayStr)}
+                    disabled={isViewingToday}
+                    title={isViewingToday ? 'Viewing today' : 'Jump back to Today'}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold transition-colors ${
+                      isViewingToday
+                        ? `${subtleClass} cursor-default`
+                        : 'text-[#FF5B1F] hover:bg-[#FF5B1F]/12 cursor-pointer'
+                    }`}
+                  >
+                    {planDateChip}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPlanDate((d) => shiftLocalDateStr(d, 1))}
+                    title="Next day"
+                    aria-label="Next day"
+                    className={`p-1 rounded-full transition-colors cursor-pointer ${
+                      isLight
+                        ? 'text-zinc-600 hover:text-zinc-900 hover:bg-black/[0.05]'
+                        : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <ChevronRight size={12} />
+                  </button>
+                </div>
+                <span className={`text-[11px] tabular-nums pl-0.5 ${subtleClass}`}>
+                  {displayedPlanDone} of {displayedPlan.length}
+                </span>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto no-scrollbar space-y-4 min-h-0">
-              {state.plan.length === 0 ? (
+              {displayedPlan.length === 0 ? (
                 <div className={`h-full min-h-[180px] flex flex-col items-center justify-center text-center px-4 gap-2 ${subtleClass}`}>
                   <Clock size={22} className="opacity-40" />
-                  <p className="text-xs leading-relaxed">
-                    No blocks scheduled yet.<br />
-                    Speak or type your day in <strong className={headingClass}>Clear Your Head</strong> and click <strong className="text-[#FF5B1F]">Sort it</strong>.
-                  </p>
+                  {isViewingToday ? (
+                    <p className="text-xs leading-relaxed">
+                      No blocks scheduled yet.<br />
+                      Speak or type your day in <strong className={headingClass}>Clear Your Head</strong> and click <strong className="text-[#FF5B1F]">Sort it</strong>.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-xs leading-relaxed">
+                        {isViewingFuture
+                          ? `Nothing planned for ${planDateChip.toLowerCase()} yet.`
+                          : `Nothing was planned for ${planDateChip.toLowerCase()}.`}
+                      </p>
+                      {!isViewingFuture && selectedDayHistory && selectedDayHistory.protocolsTotal > 0 && (
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-mono border ${
+                            isLight
+                              ? 'bg-black/[0.03] border-black/[0.08] text-zinc-600'
+                              : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+                          }`}
+                        >
+                          {selectedDayHistory.protocolsDone}/{selectedDayHistory.protocolsTotal} protocols completed
+                        </span>
+                      )}
+                    </>
+                  )}
                 </div>
               ) : (
               (['MORNING', 'AFTERNOON', 'EVENING'] as DayPart[]).map((period) => {
-                const items = state.plan.filter((p) => p.period === period);
+                const items = displayedPlan.filter((p) => p.period === period);
                 if (items.length === 0) return null;
                 return (
                   <div key={period} className="space-y-0.5">
@@ -1441,7 +1616,8 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                       {period}
                     </div>
                     {items.map((item, idx) => {
-                      const isCurrent = !item.done && item.id === currentPlanId;
+                      const isPreview = Boolean(item.isPreview);
+                      const isCurrent = isViewingToday && !item.done && item.id === currentPlanId;
                       const isLastInPeriod = idx === items.length - 1;
                       const matchesObjective =
                         Boolean(item.isObjective) ||
@@ -1451,6 +1627,8 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                         <div
                           key={item.id}
                           className={`group flex items-stretch gap-3 px-2 -mx-2 rounded-xl transition-colors ${
+                            isPreview ? 'opacity-60' : ''
+                          } ${
                             isLight ? 'hover:bg-black/[0.03]' : 'hover:bg-white/[0.03]'
                           }`}
                         >
@@ -1465,6 +1643,10 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                               className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all ${
                                 item.done
                                   ? 'bg-zinc-400/75'
+                                  : isPreview
+                                  ? isLight
+                                    ? 'bg-zinc-300 border border-zinc-400'
+                                    : 'bg-zinc-700 border border-zinc-500'
                                   : isCurrent
                                   ? 'bg-[#FF5B1F] ring-4 ring-[#FF5B1F]/25 shadow-[0_0_12px_rgba(255,91,31,0.65)]'
                                   : isLight
@@ -1491,7 +1673,16 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                               >
                                 {item.title}
                               </span>
-                              {matchesObjective && !item.done && (
+                              {isPreview && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider shrink-0 ${
+                                    isLight ? 'bg-black/[0.06] text-zinc-500' : 'bg-white/[0.08] text-zinc-400'
+                                  }`}
+                                >
+                                  daily
+                                </span>
+                              )}
+                              {matchesObjective && !item.done && !isPreview && (
                                 <span className="text-[10px] font-mono font-semibold text-[#FF8A5B] shrink-0">
                                   [OBJ]
                                 </span>
@@ -1500,9 +1691,9 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                             {item.meta && <div className={`text-[10px] mt-0.5 ${subtleClass}`}>{item.meta}</div>}
                           </div>
 
-                          {/* Focus Button (for objectives) + Delete + Checkbox */}
+                          {/* Focus Button (for today objectives) + Delete + Checkbox */}
                           <div className="pt-1.5 flex items-center gap-1.5 shrink-0">
-                            {matchesObjective && !item.done && (
+                            {isViewingToday && matchesObjective && !item.done && (
                               <button
                                 type="button"
                                 onClick={() => onStartFocus?.()}
@@ -1512,24 +1703,58 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
                                 Focus
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => update({ plan: state.plan.filter((p) => p.id !== item.id) })}
-                              aria-label={`Delete ${item.title}`}
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-zinc-500 hover:text-rose-500 transition-all cursor-pointer"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                            <EmberCheckbox
-                              checked={item.done}
-                              isLight={isLight}
-                              label={`Toggle ${item.title}`}
-                              onClick={() =>
-                                update({
-                                  plan: state.plan.map((p) => (p.id === item.id ? { ...p, done: !p.done } : p)),
-                                })
-                              }
-                            />
+                            {!isPreview && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isViewingToday) {
+                                      update({ plan: state.plan.filter((p) => p.id !== item.id) });
+                                    } else {
+                                      const existing = Array.isArray(state.planByDate?.[selectedPlanDate])
+                                        ? state.planByDate![selectedPlanDate]
+                                        : [];
+                                      persistAndNotify({
+                                        ...state,
+                                        planByDate: {
+                                          ...(state.planByDate || {}),
+                                          [selectedPlanDate]: existing.filter((p) => p.id !== item.id),
+                                        },
+                                      });
+                                    }
+                                  }}
+                                  aria-label={`Delete ${item.title}`}
+                                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-zinc-500 hover:text-rose-500 transition-all cursor-pointer"
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                                <EmberCheckbox
+                                  checked={item.done}
+                                  isLight={isLight}
+                                  label={`Toggle ${item.title}`}
+                                  onClick={() => {
+                                    if (isViewingToday) {
+                                      update({
+                                        plan: state.plan.map((p) => (p.id === item.id ? { ...p, done: !p.done } : p)),
+                                      });
+                                    } else {
+                                      const existing = Array.isArray(state.planByDate?.[selectedPlanDate])
+                                        ? state.planByDate![selectedPlanDate]
+                                        : [];
+                                      persistAndNotify({
+                                        ...state,
+                                        planByDate: {
+                                          ...(state.planByDate || {}),
+                                          [selectedPlanDate]: existing.map((p) =>
+                                            p.id === item.id ? { ...p, done: !p.done } : p
+                                          ),
+                                        },
+                                      });
+                                    }
+                                  }}
+                                />
+                              </>
+                            )}
                           </div>
                         </div>
                       );
@@ -1550,7 +1775,9 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
               }`}
             >
               <Plus size={14} />
-              <span>Add to Today&apos;s Plan</span>
+              <span>
+                Add to {isViewingToday ? "Today's Plan" : isViewingTomorrow ? "Tomorrow's Plan" : isViewingYesterday ? "Yesterday's Plan" : `${planDateChip} Plan`}
+              </span>
             </button>
           </section>
 
@@ -1857,6 +2084,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
       <PlannerEntryModal
         isOpen={entryModalMode !== null}
         mode={entryModalMode || 'plan'}
+        targetDateLabel={entryModalMode === 'plan' && !isViewingToday ? planDateChip : undefined}
         isLight={isLight}
         onClose={() => setEntryModalMode(null)}
         onSubmit={handleSaveEntry}

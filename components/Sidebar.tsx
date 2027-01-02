@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { Clock, Settings, CheckSquare, CalendarDays, Layout, Youtube, PenLine, Bot, FlaskConical } from 'lucide-react';
+import { Clock, Settings, CheckSquare, CalendarDays, Layout, PenLine, Bot } from 'lucide-react';
 import { User, UserStats } from '../types';
 import { ProfileMenu } from './ProfileMenu';
 
@@ -58,8 +58,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'habits', icon: CheckSquare, label: 'Habits' },
     { id: 'journal', icon: PenLine, label: 'Journal' },
     { id: 'grid', icon: Layout, label: 'Tactical Grid' },
-    { id: 'safe-viewer', icon: Youtube, label: 'Safe Viewer' },
-    { id: 'popup-lab', icon: FlaskConical, label: 'Pop-up Lab' },
     { id: 'settings', icon: Settings, label: 'Settings' },
   ];
 

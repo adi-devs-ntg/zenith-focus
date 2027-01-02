@@ -102,8 +102,6 @@ export const BlockingOverlay: React.FC<BlockingOverlayProps> = (props) => {
 const YouTubeInstructionCard: React.FC<BlockingOverlayProps> = ({
     objectiveTitle,
     onAcknowledge,
-    onNavigateSafeViewer,
-    onClose
 }) => {
     usePopupSpeech(
         `YouTube focus protocol. Use YouTube for your success.${objectiveTitle ? ` Focus on ${objectiveTitle}.` : ''}`,
@@ -172,15 +170,6 @@ const YouTubeInstructionCard: React.FC<BlockingOverlayProps> = ({
                         <CheckCircle2 size={15} />
                         Acknowledge & Continue
                     </button>
-                    {onNavigateSafeViewer && (
-                        <button
-                            type="button"
-                            onClick={onNavigateSafeViewer}
-                            className="h-11 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 hover:text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
-                        >
-                            Focus Portal
-                        </button>
-                    )}
                 </div>
             </div>
         </PopupShell>

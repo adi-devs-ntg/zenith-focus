@@ -11,6 +11,7 @@ interface TacticalGridProps {
   onDeleteTask: (id: string) => void;
   onAddTask: (task: Partial<Task>) => void;
   onStartFocus: (taskId: string, mins: number, subTaskTitle?: string) => void;
+  isBlackText?: boolean;
 }
 
 const COLUMNS = [
@@ -18,25 +19,29 @@ const COLUMNS = [
     id: 'todo', 
     title: 'TO DO', 
     subtitle: 'Backlog & Directives',
-    borderColor: 'border-white/10 hover:border-white/20',
-    headerBg: 'bg-amber-500/10 text-amber-300 border-amber-500/20',
-    dotColor: 'bg-amber-400'
+    dotColor: 'bg-amber-400',
+    badgeClass: (isLight: boolean) =>
+      isLight
+        ? 'bg-amber-500/12 text-amber-700 border-amber-500/25'
+        : 'bg-amber-500/10 text-amber-300 border-amber-500/20',
   },
   { 
     id: 'in-progress', 
     title: 'IN PROGRESS', 
     subtitle: 'Active Execution',
-    borderColor: 'border-white/10 hover:border-white/20',
-    headerBg: 'bg-blue-500/10 text-blue-300 border-blue-500/20',
-    dotColor: 'bg-blue-400'
+    dotColor: 'bg-sky-400',
+    badgeClass: (isLight: boolean) =>
+      isLight
+        ? 'bg-sky-500/12 text-sky-700 border-sky-500/25'
+        : 'bg-sky-500/10 text-sky-300 border-sky-500/20',
   },
   { 
     id: 'done', 
     title: 'DONE', 
     subtitle: 'Completed Milestones',
-    borderColor: 'border-white/10 hover:border-white/20',
-    headerBg: 'bg-[#a3e635]/10 text-[#a3e635] border-[#a3e635]/20',
-    dotColor: 'bg-[#a3e635]'
+    dotColor: '',
+    isAccent: true,
+    badgeClass: () => 'border',
   }
 ];
 
@@ -45,8 +50,16 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
   onUpdateTask, 
   onDeleteTask, 
   onAddTask, 
-  onStartFocus 
+  onStartFocus,
+  isBlackText,
 }) => {
+  const isLight =
+    isBlackText !== undefined
+      ? isBlackText
+      : typeof window !== 'undefined' &&
+        (localStorage.getItem('zenith_text_color_mode') === 'black' ||
+          document.body.classList.contains('black-text-mode'));
+
   // Quick Add State
   const [addingColumnId, setAddingColumnId] = useState<string | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState('');
@@ -90,12 +103,16 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
     }
   };
 
+  const dividerClass = isLight ? 'border-black/[0.08]' : 'border-white/10';
+  const headingClass = isLight ? 'text-zinc-900' : 'text-white';
+  const mutedClass = isLight ? 'text-zinc-500' : 'text-zinc-400';
+
   return (
-    <div className="w-full h-full text-white p-4 md:p-6 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-6">
-      {/* 🚀 MAIN KANBAN COLUMNS BOARD */}
-      <div className="flex-1 flex gap-6 overflow-x-auto min-h-[600px]">
+    <div className={`w-full h-full p-2 sm:p-4 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-6 ${headingClass}`}>
+      {/* MAIN KANBAN COLUMNS BOARD */}
+      <div className="flex-1 flex gap-6 overflow-x-auto min-h-[540px]">
         {/* COLUMNS MATRIX */}
-        <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-6 h-full">
+        <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-5 h-full">
           {COLUMNS.map(col => {
             const colTasks = columns[col.id as keyof typeof columns];
             const isAdding = addingColumnId === col.id;
@@ -105,25 +122,41 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                 key={col.id}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => handleDrop(e, col.id as any)}
-                className={`bg-white/[0.02] border ${col.borderColor} rounded-3xl p-5 flex flex-col justify-between shadow-sm transition-all`}
+                className={`glass-panel rounded-3xl border p-5 flex flex-col justify-between transition-all ${
+                  isLight ? 'hover:border-black/20' : 'hover:border-white/20'
+                }`}
               >
-                <div>
+                <div className="flex-1 min-h-0 flex flex-col">
                   {/* COLUMN HEADER */}
-                  <div className="flex items-center justify-between pb-4 mb-4 border-b border-white/10">
+                  <div className={`flex items-center justify-between pb-4 mb-4 border-b shrink-0 ${dividerClass}`}>
                     <div className="flex items-center gap-3">
-                      <span className={`w-2.5 h-2.5 rounded-full ${col.dotColor}`} />
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${col.dotColor}`}
+                        style={col.isAccent ? { backgroundColor: 'var(--accent)', boxShadow: isLight ? 'none' : '0 0 8px var(--accent-glow)' } : undefined}
+                      />
                       <div>
-                        <h3 className="text-sm font-bold tracking-wider text-white uppercase font-mono">{col.title}</h3>
-                        <p className="text-xs text-gray-400">{col.subtitle}</p>
+                        <h3 className={`text-sm font-bold tracking-wider uppercase font-mono ${headingClass}`}>{col.title}</h3>
+                        <p className={`text-xs ${mutedClass}`}>{col.subtitle}</p>
                       </div>
                     </div>
-                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold border ${col.headerBg}`}>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold border ${col.badgeClass(isLight)}`}
+                      style={
+                        col.isAccent
+                          ? {
+                              backgroundColor: 'rgb(var(--accent-rgb) / 0.14)',
+                              borderColor: 'rgb(var(--accent-rgb) / 0.30)',
+                              color: 'var(--accent-text)',
+                            }
+                          : undefined
+                      }
+                    >
                       {colTasks.length}
                     </span>
                   </div>
 
                   {/* TASK CARDS CONTAINER */}
-                  <div className="space-y-4 max-h-[680px] overflow-y-auto pr-1 no-scrollbar">
+                  <div className="space-y-3 flex-1 max-h-[680px] overflow-y-auto pr-1 no-scrollbar">
                     <AnimatePresence>
                       {colTasks.map(task => {
                         return (
@@ -137,19 +170,31 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                             <div
                               draggable
                               onDragStart={(e) => e.dataTransfer.setData("taskId", task.id)}
-                              className="p-6 rounded-2xl border bg-white/[0.03] hover:bg-white/[0.06] border-white/10 hover:border-white/20 transition-all cursor-grab active:cursor-grabbing group relative space-y-4"
+                              className={`p-5 rounded-2xl border transition-all cursor-grab active:cursor-grabbing group relative space-y-3.5 ${
+                                isLight
+                                  ? 'bg-white/60 hover:bg-white/85 border-black/[0.08] hover:border-black/[0.16]'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.07] border-white/10 hover:border-white/20'
+                              }`}
                             >
                             {/* PRIORITY BAR & TITLE */}
-                            <div className="flex items-center justify-between gap-4 px-1 pt-1">
-                              <h4 className="text-base md:text-lg font-bold text-white leading-normal tracking-wide">
+                            <div className="flex items-start justify-between gap-3">
+                              <h4 className={`text-base font-bold leading-snug tracking-wide ${headingClass}`}>
                                 {task.title}
                               </h4>
                               
                               {/* PRIORITY BADGE */}
-                              <span className={`px-3 py-1 rounded-lg text-xs font-mono font-bold uppercase shrink-0 tracking-wider ${
-                                task.priority === 'high' ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30' :
-                                task.priority === 'medium' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' :
-                                'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                              <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-bold uppercase shrink-0 tracking-wider border ${
+                                task.priority === 'high'
+                                  ? isLight
+                                    ? 'bg-rose-500/12 text-rose-700 border-rose-500/25'
+                                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                  : task.priority === 'medium'
+                                  ? isLight
+                                    ? 'bg-amber-500/12 text-amber-700 border-amber-500/25'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  : isLight
+                                  ? 'bg-sky-500/12 text-sky-700 border-sky-500/25'
+                                  : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
                               }`}>
                                 {task.priority || 'med'}
                               </span>
@@ -157,9 +202,16 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
 
                             {/* TAGS */}
                             {task.tags && task.tags.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 px-1">
+                              <div className="flex flex-wrap gap-1.5">
                                 {task.tags.map(t => (
-                                  <span key={t} className="px-2.5 py-1 bg-white/[0.05] text-gray-200 border border-white/10 rounded-md text-xs font-mono font-medium">
+                                  <span
+                                    key={t}
+                                    className={`px-2 py-0.5 border rounded-md text-xs font-mono font-medium ${
+                                      isLight
+                                        ? 'bg-black/[0.04] text-zinc-700 border-black/[0.08]'
+                                        : 'bg-white/[0.05] text-zinc-300 border-white/10'
+                                    }`}
+                                  >
                                     #{t}
                                   </span>
                                 ))}
@@ -167,25 +219,33 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                             )}
 
                             {/* CARD ACTION BUTTONS */}
-                            <div className="flex items-center justify-between pt-2">
+                            <div className="flex items-center justify-between pt-1">
                               {/* Left, Right Move & Delete Buttons */}
                               <div className="flex items-center gap-1.5">
                                 {col.id !== 'todo' && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); moveTaskStatus(task, 'prev'); }}
-                                    className="p-1.5 bg-white/5 hover:bg-white/15 rounded-xl text-gray-300 hover:text-white transition-all"
+                                    className={`p-1.5 rounded-xl transition-all cursor-pointer ${
+                                      isLight
+                                        ? 'bg-black/[0.05] hover:bg-black/[0.10] text-zinc-700 hover:text-zinc-950'
+                                        : 'bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 hover:text-white'
+                                    }`}
                                     title="Move left"
                                   >
-                                    <ArrowLeft size={15} />
+                                    <ArrowLeft size={14} />
                                   </button>
                                 )}
                                 {col.id !== 'done' && (
                                   <button
                                     onClick={(e) => { e.stopPropagation(); moveTaskStatus(task, 'next'); }}
-                                    className="p-1.5 bg-white/5 hover:bg-white/15 rounded-xl text-gray-300 hover:text-white transition-all"
+                                    className={`p-1.5 rounded-xl transition-all cursor-pointer ${
+                                      isLight
+                                        ? 'bg-black/[0.05] hover:bg-black/[0.10] text-zinc-700 hover:text-zinc-950'
+                                        : 'bg-white/[0.06] hover:bg-white/[0.14] text-zinc-300 hover:text-white'
+                                    }`}
                                     title="Move right"
                                   >
-                                    <ArrowRight size={15} />
+                                    <ArrowRight size={14} />
                                   </button>
                                 )}
 
@@ -194,10 +254,14 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                                     e.stopPropagation();
                                     onDeleteTask(task.id);
                                   }}
-                                  className="p-1.5 bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-300 rounded-xl transition-all ml-1"
+                                  className={`p-1.5 rounded-xl transition-all ml-0.5 cursor-pointer ${
+                                    isLight
+                                      ? 'bg-black/[0.05] hover:bg-rose-500/15 text-zinc-500 hover:text-rose-600'
+                                      : 'bg-white/[0.06] hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300'
+                                  }`}
                                   title="Delete Task"
                                 >
-                                  <Trash2 size={15} />
+                                  <Trash2 size={14} />
                                 </button>
                               </div>
 
@@ -207,7 +271,12 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                                   e.stopPropagation();
                                   onStartFocus(task.id, task.defaultDuration || 25);
                                 }}
-                                className="flex items-center gap-2 px-3.5 py-1.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-xl text-xs font-mono font-bold transition-all"
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer border"
+                                style={{
+                                  backgroundColor: 'rgb(var(--accent-rgb) / 0.14)',
+                                  borderColor: 'rgb(var(--accent-rgb) / 0.30)',
+                                  color: 'var(--accent-text)',
+                                }}
                                 title="Launch Focus Session"
                               >
                                 <Play size={11} fill="currentColor" />
@@ -223,20 +292,30 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                 </div>
 
                 {/* QUICK ADD TASK FORM */}
-                <div className="mt-4 pt-4 border-t border-white/10">
+                <div className={`mt-4 pt-4 border-t shrink-0 ${dividerClass}`}>
                   {!isAdding ? (
                     <button
                       onClick={() => {
                         setAddingColumnId(col.id);
                         setNewTaskTitle('');
                       }}
-                      className="w-full py-2.5 bg-white/[0.02] hover:bg-white/[0.05] border border-dashed border-white/20 text-gray-400 hover:text-white text-xs font-semibold rounded-2xl flex items-center justify-center gap-2 transition-all"
+                      className={`w-full py-2.5 border border-dashed text-xs font-semibold rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                        isLight
+                          ? 'bg-black/[0.02] hover:bg-black/[0.05] border-black/15 text-zinc-600 hover:text-zinc-900'
+                          : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/15 text-zinc-400 hover:text-white'
+                      }`}
                     >
                       <Plus size={14} />
                       <span>Add Task</span>
                     </button>
                   ) : (
-                    <div className="bg-black/40 p-3.5 border border-white/20 rounded-2xl space-y-3">
+                    <div
+                      className={`p-3.5 border rounded-2xl space-y-3 ${
+                        isLight
+                          ? 'bg-white/75 border-black/[0.12]'
+                          : 'bg-white/[0.04] border-white/15'
+                      }`}
+                    >
                       <input
                         autoFocus
                         value={newTaskTitle}
@@ -246,7 +325,11 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                           if (e.key === 'Enter') handleAddTask(col.id as any);
                           if (e.key === 'Escape') setAddingColumnId(null);
                         }}
-                        className="w-full bg-black/50 border border-white/10 text-white text-xs px-3 py-2 rounded-xl outline-none focus:border-white/30"
+                        className={`w-full border text-xs px-3 py-2 rounded-xl outline-none ${
+                          isLight
+                            ? 'bg-white/85 border-black/12 text-zinc-900 placeholder:text-zinc-400 focus:border-black/30'
+                            : 'bg-black/35 border-white/12 text-white placeholder:text-zinc-500 focus:border-white/30'
+                        }`}
                       />
 
                       <div className="flex items-center justify-between">
@@ -256,9 +339,18 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                               key={p}
                               type="button"
                               onClick={() => setNewTaskPriority(p)}
-                              className={`px-2 py-0.5 rounded text-[9px] font-mono uppercase ${
-                                newTaskPriority === p ? 'bg-white text-black font-bold' : 'bg-white/5 text-gray-400'
+                              className={`px-2 py-0.5 rounded text-[9px] font-mono uppercase cursor-pointer transition-colors ${
+                                newTaskPriority === p
+                                  ? 'font-bold'
+                                  : isLight
+                                  ? 'bg-black/[0.05] text-zinc-600'
+                                  : 'bg-white/[0.06] text-zinc-400'
                               }`}
+                              style={
+                                newTaskPriority === p
+                                  ? { backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }
+                                  : undefined
+                              }
                             >
                               {p}
                             </button>
@@ -268,13 +360,16 @@ export const TacticalGrid: React.FC<TacticalGridProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             onClick={() => setAddingColumnId(null)}
-                            className="p-1 text-gray-400 hover:text-white rounded-lg"
+                            className={`p-1 rounded-lg cursor-pointer ${
+                              isLight ? 'text-zinc-500 hover:text-zinc-900' : 'text-zinc-400 hover:text-white'
+                            }`}
                           >
                             <X size={14} />
                           </button>
                           <button
                             onClick={() => handleAddTask(col.id as any)}
-                            className="px-3 py-1 bg-white text-black font-bold text-xs rounded-xl font-mono"
+                            className="px-3 py-1 font-bold text-xs rounded-xl font-mono cursor-pointer transition-opacity hover:opacity-90"
+                            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }}
                           >
                             Add
                           </button>

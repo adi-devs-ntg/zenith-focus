@@ -101,8 +101,8 @@ const LIGHT_TOKENS: ThemeTokens = {
   textPrimary: 'text-zinc-900',
   textSecondary: 'text-zinc-600',
   textMuted: 'text-zinc-500',
-  accentText: 'text-[#C2410C]',
-  accentPill: 'bg-[#FF5B1F]/12 border border-[#FF5B1F]/25 text-[#C2410C]',
+  accentText: 'text-[var(--accent-text)]',
+  accentPill: 'bg-[rgb(var(--accent-rgb)/0.12)] border border-[rgb(var(--accent-rgb)/0.28)] text-[var(--accent-text)]',
   neutralPill: 'bg-zinc-900/[0.06] border border-zinc-900/10 text-zinc-700',
   rowHoverBg: 'hover:bg-white/45',
   colCrosshairBg: 'bg-zinc-900/[0.035]',
@@ -145,8 +145,8 @@ const DARK_TOKENS: ThemeTokens = {
   textPrimary: 'text-zinc-100',
   textSecondary: 'text-zinc-400',
   textMuted: 'text-zinc-500',
-  accentText: 'text-[#FF8A5B]',
-  accentPill: 'bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF8A5B]',
+  accentText: 'text-[var(--accent-text)]',
+  accentPill: 'bg-[rgb(var(--accent-rgb)/0.15)] border border-[rgb(var(--accent-rgb)/0.32)] text-[var(--accent-text)]',
   neutralPill: 'bg-white/[0.05] border border-white/[0.10] text-zinc-300',
   rowHoverBg: 'hover:bg-white/[0.03]',
   colCrosshairBg: 'bg-white/[0.03]',
@@ -360,14 +360,20 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
       .map((w) => {
         const endDay = Math.min(w.end, daysInMonth);
         const dayCount = Math.max(1, endDay - w.start);
-        const done = dailyCompletions.slice(w.start, endDay).reduce((a, b) => a + b, 0);
+        const slice = dailyCompletions.slice(w.start, endDay);
+        const dayDots = slice.map((c, idx) => ({
+          day: w.start + idx + 1,
+          done: c,
+          ratio: habits.length > 0 ? c / totalHabitsCount : 0,
+        }));
+        const done = slice.reduce((a, b) => a + b, 0);
         const total = dayCount * totalHabitsCount;
         const pct = habits.length === 0 || total === 0 ? 0 : Math.round((done / total) * 100);
         const avgPerDay = (done / dayCount).toFixed(1).replace(/\.0$/, '');
         const avgPctPerDay = Math.round(pct);
         const isCurrentWeek =
           isSelectedCurrentMonth && todayDayNum > w.start && todayDayNum <= endDay;
-        return { ...w, endDay, done, total, pct, avgPerDay, avgPctPerDay, isCurrentWeek };
+        return { ...w, endDay, dayDots, done, total, pct, avgPerDay, avgPctPerDay, isCurrentWeek };
       });
 
     const maxPct = Math.max(0, ...raw.map((w) => w.pct));
@@ -916,79 +922,7 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
         </div>
       </section>
 
-      {/* UNIFIED 4 KPI CARDS */}
-      <div className="w-full shrink-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 font-sans">
-        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
-          <div>
-            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
-              Today's Progress
-            </span>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
-                {todayHabitsCompletedCount}
-              </span>
-              <span className={`text-xs ${t.textSecondary}`}>/ {habits.length} Done</span>
-            </div>
-          </div>
-          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-bold text-xs tabular-nums ${t.accentPill}`}>
-            {todayCompletionPercentage}%
-          </div>
-        </div>
-
-        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
-          <div>
-            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
-              Monthly Consistency
-            </span>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
-                {monthAvgConsistency}%
-              </span>
-              <span className={`text-xs font-medium ${t.accentText}`}>Avg</span>
-            </div>
-          </div>
-          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${t.accentPill}`}>
-            <TrendingUp size={18} className="text-[#FF5B1F]" />
-          </div>
-        </div>
-
-        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
-          <div>
-            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
-              Active Habits
-            </span>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
-                {habits.length}
-              </span>
-              <span className={`text-xs ${t.textSecondary}`}>Tracked</span>
-            </div>
-          </div>
-          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-bold text-xs tabular-nums ${t.neutralPill}`}>
-            {habits.length}
-          </div>
-        </div>
-
-        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
-          <div>
-            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>Status</span>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-2xl font-bold font-mono ${t.headingText}`}>
-                {monthAvgConsistency >= 80
-                  ? 'Master'
-                  : monthAvgConsistency >= 50
-                    ? 'Steady'
-                    : 'Building'}
-              </span>
-            </div>
-          </div>
-          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${t.accentPill}`}>
-            <Flame size={18} className="text-[#FF5B1F]" />
-          </div>
-        </div>
-      </div>
-
-      {/* BOTTOM ANALYTICS ROW — MATCHED HEIGHT & ALIGNED BOTTOMS */}
+      {/* ANALYTICS ROW — MOMENTUM TREND & WEEKLY BREAKDOWN */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
@@ -1000,7 +934,10 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
             <div>
               <h3 className={`text-sm font-bold uppercase tracking-wider flex items-center gap-2 ${t.headingText}`}>
-                <span className="w-6 h-6 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center shrink-0">
+                <span
+                  className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: 'rgb(var(--accent-rgb) / 0.15)', color: 'var(--accent-text)' }}
+                >
                   <TrendingUp size={13} />
                 </span>
                 Monthly Habit Momentum Trend
@@ -1138,6 +1075,15 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                   </span>
                 )}
 
+                {/* Subtle empty-state overlay when no habit completions exist for this month */}
+                {activeDaysCount === 0 && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <span className={`px-3 py-1.5 rounded-full text-[11px] font-medium backdrop-blur-md ${t.neutralPill}`}>
+                      Complete a habit today to start your momentum curve
+                    </span>
+                  </div>
+                )}
+
                 {/* Active glowing dot on hovered day or today */}
                 {points.map((pt, i) => {
                   const isActivePt = activeChartIdx === i;
@@ -1145,12 +1091,19 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                   return (
                     <span
                       key={i}
-                      className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#FF5B1F] bg-white transition-all duration-150 ${
+                      className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white transition-all duration-150 ${
                         isActivePt
-                          ? 'w-3.5 h-3.5 z-20 shadow-[0_0_0_5px_rgba(255,91,31,0.22),0_0_12px_rgba(255,91,31,0.6)]'
+                          ? 'w-3.5 h-3.5 z-20'
                           : 'w-2 h-2 z-10 opacity-85'
                       }`}
-                      style={{ left: `${pt.x}%`, top: `${pt.y}%` }}
+                      style={{
+                        left: `${pt.x}%`,
+                        top: `${pt.y}%`,
+                        borderColor: 'var(--accent)',
+                        boxShadow: isActivePt
+                          ? '0 0 0 5px rgb(var(--accent-rgb) / 0.22), 0 0 12px var(--accent-glow)'
+                          : undefined,
+                      }}
                     />
                   );
                 })}
@@ -1202,7 +1155,10 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
         <div className={`lg:col-span-5 ${t.glassCard} rounded-3xl p-6 flex flex-col justify-between h-full min-h-[320px]`}>
           <div className="flex items-center justify-between gap-2 mb-4">
             <h3 className={`text-sm font-bold uppercase tracking-wider flex items-center gap-2 ${t.headingText}`}>
-              <span className="w-6 h-6 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center shrink-0">
+              <span
+                className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                style={{ backgroundColor: 'rgb(var(--accent-rgb) / 0.15)', color: 'var(--accent-text)' }}
+              >
                 <Calendar size={13} />
               </span>
               Weekly Breakdown
@@ -1242,7 +1198,10 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                           : `Days ${w.start + 1}–${w.endDay}`}
                       </span>
                       {isBest && (
-                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase tracking-wider bg-[#FF5B1F] text-white shrink-0">
+                        <span
+                          className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase tracking-wider shrink-0"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }}
+                        >
                           Best
                         </span>
                       )}
@@ -1253,7 +1212,29 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 tabular-nums font-mono">
+                    <div className="flex items-center gap-2.5 shrink-0 tabular-nums font-mono">
+                      {/* Compact 7-dot mini daily strip */}
+                      <div className="hidden sm:flex items-center gap-1" aria-hidden="true">
+                        {w.dayDots.map((d) => (
+                          <span
+                            key={d.day}
+                            title={`Day ${d.day}: ${d.done}/${habits.length}`}
+                            className="w-1.5 h-1.5 rounded-full transition-colors"
+                            style={{
+                              backgroundColor: d.done > 0 ? 'var(--accent)' : undefined,
+                              opacity: d.done > 0 ? (d.ratio >= 0.75 ? 1 : 0.52) : undefined,
+                            }}
+                          >
+                            {d.done === 0 && (
+                              <span
+                                className={`block w-full h-full rounded-full ${
+                                  isLight ? 'bg-zinc-900/15' : 'bg-white/15'
+                                }`}
+                              />
+                            )}
+                          </span>
+                        ))}
+                      </div>
                       <span className={`text-[11px] ${t.textMuted}`}>
                         {w.done}/{w.total}
                       </span>
@@ -1274,8 +1255,9 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
                         damping: 24,
                         delay: idx * 0.05,
                       }}
-                      className="h-full rounded-full bg-gradient-to-r from-[#FF5B1F] to-[#FF8A5B]"
+                      className="h-full rounded-full"
                       style={{
+                        backgroundImage: 'linear-gradient(90deg, var(--accent), var(--accent-soft))',
                         boxShadow:
                           w.pct > 0 && !isLight ? '0 0 10px var(--accent-glow)' : 'none',
                       }}
@@ -1287,6 +1269,78 @@ const HabitTrackerComponent: React.FC<HabitTrackerProps> = ({
           </div>
         </div>
       </motion.div>
+
+      {/* UNIFIED 4 KPI CARDS (BELOW ANALYTICS) */}
+      <div className="w-full shrink-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 font-sans">
+        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
+          <div>
+            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
+              Today's Progress
+            </span>
+            <div className="flex items-baseline gap-2">
+              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
+                {todayHabitsCompletedCount}
+              </span>
+              <span className={`text-xs ${t.textSecondary}`}>/ {habits.length} Done</span>
+            </div>
+          </div>
+          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-bold text-xs tabular-nums ${t.accentPill}`}>
+            {todayCompletionPercentage}%
+          </div>
+        </div>
+
+        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
+          <div>
+            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
+              Monthly Consistency
+            </span>
+            <div className="flex items-baseline gap-2">
+              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
+                {monthAvgConsistency}%
+              </span>
+              <span className={`text-xs font-medium ${t.accentText}`}>Avg</span>
+            </div>
+          </div>
+          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${t.accentPill}`}>
+            <TrendingUp size={18} style={{ color: 'var(--accent-text)' }} />
+          </div>
+        </div>
+
+        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
+          <div>
+            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>
+              Active Habits
+            </span>
+            <div className="flex items-baseline gap-2">
+              <span className={`text-2xl font-bold font-mono tabular-nums ${t.headingText}`}>
+                {habits.length}
+              </span>
+              <span className={`text-xs ${t.textSecondary}`}>Tracked</span>
+            </div>
+          </div>
+          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center font-mono font-bold text-xs tabular-nums ${t.neutralPill}`}>
+            {habits.length}
+          </div>
+        </div>
+
+        <div className={`${t.glassCard} rounded-3xl p-5 flex items-center justify-between transition-colors`}>
+          <div>
+            <span className={`text-xs font-medium block mb-1 ${t.textSecondary}`}>Status</span>
+            <div className="flex items-baseline gap-2">
+              <span className={`text-2xl font-bold font-mono ${t.headingText}`}>
+                {monthAvgConsistency >= 80
+                  ? 'Master'
+                  : monthAvgConsistency >= 50
+                    ? 'Steady'
+                    : 'Building'}
+              </span>
+            </div>
+          </div>
+          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${t.accentPill}`}>
+            <Flame size={18} style={{ color: 'var(--accent-text)' }} />
+          </div>
+        </div>
+      </div>
 
       {/* UNDO DELETE TOAST */}
       <AnimatePresence>

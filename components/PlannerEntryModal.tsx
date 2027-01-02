@@ -20,6 +20,7 @@ export interface PlannerEntrySubmitPayload {
 interface PlannerEntryModalProps {
   isOpen: boolean;
   mode: PlannerEntryMode;
+  targetDateLabel?: string;
   isLight?: boolean;
   onClose: () => void;
   onSubmit: (payload: PlannerEntrySubmitPayload) => void;
@@ -42,6 +43,7 @@ const clampDuration = (val: number): number => Math.max(1, Math.min(240, Math.ro
 export const PlannerEntryModal: React.FC<PlannerEntryModalProps> = ({
   isOpen,
   mode,
+  targetDateLabel,
   isLight = false,
   onClose,
   onSubmit,
@@ -139,7 +141,11 @@ export const PlannerEntryModal: React.FC<PlannerEntryModalProps> = ({
               {isPlan ? <Clock size={16} /> : <ListTodo size={16} />}
             </span>
             <h2 className="text-base font-bold tracking-tight truncate">
-              {isPlan ? 'Add Plan Block' : 'Add Protocol'}
+              {isPlan
+                ? targetDateLabel
+                  ? `Add Plan Block · ${targetDateLabel}`
+                  : 'Add Plan Block'
+                : 'Add Protocol'}
             </h2>
           </div>
           <button

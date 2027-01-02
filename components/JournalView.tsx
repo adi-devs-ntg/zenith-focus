@@ -232,7 +232,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      className={`preserve-case-scope w-full h-full px-3.5 sm:px-5 py-3 overflow-y-auto no-scrollbar scroll-smooth flex flex-col font-sans space-y-3.5 ${primaryTextClass}`}
+      className={`preserve-case-scope w-full h-full px-3.5 sm:px-5 py-2.5 overflow-hidden flex flex-col font-sans gap-2.5 ${primaryTextClass}`}
     >
       {/* UNIFIED SECTION HEADER */}
       <SectionHeader
@@ -319,16 +319,17 @@ export const JournalView: React.FC<JournalViewProps> = ({
         }
       />
 
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
       {/* WRITE TAB */}
       {activeTab === 'write' && (
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 h-full min-h-0 overflow-hidden"
         >
           {/* Left 8 cols: Deep Reflection Editor */}
-          <section className={`lg:col-span-8 ${cardClass} p-5 sm:p-6 flex flex-col justify-between min-h-[460px]`}>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <section className={`lg:col-span-8 ${cardClass} p-4 sm:p-5 flex flex-col justify-between h-full min-h-0 overflow-hidden`}>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 shrink-0">
               <div>
                 <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
                   <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
@@ -336,7 +337,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   </span>
                   {editingEntryId ? 'Edit Reflection' : 'Deep Reflection'}
                 </h2>
-                <p className={`text-xs mt-1 ${mutedClass}`}>
+                <p className={`text-xs mt-0.5 ${mutedClass}`}>
                   Express breakthroughs, ideas, or lessons learned today.
                 </p>
               </div>
@@ -349,7 +350,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                       key={p.label}
                       type="button"
                       onClick={() => setNotes((prev) => prev + p.snippet)}
-                      className={`px-2.5 py-1.5 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
                         isLight
                           ? 'bg-white/75 hover:bg-[#FF5B1F]/10 border-black/[0.08] hover:border-[#FF5B1F]/35 text-zinc-700 hover:text-[#C2410C]'
                           : 'bg-white/[0.04] hover:bg-[#FF5B1F]/15 border-white/[0.08] hover:border-[#FF5B1F]/35 text-zinc-300 hover:text-orange-100'
@@ -364,7 +365,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             </div>
 
             <div
-              className={`flex-1 rounded-2xl border p-4 flex flex-col justify-between transition-colors ${
+              className={`flex-1 min-h-0 rounded-2xl border p-3.5 sm:p-4 flex flex-col justify-between overflow-hidden transition-colors ${
                 isLight
                   ? 'bg-white/65 border-black/[0.08] focus-within:border-[#FF5B1F]/50 shadow-[inset_0_1px_4px_rgba(0,0,0,0.03)]'
                   : 'bg-black/30 border-white/[0.07] focus-within:border-[#FF5B1F]/45'
@@ -373,13 +374,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
               <textarea
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                rows={12}
-                className={`w-full flex-1 min-h-[280px] !bg-transparent !border-0 !shadow-none !backdrop-blur-none outline-none resize-none text-[15px] leading-relaxed font-sans ${
+                className={`w-full flex-1 min-h-0 overflow-y-auto no-scrollbar !bg-transparent !border-0 !shadow-none !backdrop-blur-none outline-none resize-none text-[14px] sm:text-[15px] leading-relaxed font-sans ${
                   isLight ? 'text-zinc-900 placeholder:text-zinc-400' : 'text-zinc-100 placeholder:text-zinc-500'
                 }`}
                 placeholder="Write freely... What insights, milestones, or thoughts occurred today?"
               />
-              <div className={`pt-3 mt-3 border-t flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono ${dividerClass} ${subtleClass}`}>
+              <div className={`pt-2.5 mt-2 border-t shrink-0 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono ${dividerClass} ${subtleClass}`}>
                 <div className="flex items-center gap-3">
                   <span>{wordCount} words</span>
                   <span>·</span>
@@ -407,11 +407,11 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-4">
+            <div className="flex items-center justify-between gap-3 pt-3 shrink-0">
               <button
                 type="button"
                 onClick={onCancel}
-                className={`px-5 py-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                className={`px-5 py-2 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
                   isLight
                     ? 'bg-white/80 hover:bg-white border-black/[0.10] text-zinc-700 hover:text-zinc-900'
                     : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/10 text-zinc-300 hover:text-white'
@@ -422,7 +422,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               <button
                 type="button"
                 onClick={handleSave}
-                className="flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs tracking-wide shadow-[0_0_20px_rgba(255,91,31,0.35)] active:scale-95 transition-all cursor-pointer"
+                className="flex items-center gap-2 px-6 py-2 rounded-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold text-xs tracking-wide shadow-[0_0_20px_rgba(255,91,31,0.35)] active:scale-95 transition-all cursor-pointer"
               >
                 <Save size={14} />
                 <span>{editingEntryId ? 'Update Reflection' : 'Save Reflection'}</span>
@@ -431,9 +431,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
           </section>
 
           {/* Right 4 cols: Mood, Gratitude, Tags & Session Snapshot */}
-          <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="lg:col-span-4 h-full min-h-0 flex flex-col gap-2.5 overflow-hidden">
             {/* Emotional State */}
-            <section className={`${cardClass} p-5 space-y-3.5`}>
+            <section className={`${cardClass} p-3.5 sm:p-4 space-y-2.5 shrink-0`}>
               <div className="flex items-center justify-between">
                 <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
                   <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
@@ -452,7 +452,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 {MOODS.map((m) => {
                   const isSelected = selectedMood.toLowerCase() === m.label.toLowerCase();
                   const Icon = m.icon;
@@ -461,7 +461,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => setSelectedMood(m.label)}
-                      className={`p-3 rounded-2xl border transition-all flex flex-col items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`p-2 rounded-xl border transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
                         isSelected
                           ? isLight
                             ? 'bg-[#FF5B1F]/12 border-[#FF5B1F]/45 text-[#9A3412] shadow-[0_4px_14px_rgba(255,91,31,0.14)]'
@@ -471,7 +471,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           : 'bg-white/[0.025] border-white/[0.07] text-zinc-400 hover:border-white/20 hover:text-white'
                       }`}
                     >
-                      <Icon size={17} className={isSelected ? 'text-[#FF5B1F]' : ''} />
+                      <Icon size={15} className={isSelected ? 'text-[#FF5B1F]' : ''} />
                       <span className="text-[11px] font-medium">{m.label}</span>
                     </button>
                   );
@@ -479,14 +479,14 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </div>
 
               <p
-                className={`text-[11px] rounded-xl px-3 py-2 flex items-center gap-2 border ${
+                className={`text-[11px] rounded-xl px-2.5 py-1.5 flex items-center gap-2 border ${
                   isLight
                     ? 'bg-[#FF5B1F]/[0.06] border-[#FF5B1F]/20 text-zinc-700'
                     : 'bg-black/30 border-white/[0.06] text-zinc-400'
                 }`}
               >
                 <Sparkles size={12} className="text-[#FF5B1F] shrink-0" />
-                <span>{currentMoodObj.quote}</span>
+                <span className="truncate">{currentMoodObj.quote}</span>
               </p>
 
               <input
@@ -494,12 +494,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 value={feeling}
                 onChange={(e) => setFeeling(e.target.value)}
                 placeholder="Core state note (optional)..."
-                className={`w-full px-3.5 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+                className={`w-full px-3 py-1.5 rounded-xl text-xs outline-none ${fieldClass}`}
               />
             </section>
 
             {/* Gratitude Anchors */}
-            <section className={`${cardClass} p-5 space-y-3`}>
+            <section className={`${cardClass} p-3.5 sm:p-4 space-y-2 shrink-0`}>
               <div className="flex items-center justify-between">
                 <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
                   <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
@@ -512,11 +512,11 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-1.5">
                 {[0, 1, 2].map((i) => (
-                  <div key={i} className="flex items-center gap-2.5">
+                  <div key={i} className="flex items-center gap-2">
                     <span
-                      className={`w-6 h-6 rounded-lg font-mono font-bold text-[10px] flex items-center justify-center shrink-0 border ${
+                      className={`w-5 h-5 rounded-lg font-mono font-bold text-[10px] flex items-center justify-center shrink-0 border ${
                         gratitude[i].trim()
                           ? 'bg-[#FF5B1F] border-[#FF5B1F] text-white'
                           : isLight
@@ -537,7 +537,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           ? 'A person or helpful insight...'
                           : 'A simple comfort or routine...'
                       }
-                      className={`flex-1 px-3 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+                      className={`flex-1 px-3 py-1.5 rounded-xl text-xs outline-none ${fieldClass}`}
                     />
                   </div>
                 ))}
@@ -545,8 +545,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
             </section>
 
             {/* To-Do List (synced with Dashboard) */}
-            <section className={`${cardClass} p-5 space-y-3 flex-1 flex flex-col min-h-[180px]`}>
-              <div className="flex items-center justify-between">
+            <section className={`${cardClass} p-3.5 sm:p-4 space-y-2 flex-1 min-h-0 flex flex-col overflow-hidden`}>
+              <div className="flex items-center justify-between shrink-0">
                 <h2 className={`text-[11px] font-bold uppercase tracking-[0.14em] flex items-center gap-2 ${headingClass}`}>
                   <span className="w-5 h-5 rounded-full bg-[#FF5B1F]/15 text-[#FF5B1F] flex items-center justify-center">
                     <ListTodo size={12} />
@@ -558,12 +558,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto no-scrollbar space-y-1 max-h-[160px] pr-0.5">
+              <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-1 pr-0.5">
                 {todos.length > 0 ? (
                   todos.map((item) => (
                     <div
                       key={item.id}
-                      className={`flex items-center justify-between gap-2.5 py-2 px-1.5 -mx-1.5 rounded-xl border-b border-dashed last:border-b-0 group transition-colors ${dividerClass} ${
+                      className={`flex items-center justify-between gap-2.5 py-1.5 px-1.5 -mx-1.5 rounded-xl border-b border-dashed last:border-b-0 group transition-colors ${dividerClass} ${
                         isLight ? 'hover:bg-black/[0.03]' : 'hover:bg-white/[0.035]'
                       }`}
                     >
@@ -573,7 +573,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           updateTodos(todos.map((t) => (t.id === item.id ? { ...t, done: !t.done } : t)))
                         }
                         aria-label={`Toggle ${item.text}`}
-                        className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
+                        className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
                           item.done
                             ? 'bg-[#FF5B1F] border-[#FF5B1F] text-white'
                             : isLight
@@ -581,7 +581,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                             : 'bg-transparent border-white/20 hover:border-[#FF5B1F]/70'
                         }`}
                       >
-                        {item.done && <Check size={11} strokeWidth={3} />}
+                        {item.done && <Check size={10} strokeWidth={3} />}
                       </button>
                       <span
                         className={`text-xs flex-1 truncate ${
@@ -601,7 +601,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                     </div>
                   ))
                 ) : (
-                  <div className={`text-[11px] py-4 text-center ${subtleClass}`}>
+                  <div className={`text-[11px] py-2 text-center ${subtleClass}`}>
                     No tasks yet. Add one below.
                   </div>
                 )}
@@ -613,43 +613,43 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   value={todoInput}
                   onChange={(e) => setTodoInput(e.target.value)}
                   placeholder="Add a task and press Enter..."
-                  className={`w-full px-3 py-2 rounded-xl text-xs outline-none ${fieldClass}`}
+                  className={`w-full px-3 py-1.5 rounded-xl text-xs outline-none ${fieldClass}`}
                 />
               </form>
             </section>
 
             {/* Reflection Summary Snapshot */}
-            <section className={`${cardClass} p-4 shrink-0`}>
+            <section className={`${cardClass} p-3 shrink-0`}>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div
-                  className={`rounded-xl py-2.5 px-2 border ${
+                  className={`rounded-xl py-2 px-2 border ${
                     isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
                   }`}
                 >
-                  <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                  <div style={CONDENSED_FONT} className={`text-xl font-black leading-none tabular-nums ${primaryTextClass}`}>
                     {entries.length}
                   </div>
-                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Entries</div>
+                  <div className={`text-[10px] mt-0.5 ${subtleClass}`}>Entries</div>
                 </div>
                 <div
-                  className={`rounded-xl py-2.5 px-2 border ${
+                  className={`rounded-xl py-2 px-2 border ${
                     isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
                   }`}
                 >
-                  <div style={CONDENSED_FONT} className="text-2xl font-black leading-none tabular-nums text-[#FF5B1F]">
+                  <div style={CONDENSED_FONT} className="text-xl font-black leading-none tabular-nums text-[#FF5B1F]">
                     {totalGratitudesCount}
                   </div>
-                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Gratitude</div>
+                  <div className={`text-[10px] mt-0.5 ${subtleClass}`}>Gratitude</div>
                 </div>
                 <div
-                  className={`rounded-xl py-2.5 px-2 border ${
+                  className={`rounded-xl py-2 px-2 border ${
                     isLight ? 'bg-white/65 border-black/[0.06]' : 'bg-white/[0.03] border-white/[0.06]'
                   }`}
                 >
-                  <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                  <div style={CONDENSED_FONT} className={`text-xl font-black leading-none tabular-nums ${primaryTextClass}`}>
                     {wordCount}
                   </div>
-                  <div className={`text-[10px] mt-1 ${subtleClass}`}>Words</div>
+                  <div className={`text-[10px] mt-0.5 ${subtleClass}`}>Words</div>
                 </div>
               </div>
             </section>
@@ -662,39 +662,39 @@ export const JournalView: React.FC<JournalViewProps> = ({
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          className="space-y-4"
+          className="flex flex-col gap-3 flex-1 h-full min-h-0 overflow-hidden"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
+            <div className={`${cardClass} p-4 flex items-center gap-3.5`}>
               <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
                 <BookOpen size={18} />
               </div>
               <div>
-                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
                   {entries.length}
                 </div>
                 <span className={`text-xs ${mutedClass}`}>Reflections saved</span>
               </div>
             </div>
 
-            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+            <div className={`${cardClass} p-4 flex items-center gap-3.5`}>
               <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
                 <Sun size={18} />
               </div>
               <div>
-                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none tabular-nums ${primaryTextClass}`}>
+                <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none tabular-nums ${primaryTextClass}`}>
                   {totalGratitudesCount}
                 </div>
                 <span className={`text-xs ${mutedClass}`}>Gratitude anchors</span>
               </div>
             </div>
 
-            <div className={`${cardClass} p-5 flex items-center gap-4`}>
+            <div className={`${cardClass} p-4 flex items-center gap-3.5`}>
               <div className="w-10 h-10 rounded-xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center">
                 <TrendingUp size={18} />
               </div>
               <div>
-                <div style={CONDENSED_FONT} className={`text-3xl font-black leading-none ${primaryTextClass}`}>
+                <div style={CONDENSED_FONT} className={`text-2xl font-black leading-none ${primaryTextClass}`}>
                   Active
                 </div>
                 <span className={`text-xs ${mutedClass}`}>Reflection cycle</span>
@@ -702,7 +702,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             </div>
           </div>
 
-          <div className={`${cardClass} p-4 flex flex-col sm:flex-row items-center justify-between gap-3`}>
+          <div className={`${cardClass} p-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0`}>
             <div className="relative w-full sm:w-80">
               <Search size={14} className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${mutedClass}`} />
               <input
@@ -761,7 +761,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
           </div>
 
           {filteredEntries.length > 0 ? (
-            <div className="space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2.5 pr-0.5">
               {filteredEntries.map((entry) => {
                 const moodObj =
                   MOODS.find((m) => m.label.toLowerCase() === (entry.mood || '').toLowerCase()) || MOODS[3];
@@ -858,7 +858,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               })}
             </div>
           ) : (
-            <div className={`${cardClass} p-12 text-center flex flex-col items-center justify-center min-h-[280px]`}>
+            <div className={`${cardClass} flex-1 min-h-0 p-10 text-center flex flex-col items-center justify-center`}>
               <div className="w-12 h-12 rounded-2xl bg-[#FF5B1F]/15 border border-[#FF5B1F]/30 text-[#FF5B1F] flex items-center justify-center mb-4">
                 <BookOpen size={22} />
               </div>
@@ -882,6 +882,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
           )}
         </motion.div>
       )}
+      </div>
     </motion.div>
   );
 };
