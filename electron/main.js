@@ -2850,6 +2850,336 @@ if (!gotTheLock) {
     // ── Payment: open checkout URL in system browser ──────────────────────
     const { shell } = require('electron');
 
+    let activeGoogleAuthCleanup = null;
+
+    function buildGoogleLoopbackLoginHtml({ expectedState, firebaseConfig }) {
+        const safeConfigJson = JSON.stringify(firebaseConfig).replace(/</g, '\\u003c');
+        const safeStateJson = JSON.stringify(expectedState).replace(/</g, '\\u003c');
+        return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zenith Focus — Google Sign-In</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top, #1b1715 0%, #09090b 65%);
+      color: #f4f4f5;
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      padding: 32px 28px;
+      border-radius: 24px;
+      background: rgba(24, 24, 27, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .badge {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 18px;
+      border-radius: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 91, 31, 0.14);
+      border: 1px solid rgba(255, 91, 31, 0.35);
+      color: #ff6b35;
+      font-weight: 800;
+      font-size: 18px;
+      letter-spacing: 0.08em;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    p {
+      margin: 0 0 22px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: #a1a1aa;
+    }
+    button {
+      width: 100%;
+      height: 46px;
+      border: 0;
+      border-radius: 14px;
+      background: #ff5b1f;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #ff7138; transform: translateY(-1px); }
+    button:disabled { opacity: 0.65; cursor: wait; }
+    .status {
+      margin-top: 16px;
+      min-height: 20px;
+      font-size: 12.5px;
+      color: #a1a1aa;
+    }
+    .status.error { color: #fca5a5; }
+    .status.ok { color: #86efac; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">ZF</div>
+    <h1 id="heading">Sign in to Zenith Focus</h1>
+    <p id="subtext">Choose your Google account in this browser to sign back into the desktop app.</p>
+    <button id="auth-btn" type="button">
+      <span>Choose Google Account</span>
+    </button>
+    <div id="status" class="status"></div>
+  </main>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
+    import { getAuth, GoogleAuthProvider, signInWithPopup } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
+
+    const firebaseConfig = ${safeConfigJson};
+    const expectedState = ${safeStateJson};
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    const btn = document.getElementById('auth-btn');
+    const statusEl = document.getElementById('status');
+    const headingEl = document.getElementById('heading');
+    const subtextEl = document.getElementById('subtext');
+
+    function setStatus(msg, cls = '') {
+      statusEl.textContent = msg;
+      statusEl.className = cls ? 'status ' + cls : 'status';
+    }
+
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      setStatus('Waiting for Google account selection...');
+      try {
+        const result = await signInWithPopup(auth, provider);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        const idToken = credential?.idToken || '';
+        const accessToken = credential?.accessToken || '';
+        if (!idToken && !accessToken) {
+          throw new Error('Google did not return a credential token.');
+        }
+
+        setStatus('Completing sign-in in Zenith Focus...');
+        const resp = await fetch('/callback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ state: expectedState, idToken, accessToken })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Failed to hand off session to Zenith Focus.');
+        }
+
+        btn.style.display = 'none';
+        headingEl.textContent = 'Signed in to Zenith Focus';
+        subtextEl.textContent = 'You can close this browser tab and return to Zenith Focus.';
+        setStatus('Session verified. Switching back to app...', 'ok');
+        setTimeout(() => { try { window.close(); } catch {} }, 400);
+      } catch (err) {
+        btn.disabled = false;
+        const code = err?.code || '';
+        if (code === 'auth/popup-closed-by-user') {
+          setStatus('Google popup closed. Click above to try again.', 'error');
+        } else {
+          setStatus(err?.message || 'Sign-in failed. Please try again.', 'error');
+        }
+      }
+    });
+  </script>
+</body>
+</html>`;
+    }
+
+    ipcMain.handle('cancel-google-sign-in', async () => {
+        if (typeof activeGoogleAuthCleanup === 'function') {
+            activeGoogleAuthCleanup({ success: false, cancelled: true, error: 'Sign-in cancelled.' });
+            return { cancelled: true };
+        }
+        return { cancelled: false };
+    });
+
+    ipcMain.handle('google-sign-in-browser', async (_event, clientConfig) => {
+        if (typeof activeGoogleAuthCleanup === 'function') {
+            activeGoogleAuthCleanup({ success: false, cancelled: true, error: 'Replaced by a new sign-in request.' });
+        }
+
+        const pickStr = (val, fallback) => (typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback);
+        const firebaseConfig = {
+            apiKey: pickStr(clientConfig?.apiKey, process.env.VITE_FIREBASE_API_KEY || 'AIzaSyDlflbltX1vQ9IKAtzrNkBE1F0wR5j6434'),
+            authDomain: pickStr(clientConfig?.authDomain, process.env.VITE_FIREBASE_AUTH_DOMAIN || 'arc1-1b970.firebaseapp.com'),
+            projectId: pickStr(clientConfig?.projectId, process.env.VITE_FIREBASE_PROJECT_ID || 'arc1-1b970'),
+            storageBucket: pickStr(clientConfig?.storageBucket, process.env.VITE_FIREBASE_STORAGE_BUCKET || 'arc1-1b970.firebasestorage.app'),
+            messagingSenderId: pickStr(clientConfig?.messagingSenderId, process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '434045112781'),
+            appId: pickStr(clientConfig?.appId, process.env.VITE_FIREBASE_APP_ID || '1:434045112781:web:8225646184fa67fe003484'),
+        };
+
+        const expectedState = crypto.randomBytes(24).toString('hex');
+
+        return new Promise((resolve) => {
+            let settled = false;
+            let timeoutId = null;
+            const sockets = new Set();
+
+            const server = http.createServer((req, res) => {
+                let reqUrl;
+                try {
+                    reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+                } catch {
+                    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+                    res.end('Bad request');
+                    return;
+                }
+
+                if (req.method === 'GET' && reqUrl.pathname === '/login') {
+                    const reqState = reqUrl.searchParams.get('state') || '';
+                    if (reqState !== expectedState) {
+                        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+                        res.end('Invalid authentication state.');
+                        return;
+                    }
+                    const html = buildGoogleLoopbackLoginHtml({ expectedState, firebaseConfig });
+                    res.writeHead(200, {
+                        'Content-Type': 'text/html; charset=utf-8',
+                        'Cache-Control': 'no-store',
+                    });
+                    res.end(html);
+                    return;
+                }
+
+                if (req.method === 'POST' && reqUrl.pathname === '/callback') {
+                    let bodyRaw = '';
+                    let exceeded = false;
+                    req.on('data', (chunk) => {
+                        bodyRaw += chunk.toString('utf8');
+                        if (bodyRaw.length > 64 * 1024) {
+                            exceeded = true;
+                            res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+                            req.destroy();
+                        }
+                    });
+                    req.on('end', () => {
+                        if (exceeded) return;
+                        let parsed = null;
+                        try {
+                            parsed = JSON.parse(bodyRaw || '{}');
+                        } catch {
+                            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                            res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+                            return;
+                        }
+
+                        if (!parsed || parsed.state !== expectedState) {
+                            res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                            res.end(JSON.stringify({ ok: false, error: 'Invalid CSRF state' }));
+                            return;
+                        }
+
+                        const idToken = typeof parsed.idToken === 'string' ? parsed.idToken.trim() : '';
+                        const accessToken = typeof parsed.accessToken === 'string' ? parsed.accessToken.trim() : '';
+                        if (!idToken && !accessToken) {
+                            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                            res.end(JSON.stringify({ ok: false, error: 'Missing Google credential token' }));
+                            return;
+                        }
+
+                        res.writeHead(200, {
+                            'Content-Type': 'application/json; charset=utf-8',
+                            'Connection': 'close',
+                            'Cache-Control': 'no-store',
+                        });
+                        res.end(JSON.stringify({ ok: true }), () => {
+                            setTimeout(() => {
+                                cleanup({ success: true, idToken, accessToken });
+                                showMainWindowMaximized();
+                            }, 60);
+                        });
+                    });
+                    return;
+                }
+
+                res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                res.end('Not found');
+            });
+
+            server.on('connection', (socket) => {
+                sockets.add(socket);
+                socket.on('close', () => sockets.delete(socket));
+            });
+
+            const cleanup = (outcome) => {
+                if (settled) return;
+                settled = true;
+                if (timeoutId) {
+                    clearTimeout(timeoutId);
+                    timeoutId = null;
+                }
+                if (activeGoogleAuthCleanup === cleanup) {
+                    activeGoogleAuthCleanup = null;
+                }
+                try {
+                    server.close();
+                } catch {}
+                for (const s of sockets) {
+                    try { s.destroy(); } catch {}
+                }
+                resolve(outcome);
+            };
+
+            activeGoogleAuthCleanup = cleanup;
+
+            server.on('error', (err) => {
+                console.error('[GoogleAuth] Loopback server error:', err?.message || err);
+                cleanup({ success: false, error: err?.message || 'Failed to start local sign-in server.' });
+            });
+
+            server.listen(0, '127.0.0.1', async () => {
+                const address = server.address();
+                const port = typeof address === 'object' && address ? address.port : 0;
+                if (!port) {
+                    cleanup({ success: false, error: 'Failed to allocate loopback port.' });
+                    return;
+                }
+
+                timeoutId = setTimeout(() => {
+                    cleanup({ success: false, cancelled: true, error: 'Browser sign-in timed out after 3 minutes.' });
+                }, 3 * 60 * 1000);
+
+                const loginUrl = `http://localhost:${port}/login?state=${encodeURIComponent(expectedState)}`;
+                try {
+                    await shell.openExternal(loginUrl);
+                } catch (err) {
+                    console.error('[GoogleAuth] shell.openExternal failed:', err?.message || err);
+                    cleanup({ success: false, error: 'Could not open your system browser.' });
+                }
+            });
+        });
+    });
+
     ipcMain.handle('open-external', async (event, url) => {
         // Whitelist only trusted domains for security
         const allowedHosts = [

@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -70,15 +71,39 @@ const emitSyncStatus = (ok: boolean, error?: string) => {
   );
 };
 
+const mapFirebaseUser = (fbUser: { uid: string; displayName: string | null; email: string | null; photoURL: string | null }): User => ({
+  id: fbUser.uid,
+  name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Operator',
+  email: fbUser.email || '',
+  avatar: fbUser.photoURL || '',
+});
+
+export const signInWithGoogleCredential = async (idToken?: string, accessToken?: string): Promise<User> => {
+  const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+  const result = await signInWithCredential(auth, credential);
+  return mapFirebaseUser(result.user);
+};
+
 export const signInWithGoogle = async (): Promise<User> => {
+  if (typeof window !== 'undefined' && window.electronAPI?.googleSignInBrowser) {
+    const authRes = await window.electronAPI.googleSignInBrowser({
+      apiKey: firebaseConfig.apiKey,
+      authDomain: firebaseConfig.authDomain,
+      projectId: firebaseConfig.projectId,
+      storageBucket: firebaseConfig.storageBucket,
+      messagingSenderId: firebaseConfig.messagingSenderId,
+      appId: firebaseConfig.appId,
+    });
+    if (!authRes?.success) {
+      const err: any = new Error(authRes?.error || 'Google sign-in was cancelled.');
+      if (authRes?.cancelled) err.code = 'auth/popup-closed-by-user';
+      throw err;
+    }
+    return signInWithGoogleCredential(authRes.idToken, authRes.accessToken);
+  }
+
   const result = await signInWithPopup(auth, googleProvider);
-  const fbUser = result.user;
-  return {
-    id: fbUser.uid,
-    name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Operator',
-    email: fbUser.email || '',
-    avatar: fbUser.photoURL || '',
-  };
+  return mapFirebaseUser(result.user);
 };
 
 export const signOutFirebase = async (): Promise<void> => {

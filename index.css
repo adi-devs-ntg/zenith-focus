@@ -825,3 +825,40 @@ body.lite-mode.black-text-mode .popup-card {
     background-color: #ffffff !important;
 }
 
+@keyframes profileRingSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@keyframes profileStatusBreathe {
+    0%, 100% {
+        box-shadow: 0 0 0 0 rgb(var(--accent-rgb) / 0.55);
+        transform: scale(1);
+    }
+    50% {
+        box-shadow: 0 0 0 5px rgb(var(--accent-rgb) / 0);
+        transform: scale(1.06);
+    }
+}
+
+.profile-ring-spin {
+    animation: profileRingSpin 8s linear infinite;
+    will-change: transform;
+}
+
+.profile-status-breathe {
+    animation: profileStatusBreathe 2.6s ease-in-out infinite;
+}
+
+body.lite-mode .profile-ring-spin,
+body.lite-mode .profile-status-breathe {
+    animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .profile-ring-spin,
+    .profile-status-breathe {
+        animation: none !important;
+    }
+}
+

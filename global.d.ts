@@ -74,6 +74,8 @@ declare global {
             sendTimerCommand: (cmd: { action: string; value?: any }) => Promise<boolean>;
             onTimerCommand: (callback: (cmd: { action: string; value?: any }) => void) => (() => void);
             getAppVersion?: () => Promise<string>;
+            googleSignInBrowser?: (firebaseConfig?: Record<string, string>) => Promise<{ success: boolean; idToken?: string; accessToken?: string; cancelled?: boolean; error?: string }>;
+            cancelGoogleSignIn?: () => Promise<{ cancelled: boolean }>;
             checkForUpdates?: () => Promise<{ status: string; message?: string; error?: string; updateInfo?: { version?: string } }>;
             installUpdate?: () => void;
             onUpdateStatus?: (callback: (status: {

@@ -199,7 +199,7 @@ export const GooeyNav: React.FC<GooeyNavProps> = ({
   const isVertical = orientation === 'vertical';
   const hideLabels = iconOnly || !showLabel;
   const pad = isVertical ? 26 : 36;
-  const cornerRadius = iconOnly ? 22 : 999;
+  const cornerRadius = iconOnly ? 26 : 999;
 
   const isControlled = controlledActiveIndex !== undefined;
   const [internalIndex, setInternalIndex] = useState(initialActiveIndex);
@@ -219,7 +219,7 @@ export const GooeyNav: React.FC<GooeyNavProps> = ({
 
   const [resolvedAccent, setResolvedAccent] = useState('#FF5B1F');
   const [resolvedOnAccent, setResolvedOnAccent] = useState('#FFFFFF');
-  const [fallbackRect, setFallbackRect] = useState<PillRect>({ x: 0, y: 0, w: 44, h: 44 });
+  const [fallbackRect, setFallbackRect] = useState<PillRect>({ x: 0, y: 0, w: 52, h: 52 });
 
   // WebGL & animation mutable refs
   const glStateRef = useRef<{

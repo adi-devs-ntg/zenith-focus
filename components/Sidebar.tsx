@@ -39,27 +39,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <div className={`w-20 h-full flex flex-col items-center py-6 z-50 transition-all duration-300 ${
-      isGlassmorphism
-        ? 'bg-transparent'
-        : isBlackText
-        ? 'bg-white border-r border-black/10'
-        : 'bg-[#09090b] border-r border-white/[0.08]'
-    }`}>
-      <div className="mb-4">
-        <span className={`text-xl font-black tracking-tighter italic leading-none transition-colors ${
-          isBlackText ? 'text-black' : 'text-white'
-        }`}>
+    <div
+      className={`relative w-[92px] h-full flex flex-col items-center py-5 z-50 transition-all duration-300 ${
+        isGlassmorphism
+          ? 'bg-transparent'
+          : isBlackText
+          ? 'bg-white border-r border-black/10'
+          : 'bg-[#09090b] border-r border-white/[0.08]'
+      }`}
+    >
+      {/* Delicate transparent vertical hairline divider along the rail's right edge */}
+      {isGlassmorphism && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 inset-y-0 w-px"
+          style={{
+            background: isBlackText
+              ? 'linear-gradient(to bottom, transparent 0%, rgba(9, 9, 11, 0.14) 18%, rgba(9, 9, 11, 0.14) 82%, transparent 100%)'
+              : 'linear-gradient(to bottom, transparent 0%, rgba(255, 255, 255, 0.16) 18%, rgba(255, 255, 255, 0.16) 82%, transparent 100%)',
+          }}
+        />
+      )}
+
+      {/* Top ZF mark */}
+      <div className="mb-4 shrink-0">
+        <span
+          className={`text-xl font-black tracking-tighter italic leading-none transition-colors select-none ${
+            isBlackText ? 'text-black' : 'text-white'
+          }`}
+        >
           ZF
         </span>
       </div>
 
-      <div className="flex-1 w-full flex flex-col items-center justify-center">
+      {/* Centered substantial vertical GooeyNav dock */}
+      <div className="flex-1 w-full flex flex-col items-center justify-center min-h-0">
         <GooeyNav
           items={navItems.map((item) => ({
             id: item.id,
             label: item.label,
-            icon: <item.icon size={20} strokeWidth={activeTab === item.id ? 2.4 : 2} />,
+            icon: <item.icon size={22} strokeWidth={activeTab === item.id ? 2.4 : 1.9} />,
           }))}
           activeIndex={Math.max(0, navItems.findIndex((i) => i.id === activeTab))}
           onChange={(_, item) => item.id && onTabChange(item.id)}
@@ -67,18 +86,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           iconOnly={true}
           frame={true}
           theme={isBlackText ? 'light' : 'dark'}
-          particleCount={9}
-          spread={20}
-          animationTime={520}
+          particleCount={11}
+          spread={24}
+          animationTime={540}
           timeVariance={220}
-          gooeyness={0.35}
-          wobble={0.18}
+          gooeyness={0.4}
+          wobble={0.22}
           hoverEffect={true}
-          className="gap-[12px]"
         />
       </div>
 
-      <div className="mt-auto flex flex-col items-center gap-3">
+      {/* Bottom rhythm divider + animated ProfileMenu */}
+      <div className="mt-auto flex flex-col items-center gap-3 shrink-0">
+        <span
+          aria-hidden="true"
+          className="w-8 h-px"
+          style={{
+            background: isBlackText
+              ? 'linear-gradient(to right, transparent, rgba(9, 9, 11, 0.14), transparent)'
+              : 'linear-gradient(to right, transparent, rgba(255, 255, 255, 0.18), transparent)',
+          }}
+        />
         {stats && onSignOut && onUpdateName && onToggleTheme && (
           <ProfileMenu
             user={user}

@@ -112,6 +112,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     maximizeWindow: () => ipcRenderer.invoke('window-maximize'),
     closeWindow: () => ipcRenderer.invoke('window-close'),
     isWindowMaximized: () => ipcRenderer.invoke('is-window-maximized'),
+    googleSignInBrowser: (firebaseConfig) => ipcRenderer.invoke('google-sign-in-browser', firebaseConfig),
+    cancelGoogleSignIn: () => ipcRenderer.invoke('cancel-google-sign-in'),
     onMaximizeChanged: (callback) => {
         const subscription = (_, isMax) => callback(isMax);
         ipcRenderer.on('window-maximize-changed', subscription);

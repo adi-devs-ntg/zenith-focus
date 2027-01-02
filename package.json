@@ -1,7 +1,7 @@
 {
   "name": "zenith-focus",
   "private": true,
-  "version": "1.0.19",
+  "version": "1.0.20",
   "main": "electron/main.js",
   "author": "User",
   "description": "Zenith Focus Desktop App",

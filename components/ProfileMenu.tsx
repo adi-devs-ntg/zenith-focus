@@ -121,8 +121,11 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
       />
     ) : (
       <span
-        style={{ color: 'var(--accent-on)' }}
-        className={`w-full h-full bg-gradient-to-br from-[#FF8A5B] to-[#FF5B1F] flex items-center justify-center font-bold tracking-[0.04em] ${textSizeClass}`}
+        style={{
+          color: 'var(--accent-on)',
+          backgroundImage: 'linear-gradient(135deg, var(--accent-grad-to), var(--accent-grad-from))',
+        }}
+        className={`w-full h-full flex items-center justify-center font-bold tracking-[0.04em] ${textSizeClass}`}
       >
         {getInitials(displayName)}
       </span>
@@ -140,24 +143,57 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
         title={displayName}
         aria-label="Open profile menu"
         aria-expanded={open}
-        className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-bold text-xs tracking-[0.04em] transition-all cursor-pointer ring-2 ${
-          open
-            ? 'ring-[#FF5B1F] shadow-[0_0_16px_rgba(255,91,31,0.45)]'
-            : isLight
-            ? 'ring-zinc-300 hover:ring-[#FF5B1F]/70'
-            : 'ring-white/20 hover:ring-[#FF5B1F]/70'
-        }`}
+        className="group relative flex items-center justify-center w-12 h-12 p-[2px] rounded-full transition-all duration-200 hover:scale-[1.07] active:scale-[0.96] cursor-pointer focus:outline-none"
+        style={{
+          boxShadow: open ? '0 0 18px var(--accent-glow)' : undefined,
+        }}
       >
-        {renderAvatar('text-xs')}
+        {/* Subtle rotating conic-gradient accent ring (solid accent when open) */}
+        <span
+          aria-hidden="true"
+          className={`absolute inset-0 rounded-full ${open ? '' : 'profile-ring-spin'}`}
+          style={{
+            background: open
+              ? 'var(--accent)'
+              : 'conic-gradient(from 0deg, var(--accent) 0deg, rgb(var(--accent-rgb) / 0.25) 140deg, transparent 220deg, var(--accent) 360deg)',
+          }}
+        />
+        {/* Hover halo ring */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-0.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+          style={{ boxShadow: '0 0 18px var(--accent-glow)' }}
+        />
+        {/* Crisp 2px inner gap ring + avatar fill */}
+        <span
+          className={`relative z-10 block w-full h-full p-[2px] rounded-full ${
+            isLight ? 'bg-[#f4f4f5]' : 'bg-[#09090b]'
+          }`}
+        >
+          <span className="block w-full h-full rounded-full overflow-hidden">
+            {renderAvatar('text-sm')}
+          </span>
+        </span>
+        {/* Small live breathing status dot in bottom-right corner */}
+        <span
+          aria-hidden="true"
+          className={`profile-status-breathe absolute bottom-0 right-0 z-20 w-3 h-3 rounded-full border-2 ${
+            isLight ? 'border-[#f4f4f5]' : 'border-[#09090b]'
+          }`}
+          style={{ backgroundColor: 'var(--accent)' }}
+        />
       </button>
 
       {open && (
         <div
-          className={`absolute left-14 bottom-0 w-72 rounded-2xl border p-4 z-[90] space-y-4 font-sans ${surfaceClass}`}
+          className={`absolute left-16 bottom-0 w-72 rounded-2xl border p-4 z-[90] space-y-4 font-sans ${surfaceClass}`}
         >
           {/* Header: avatar + name/edit + email */}
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-full overflow-hidden shrink-0 ring-2 ring-[#FF5B1F]/40">
+            <div
+              className="w-11 h-11 rounded-full overflow-hidden shrink-0 ring-2"
+              style={{ ['--tw-ring-color' as string]: 'rgb(var(--accent-rgb) / 0.4)' }}
+            >
               {renderAvatar('text-sm')}
             </div>
 
@@ -176,15 +212,17 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
                     placeholder="Your name"
                     className={`w-full min-w-0 px-2.5 py-1 rounded-lg border text-xs font-medium outline-none ${
                       isLight
-                        ? 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-[#FF5B1F]'
-                        : 'bg-black/40 border-white/15 text-white focus:border-[#FF5B1F]'
+                        ? 'bg-zinc-50 border-zinc-300 text-zinc-900'
+                        : 'bg-black/40 border-white/15 text-white'
                     }`}
+                    style={{ borderColor: undefined }}
                   />
                   <button
                     type="button"
                     onClick={commitName}
                     aria-label="Save name"
-                    className="p-1 rounded-lg bg-[#FF5B1F] text-white cursor-pointer shrink-0"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-on)' }}
+                    className="p-1 rounded-lg cursor-pointer shrink-0"
                   >
                     <Check size={12} strokeWidth={3} />
                   </button>
@@ -224,21 +262,21 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
           {/* Quick stats (2x2 grid for clean breathing room) */}
           <div className="grid grid-cols-2 gap-2">
             <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
-              <ShieldCheck size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <ShieldCheck size={14} aria-hidden="true" className="mx-auto mb-1" style={{ color: 'var(--accent-text)' }} />
               <div className="text-xs font-semibold tracking-[-0.01em] leading-none truncate">{rankLabel}</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] tabular-nums leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 {stats.xp || 0} XP
               </div>
             </div>
             <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
-              <Flame size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <Flame size={14} aria-hidden="true" className="mx-auto mb-1" style={{ color: 'var(--accent-text)' }} />
               <div className="text-xs font-semibold tabular-nums leading-none">{stats.streak || 0}d</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 Streak
               </div>
             </div>
             <div className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}>
-              <Clock size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <Clock size={14} aria-hidden="true" className="mx-auto mb-1" style={{ color: 'var(--accent-text)' }} />
               <div className="text-xs font-semibold tabular-nums leading-none whitespace-nowrap">{totalFocusLabel}</div>
               <div className={`text-[10px] font-medium uppercase tracking-[0.06em] leading-none mt-1.5 whitespace-nowrap ${subtleClass}`}>
                 Total
@@ -248,7 +286,7 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({
               title="Daily streak with Shorts & Reels blocking enabled"
               className={`px-2.5 py-2.5 rounded-xl border text-center ${tileClass}`}
             >
-              <ShieldBan size={14} aria-hidden="true" className="mx-auto text-[#FF5B1F] mb-1" />
+              <ShieldBan size={14} aria-hidden="true" className="mx-auto mb-1" style={{ color: 'var(--accent-text)' }} />
               <div className="text-xs font-semibold tabular-nums leading-none whitespace-nowrap">
                 {stats.shortsFreeStreak || 0}d
               </div>

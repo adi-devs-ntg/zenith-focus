@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { User } from '../types';
 import { Zap, AlertCircle, Shield, HardDrive } from 'lucide-react';
 import { signInWithGoogle } from '../utils/firebase';
@@ -11,27 +11,44 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cancelRequestedRef = useRef(false);
+  const isElectronBrowserAuth = typeof window !== 'undefined' && Boolean(window.electronAPI?.googleSignInBrowser);
 
   const handleGoogleSignIn = async () => {
+    cancelRequestedRef.current = false;
     setIsLoading(true);
     setError(null);
     try {
       const user = await signInWithGoogle();
       onLogin(user);
     } catch (err: any) {
+      if (cancelRequestedRef.current) {
+        setError(null);
+        setIsLoading(false);
+        return;
+      }
       console.error('Google Sign-In Error:', err);
       const code = err?.code || '';
       if (code === 'auth/popup-closed-by-user') {
-        setError('Sign-in popup was closed before finishing.');
+        setError('Sign-in was closed before finishing.');
       } else if (code === 'auth/operation-not-allowed') {
         setError('Enable Google Sign-In in Firebase Console → Authentication → Sign-in method.');
       } else if (code === 'auth/unauthorized-domain') {
-        setError('Add this domain (e.g. localhost) in Firebase Console → Authentication → Settings.');
+        setError('Add localhost and 127.0.0.1 in Firebase Console → Authentication → Settings.');
       } else {
         setError(err?.message || 'Google sign-in failed. Please try again.');
       }
       setIsLoading(false);
     }
+  };
+
+  const handleCancelGoogleSignIn = async () => {
+    cancelRequestedRef.current = true;
+    try {
+      await window.electronAPI?.cancelGoogleSignIn?.();
+    } catch {}
+    setError(null);
+    setIsLoading(false);
   };
 
   return (
@@ -43,15 +60,18 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }
       <div className="w-full max-w-md">
         {/* Logo/Brand */}
         <div className="flex justify-center mb-8 relative">
-          <div className="absolute inset-0 bg-[#FF5B1F]/20 blur-3xl rounded-full" />
+          <div
+            className="absolute inset-0 blur-3xl rounded-full opacity-30"
+            style={{ background: 'var(--accent)' }}
+          />
           <div
             className={`relative w-24 h-24 rounded-3xl border flex items-center justify-center ${
               isLight
-                ? 'bg-white border-zinc-200 shadow-[0_16px_40px_rgba(255,91,31,0.16)]'
+                ? 'bg-white border-zinc-200 shadow-[0_16px_40px_var(--accent-glow)]'
                 : 'bg-[#120F0D] border-white/10 shadow-2xl'
             }`}
           >
-            <Zap size={48} className="text-[#FF5B1F]" fill="currentColor" />
+            <Zap size={48} className="text-[var(--accent)]" fill="currentColor" />
           </div>
         </div>
 
@@ -70,37 +90,54 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }
               : 'bg-[#120F0D]/70 border-white/10'
           }`}
         >
-          <button
-            onClick={handleGoogleSignIn}
-            disabled={isLoading}
-            className="w-full bg-[#FF5B1F] hover:bg-[#FF7138] text-white font-bold py-3.5 px-4 rounded-2xl flex items-center justify-center gap-3 transition-all active:scale-[0.98] disabled:opacity-70 disabled:cursor-wait shadow-[0_0_24px_rgba(255,91,31,0.35)] cursor-pointer"
-          >
-            {isLoading ? (
-              <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <>
-                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.18v2.73h5.51c-.24 1.28-.96 2.36-2.04 3.09v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.5 0-.62-.06-1.22-.16-1.88z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M12.17 21c2.75 0 5.06-.91 6.74-2.46l-3.3-2.56c-.91.61-2.08.97-3.44.97-2.65 0-4.9-1.79-5.7-4.2H3.06v2.64A9.99 9.99 0 0 0 12.17 21z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M6.47 12.75a5.98 5.98 0 0 1 0-3.82V6.29H3.06a10 10 0 0 0 0 9.1l3.41-2.64z"
-                  />
-                  <path
-                    fill="currentColor"
-                    d="M12.17 5.05c1.5 0 2.84.52 3.9 1.53l2.92-2.92C17.22 1.99 14.92 1 12.17 1A9.99 9.99 0 0 0 3.06 6.29l3.41 2.64c.8-2.41 3.05-3.88 5.7-3.88z"
-                  />
-                </svg>
-                <span>Continue with Google</span>
-              </>
+          <div className="space-y-2">
+            <button
+              onClick={handleGoogleSignIn}
+              disabled={isLoading}
+              className="w-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] font-bold py-3.5 px-4 rounded-2xl flex items-center justify-center gap-3 transition-all active:scale-[0.98] disabled:opacity-75 disabled:cursor-wait shadow-[0_0_24px_var(--accent-glow)] cursor-pointer"
+            >
+              {isLoading ? (
+                <>
+                  <div className="w-5 h-5 border-2 border-[color:var(--accent-on)] border-t-transparent rounded-full animate-spin" />
+                  {isElectronBrowserAuth && <span>Waiting for browser…</span>}
+                </>
+              ) : (
+                <>
+                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M21.35 11.1h-9.18v2.73h5.51c-.24 1.28-.96 2.36-2.04 3.09v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.5 0-.62-.06-1.22-.16-1.88z"
+                    />
+                    <path
+                      fill="currentColor"
+                      d="M12.17 21c2.75 0 5.06-.91 6.74-2.46l-3.3-2.56c-.91.61-2.08.97-3.44.97-2.65 0-4.9-1.79-5.7-4.2H3.06v2.64A9.99 9.99 0 0 0 12.17 21z"
+                    />
+                    <path
+                      fill="currentColor"
+                      d="M6.47 12.75a5.98 5.98 0 0 1 0-3.82V6.29H3.06a10 10 0 0 0 0 9.1l3.41-2.64z"
+                    />
+                    <path
+                      fill="currentColor"
+                      d="M12.17 5.05c1.5 0 2.84.52 3.9 1.53l2.92-2.92C17.22 1.99 14.92 1 12.17 1A9.99 9.99 0 0 0 3.06 6.29l3.41 2.64c.8-2.41 3.05-3.88 5.7-3.88z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </>
+              )}
+            </button>
+
+            {isLoading && isElectronBrowserAuth && (
+              <button
+                type="button"
+                onClick={handleCancelGoogleSignIn}
+                className={`text-xs font-medium underline underline-offset-4 transition-colors cursor-pointer ${
+                  isLight ? 'text-zinc-500 hover:text-zinc-900' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                Cancel
+              </button>
             )}
-          </button>
+          </div>
 
           <button
             onClick={() =>
@@ -119,7 +156,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, isLight = false }
             }`}
           >
             <span className="flex items-center gap-2 text-sm">
-              <HardDrive size={15} className="text-[#FF5B1F]" />
+              <HardDrive size={15} className="text-[var(--accent)]" />
               <span>Sign Up Locally</span>
             </span>
             <span className={`text-[11px] font-normal ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
