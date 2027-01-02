@@ -122,27 +122,21 @@ function isAllowedUpdateUrl(rawUrl) {
     }
 }
 
-async function fetchUpdateWithRedirects(url, redirectCount = 0) {
-    if (redirectCount > 6) throw new Error('Too many redirects');
+async function fetchUpdateWithRedirects(url) {
     if (!isAllowedUpdateUrl(url)) throw new Error('Blocked untrusted update URL');
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     try {
-        const res = await net.fetch(url, {
+        return await net.fetch(url, {
             method: 'GET',
-            headers: { 'User-Agent': 'ZenithFocus-Updater' },
-            redirect: 'manual',
+            headers: {
+                'User-Agent': 'ZenithFocus-Updater',
+                'Cache-Control': 'no-cache',
+            },
+            redirect: 'follow',
             signal: controller.signal,
         });
-        if ([301, 302, 303, 307, 308].includes(res.status)) {
-            const loc = res.headers.get('location');
-            if (loc) {
-                const nextUrl = new URL(loc, url).toString();
-                return fetchUpdateWithRedirects(nextUrl, redirectCount + 1);
-            }
-        }
-        return res;
     } finally {
         clearTimeout(timer);
     }
@@ -1400,82 +1394,98 @@ if (!gotTheLock) {
         sendUpdateStatus({ status: 'checking' });
 
         // 1. Try instant (~1-2 MB) renderer hot-update first.
+        let needsFullInstaller = false;
         try {
-            const manifest = await fetchJson(HOT_UPDATE_MANIFEST_URL);
-            const canApplyHot =
-                manifest &&
-                manifest.version &&
-                manifest.url &&
-                manifest.sha256 &&
-                compareVersions(manifest.version, currentActive) > 0 &&
-                compareVersions(baseVersion, manifest.minAppVersion || baseVersion) >= 0;
+            const manifest = await fetchJson(`${HOT_UPDATE_MANIFEST_URL}?t=${Date.now()}`);
+            if (manifest && manifest.version) {
+                if (compareVersions(manifest.version, currentActive) <= 0) {
+                    sendUpdateStatus({ status: 'up-to-date' });
+                    return { status: 'checked', updateInfo: { version: currentActive } };
+                }
 
-            if (canApplyHot) {
-                hotUpdateInFlight = true;
-                try {
-                    const root = getHotUpdateRoot();
-                    const zipPath = path.join(root, 'update.zip');
-                    const stagingDir = path.join(root, 'staging');
-                    const targetDist = path.join(root, 'dist');
-                    fs.mkdirSync(root, { recursive: true });
+                const baseMeetsMin = compareVersions(baseVersion, manifest.minAppVersion || baseVersion) >= 0;
+                if (baseMeetsMin && manifest.url && manifest.sha256) {
+                    if (!isAllowedUpdateUrl(manifest.url)) {
+                        throw new Error('Blocked untrusted update package URL');
+                    }
+                    hotUpdateInFlight = true;
+                    try {
+                        const root = getHotUpdateRoot();
+                        const zipPath = path.join(root, 'update.zip');
+                        const stagingDir = path.join(root, 'staging');
+                        const targetDist = path.join(root, 'dist');
+                        fs.mkdirSync(root, { recursive: true });
 
-                    sendUpdateStatus({
-                        status: 'available',
-                        version: manifest.version,
-                        mode: 'instant',
-                        size: manifest.size,
-                    });
-
-                    const digest = await downloadFileWithProgress(manifest.url, zipPath, (percent) => {
                         sendUpdateStatus({
-                            status: 'downloading',
+                            status: 'available',
                             version: manifest.version,
                             mode: 'instant',
-                            percent,
                             size: manifest.size,
                         });
-                    });
 
-                    if (digest.toLowerCase() !== String(manifest.sha256).toLowerCase()) {
-                        throw new Error('Integrity check failed (SHA-256 mismatch).');
+                        const digest = await downloadFileWithProgress(manifest.url, zipPath, (percent) => {
+                            sendUpdateStatus({
+                                status: 'downloading',
+                                version: manifest.version,
+                                mode: 'instant',
+                                percent,
+                                size: manifest.size,
+                            });
+                        });
+
+                        if (digest.toLowerCase() !== String(manifest.sha256).toLowerCase()) {
+                            throw new Error('Integrity check failed (SHA-256 mismatch).');
+                        }
+
+                        await extractZip(zipPath, stagingDir);
+                        if (!fs.existsSync(path.join(stagingDir, 'index.html'))) {
+                            throw new Error('Hot-update bundle is missing index.html.');
+                        }
+
+                        fs.rmSync(targetDist, { recursive: true, force: true });
+                        fs.renameSync(stagingDir, targetDist);
+                        fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({
+                            version: manifest.version,
+                            baseVersion,
+                            appliedAt: new Date().toISOString(),
+                        }, null, 2));
+                        try { fs.unlinkSync(zipPath); } catch {}
+
+                        pendingUpdateMode = 'instant';
+                        pendingHotVersion = manifest.version;
+                        updateReadyToInstall = true;
+                        sendUpdateStatus({
+                            status: 'downloaded',
+                            version: manifest.version,
+                            mode: 'instant',
+                            size: manifest.size,
+                        });
+                        return { status: 'checked', mode: 'instant', updateInfo: { version: manifest.version } };
+                    } finally {
+                        hotUpdateInFlight = false;
                     }
-
-                    await extractZip(zipPath, stagingDir);
-                    if (!fs.existsSync(path.join(stagingDir, 'index.html'))) {
-                        throw new Error('Hot-update bundle is missing index.html.');
-                    }
-
-                    fs.rmSync(targetDist, { recursive: true, force: true });
-                    fs.renameSync(stagingDir, targetDist);
-                    fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({
-                        version: manifest.version,
-                        baseVersion,
-                        appliedAt: new Date().toISOString(),
-                    }, null, 2));
-                    try { fs.unlinkSync(zipPath); } catch {}
-
-                    pendingUpdateMode = 'instant';
-                    pendingHotVersion = manifest.version;
-                    updateReadyToInstall = true;
-                    sendUpdateStatus({
-                        status: 'downloaded',
-                        version: manifest.version,
-                        mode: 'instant',
-                        size: manifest.size,
-                    });
-                    return { status: 'checked', mode: 'instant', updateInfo: { version: manifest.version } };
-                } finally {
-                    hotUpdateInFlight = false;
+                } else {
+                    needsFullInstaller = true;
                 }
-            }
-
-            // Already running the newest hot-update and no newer native base required.
-            if (manifest && manifest.version && compareVersions(manifest.version, currentActive) <= 0) {
-                sendUpdateStatus({ status: 'up-to-date' });
-                return { status: 'checked', updateInfo: { version: currentActive } };
+            } else {
+                needsFullInstaller = true;
             }
         } catch (err) {
-            console.warn('[HotUpdate] Falling back to full updater:', err?.message || err);
+            const msg = err?.message || String(err);
+            console.warn('[HotUpdate] Hot update check/apply failed:', msg);
+            if (!needsFullInstaller) {
+                if (/ENOTFOUND|ERR_INTERNET_DISCONNECTED|ECONNREFUSED|ETIMEDOUT|aborted|net::/i.test(msg)) {
+                    sendUpdateStatus({ status: 'up-to-date' });
+                    return { status: 'offline', error: msg };
+                }
+                sendUpdateStatus({ status: 'error', message: msg });
+                return { status: 'error', error: msg };
+            }
+        }
+
+        if (!needsFullInstaller) {
+            sendUpdateStatus({ status: 'up-to-date' });
+            return { status: 'checked', updateInfo: { version: currentActive } };
         }
 
         // 2. Fallback to full NSIS installer update (required for icon/main/native changes).
