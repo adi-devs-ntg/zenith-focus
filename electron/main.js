@@ -37,7 +37,12 @@ const MIME_TYPES = {
 
 const BUNDLED_DIST_DIR = path.resolve(__dirname, '../dist');
 const HOT_UPDATE_MANIFEST_URL = 'https://github.com/adi-devs-ntg/zenith-focus/releases/latest/download/hot-update.json';
-const ALLOWED_UPDATE_HOSTS = new Set(['github.com', 'objects.githubusercontent.com']);
+const ALLOWED_UPDATE_HOSTS = new Set([
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+]);
 
 let rendererServer = null;
 let rendererBaseUrl = 'http://localhost:3005';
@@ -110,7 +115,8 @@ function initActiveDistDir() {
 function isAllowedUpdateUrl(rawUrl) {
     try {
         const u = new URL(rawUrl);
-        return u.protocol === 'https:' && ALLOWED_UPDATE_HOSTS.has(u.hostname);
+        if (u.protocol !== 'https:') return false;
+        return ALLOWED_UPDATE_HOSTS.has(u.hostname) || u.hostname.endsWith('.githubusercontent.com');
     } catch {
         return false;
     }
