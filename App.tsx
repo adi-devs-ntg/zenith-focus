@@ -143,7 +143,7 @@ const readTodayPlannedObjectives = (): PlannedObjectiveItem[] => {
     if (!Array.isArray(parsed?.plan)) return [];
     const today = getTodayDateString();
     const localToday = getLocalDateString();
-    const basePlan = parsed.planDate === today
+    const basePlan = parsed.planDate === localToday || parsed.planDate === today
       ? (Array.isArray(parsed.plan) ? parsed.plan : [])
       : (Array.isArray(parsed.plan) ? parsed.plan : [])
           .filter((item: any) => item && (item.isRepeating || String(item.id || '').startsWith('onboard-plan-')))

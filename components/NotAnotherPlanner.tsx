@@ -15,7 +15,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { Task, UserStats } from '../types';
-import { getTodayDateString } from '../utils/storage';
+import { getLocalDateString } from '../utils/storage';
+import {
+  ProtocolHistoryEntry,
+  buildProtocolHistorySnapshot,
+  pruneProtocolHistory,
+} from '../utils/firebase';
 import { getFinishedObjectives, getPendingObjectives } from '../utils/objectives';
 import { format12h, formatCompact12h } from './Time12hPicker';
 import { PlannerEntryModal, type PlannerEntryMode, type PlannerEntrySubmitPayload } from './PlannerEntryModal';
@@ -92,6 +97,7 @@ interface LifeArea {
 interface PlannerState {
   name: string;
   planDate?: string;
+  protocolsDate?: string;
   top3: TopItem[];
   plan: PlanItem[];
   water: number;
@@ -106,6 +112,7 @@ interface PlannerState {
   readingPages: number;
   readingGoal: number;
   theList: ListItem[];
+  protocolHistory?: Record<string, ProtocolHistoryEntry>;
   oneLine: string;
   lifeWheel: LifeArea[];
   planByDate?: Record<string, PlanItem[]>;
@@ -180,32 +187,86 @@ const getPlanForDate = (rawPlan: unknown, planDate: string | undefined, today: s
     .map((p: PlanItem) => ({ ...p, done: false }));
 };
 
-const loadPlannerState = (): PlannerState => {
-  const today = getTodayDateString();
+const withTodayHistory = (nextState: PlannerState, today: string): PlannerState => {
+  const snapshot = buildProtocolHistorySnapshot(nextState.plan, nextState.theList);
+  const nextHistory = pruneProtocolHistory({
+    ...(nextState.protocolHistory || {}),
+    [today]: snapshot,
+  });
+  return {
+    ...nextState,
+    planDate: today,
+    protocolsDate: today,
+    protocolHistory: nextHistory,
+  };
+};
+
+const loadPlannerState = (todayOverride?: string): PlannerState => {
+  const today = todayOverride || getLocalDateString();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_STATE, planDate: today, plan: [] };
+    if (!raw) return { ...DEFAULT_STATE, planDate: today, protocolsDate: today, plan: [], protocolHistory: {} };
     const parsed = JSON.parse(raw);
-    const basePlan = getPlanForDate(parsed?.plan, parsed?.planDate, today);
+    const prevPlanDate = typeof parsed?.planDate === 'string' ? parsed.planDate : undefined;
+    const prevProtocolsDate = typeof parsed?.protocolsDate === 'string' ? parsed.protocolsDate : prevPlanDate;
+    const rawPlan: PlanItem[] = Array.isArray(parsed?.plan) ? parsed.plan : [];
+    const rawTheList: ListItem[] = Array.isArray(parsed?.theList) ? parsed.theList : [];
+    const existingHistory: Record<string, ProtocolHistoryEntry> =
+      parsed?.protocolHistory && typeof parsed.protocolHistory === 'object' ? { ...parsed.protocolHistory } : {};
+
+    // Archive yesterday's completed protocols/plan snapshot before resetting checks for today
+    if (prevProtocolsDate && prevProtocolsDate !== today && (rawTheList.length > 0 || rawPlan.length > 0)) {
+      const archived = buildProtocolHistorySnapshot(rawPlan, rawTheList);
+      const prevEntry = existingHistory[prevProtocolsDate];
+      if (!prevEntry || archived.protocolsDone >= (prevEntry.protocolsDone || 0)) {
+        existingHistory[prevProtocolsDate] = archived;
+      }
+    }
+
+    const didProtocolsRoll = Boolean(prevProtocolsDate && prevProtocolsDate !== today);
+    const didPlanRoll = Boolean(prevPlanDate && prevPlanDate !== today);
+    const nextTheList: ListItem[] = didProtocolsRoll
+      ? rawTheList.map((item: ListItem) => ({ ...item, done: false }))
+      : rawTheList;
+
+    const basePlan = getPlanForDate(rawPlan, prevPlanDate, today);
     const queuedForToday = Array.isArray(parsed?.planByDate?.[today]) ? parsed.planByDate[today] : [];
     const seenKeys = new Set(basePlan.map((p: any) => `${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`));
     const mergedPlan = [
       ...basePlan,
       ...queuedForToday.filter((p: any) => !seenKeys.has(`${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`)),
     ];
-    return {
+
+    if (mergedPlan.length > 0 || nextTheList.length > 0) {
+      existingHistory[today] = buildProtocolHistorySnapshot(mergedPlan, nextTheList);
+    }
+
+    const result: PlannerState = {
       ...DEFAULT_STATE,
       ...parsed,
       planDate: today,
+      protocolsDate: today,
       plan: mergedPlan,
-      theList: Array.isArray(parsed?.theList) ? parsed.theList : [],
+      theList: nextTheList,
+      ...(didPlanRoll ? { water: 0, sleepHours: 0, moveMins: 0, readingPages: 0 } : {}),
+      protocolHistory: pruneProtocolHistory(existingHistory),
       lifeWheel:
         Array.isArray(parsed?.lifeWheel) && parsed.lifeWheel.length >= 1
           ? parsed.lifeWheel.filter((a: LifeArea) => a.id !== 'work' && a.id !== 'fun' && a.id !== 'money' && a.id !== 'love')
           : DEFAULT_STATE.lifeWheel,
     };
+
+    if (didProtocolsRoll || didPlanRoll) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(result));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    return result;
   } catch {
-    return { ...DEFAULT_STATE, planDate: today, plan: [] };
+    return { ...DEFAULT_STATE, planDate: today, protocolsDate: today, plan: [], protocolHistory: {} };
   }
 };
 
@@ -309,8 +370,9 @@ const LifeWheelCard: React.FC<{
   areas: LifeArea[];
   onCycleScore: (id: string) => void;
   onReconfigure?: () => void;
+  monthLabel?: string;
   isLight?: boolean;
-}> = ({ areas, onCycleScore, onReconfigure, isLight = false }) => {
+}> = ({ areas, onCycleScore, onReconfigure, monthLabel, isLight = false }) => {
   const size = 280;
   const cx = size / 2;
   const cy = size / 2;
@@ -349,9 +411,18 @@ const LifeWheelCard: React.FC<{
           >
             Life Wheel
           </h2>
+          <span
+            className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono uppercase tracking-[0.1em] ${
+              isLight ? 'bg-black/[0.05] text-zinc-500' : 'bg-white/[0.07] text-zinc-400'
+            }`}
+          >
+            Monthly
+          </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className={`text-[11px] font-mono tabular-nums ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>avg {avg}</span>
+          <span className={`text-[11px] font-mono tabular-nums ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+            avg {avg}{monthLabel ? ` · ${monthLabel}` : ''}
+          </span>
           {onReconfigure && (
             <button
               type="button"
@@ -552,9 +623,10 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     const fromExternal = skipNextPersistEmitRef.current;
     skipNextPersistEmitRef.current = false;
     try {
+      const today = getLocalDateString();
       const payload = fromExternal
-        ? { ...state, planDate: getTodayDateString() }
-        : { ...state, planDate: getTodayDateString(), updatedAt: Date.now() };
+        ? { ...state, planDate: today, protocolsDate: today }
+        : { ...state, planDate: today, protocolsDate: today, updatedAt: Date.now() };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage errors
@@ -579,20 +651,52 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     const id = setInterval(() => {
       const current = new Date();
       setNow(current);
-      const today = getTodayDateString();
+      const today = getLocalDateString(current);
       setState((prev) => {
-        if (prev.planDate === today) return prev;
+        const prevProtocolsDate = prev.protocolsDate || prev.planDate;
+        if (prev.planDate === today && prevProtocolsDate === today) return prev;
+        const nextHistory = { ...(prev.protocolHistory || {}) };
+        if (prevProtocolsDate && prevProtocolsDate !== today && (prev.theList.length > 0 || prev.plan.length > 0)) {
+          nextHistory[prevProtocolsDate] = buildProtocolHistorySnapshot(prev.plan, prev.theList);
+        }
+        const didPlanRoll = Boolean(prev.planDate && prev.planDate !== today);
+        const didProtocolsRoll = Boolean(prevProtocolsDate && prevProtocolsDate !== today);
+        const basePlan = getPlanForDate(prev.plan, prev.planDate, today);
+        const queuedForToday = Array.isArray(prev.planByDate?.[today]) ? prev.planByDate[today] : [];
+        const seenKeys = new Set(basePlan.map((p) => `${String(p.title || '').toLowerCase()}|${String(p.time || '').toLowerCase()}`));
+        const mergedPlan = [
+          ...basePlan,
+          ...queuedForToday.filter((p) => !seenKeys.has(`${String(p.title || '').toLowerCase()}|${String(p.time || '').toLowerCase()}`)),
+        ];
+        const nextTheList = didProtocolsRoll
+          ? prev.theList.map((item) => ({ ...item, done: false }))
+          : prev.theList;
+        if (mergedPlan.length > 0 || nextTheList.length > 0) {
+          nextHistory[today] = buildProtocolHistorySnapshot(mergedPlan, nextTheList);
+        }
         return {
           ...prev,
           planDate: today,
-          plan: getPlanForDate(prev.plan, prev.planDate, today),
+          protocolsDate: today,
+          plan: mergedPlan,
+          theList: nextTheList,
+          ...(didPlanRoll ? { water: 0, sleepHours: 0, moveMins: 0, readingPages: 0 } : {}),
+          protocolHistory: pruneProtocolHistory(nextHistory),
         };
       });
     }, 30000);
     return () => clearInterval(id);
   }, []);
 
-  const update = (patch: Partial<PlannerState>) => setState((prev) => ({ ...prev, ...patch }));
+  const update = (patch: Partial<PlannerState>) =>
+    setState((prev) => {
+      const today = getLocalDateString();
+      const merged = { ...prev, ...patch };
+      if ('plan' in patch || 'theList' in patch) {
+        return withTodayHistory(merged, today);
+      }
+      return { ...merged, planDate: today, protocolsDate: today };
+    });
 
   const dateInfo = useMemo(() => {
     const month = now.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
@@ -627,7 +731,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     return pending[0].id;
   }, [state.plan, now]);
 
-  const todayStr = getTodayDateString();
+  const todayStr = getLocalDateString(now);
   const validSessions = useMemo(
     () => (stats?.sessions || []).filter((s) => s.verdict !== 'INVALID'),
     [stats?.sessions]
@@ -653,47 +757,86 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
     return Math.round((ratios.reduce((a, b) => a + b, 0) / ratios.length) * 100);
   }, [todayFocusHoursNum, dailyGoalHoursNum, planDone, state.plan.length, realHabitsDone, realHabitsTotal, listDoneCount, state.theList.length]);
 
-  // Live Life Wheel starts at 0 and increases strictly as Focus, Habits, and Protocols/Plan items are completed
+  // Monthly Live Life Wheel accumulates current calendar month (YYYY-MM, 1..today) across all 6 axes
   const liveLifeWheel = useMemo(() => {
     const filtered = state.lifeWheel.filter((a) => !['money', 'love', 'work', 'fun'].includes(a.id));
     const base = filtered.length > 0 ? filtered : [{ id: 'focus', label: 'Focus', score: 0 }];
 
-    const ratioForKeywords = (keywords: string[]): number | null => {
-      const matching = [
-        ...state.theList.filter((t) => keywords.some((k) => t.text.toLowerCase().includes(k))),
-        ...state.plan.filter((p) => keywords.some((k) => p.title.toLowerCase().includes(k) || (p.meta || '').toLowerCase().includes(k))),
-      ];
-      if (matching.length === 0) return null;
-      const doneCount = matching.filter((m) => m.done).length;
-      return doneCount / matching.length;
+    const monthPrefix = todayStr.slice(0, 7);
+    const daysElapsedInMonth = Math.max(1, now.getDate());
+    const dailyGoalSecs = Math.max(1800, stats?.dailyGoalSeconds || 3600);
+
+    const monthFocusSecs = validSessions
+      .filter((s) => String(s.date || '').startsWith(monthPrefix))
+      .reduce((acc, s) => acc + (s.duration || 0), 0);
+    const monthFocusRatio = Math.min(1, monthFocusSecs / (daysElapsedInMonth * dailyGoalSecs));
+
+    let monthHabitsRatio = 0;
+    if (realHabitsTotal > 0) {
+      let ratioSum = 0;
+      for (let d = 1; d <= daysElapsedInMonth; d++) {
+        const dayKey = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+        const doneForDay = realHabits.filter((h) => Boolean(h.records?.[dayKey])).length;
+        ratioSum += doneForDay / realHabitsTotal;
+      }
+      monthHabitsRatio = Math.min(1, ratioSum / daysElapsedInMonth);
+    }
+
+    const liveTodaySnap = buildProtocolHistorySnapshot(state.plan, state.theList);
+    const combinedHistory: Record<string, ProtocolHistoryEntry> = {
+      ...(state.protocolHistory || {}),
+      [todayStr]: liveTodaySnap,
+    };
+    const monthEntries = Object.entries(combinedHistory)
+      .filter(([dateKey]) => dateKey.startsWith(monthPrefix) && dateKey <= todayStr)
+      .map(([, entry]) => entry);
+
+    const sumMonthRatio = (
+      doneKey: keyof ProtocolHistoryEntry,
+      totalKey: keyof ProtocolHistoryEntry
+    ): number => {
+      let done = 0;
+      let total = 0;
+      for (const entry of monthEntries) {
+        done += Number(entry[doneKey] || 0);
+        total += Number(entry[totalKey] || 0);
+      }
+      return total > 0 ? Math.min(1, done / total) : 0;
     };
 
     return base.map((area) => {
       if (area.id === 'focus') {
-        return { ...area, score: Math.min(10, Math.round((focusGoalPct / 100) * 10)) };
+        return { ...area, score: Math.min(10, Math.round(monthFocusRatio * 10)) };
       }
       if (area.id === 'habits') {
-        return { ...area, score: realHabitsTotal > 0 ? Math.min(10, Math.round((realHabitsPct / 100) * 10)) : 0 };
+        return { ...area, score: realHabitsTotal > 0 ? Math.min(10, Math.round(monthHabitsRatio * 10)) : 0 };
       }
       if (area.id === 'body') {
-        const r = ratioForKeywords(['workout', 'body', 'gym', 'run', 'exercise']);
-        return { ...area, score: r !== null ? Math.round(r * 10) : 0 };
+        return { ...area, score: Math.min(10, Math.round(sumMonthRatio('body', 'bodyTotal') * 10)) };
       }
       if (area.id === 'mind') {
-        const r = ratioForKeywords(['meditat', 'mind', 'breath']);
-        return { ...area, score: r !== null ? Math.round(r * 10) : 0 };
+        return { ...area, score: Math.min(10, Math.round(sumMonthRatio('mind', 'mindTotal') * 10)) };
       }
       if (area.id === 'family') {
-        const r = ratioForKeywords(['family']);
-        return { ...area, score: r !== null ? Math.round(r * 10) : 0 };
+        return { ...area, score: Math.min(10, Math.round(sumMonthRatio('family', 'familyTotal') * 10)) };
       }
       if (area.id === 'growth') {
-        const r = state.theList.length > 0 ? listDoneCount / state.theList.length : 0;
-        return { ...area, score: Math.round(r * 10) };
+        return { ...area, score: Math.min(10, Math.round(sumMonthRatio('protocolsDone', 'protocolsTotal') * 10)) };
       }
       return area;
     });
-  }, [state.lifeWheel, state.theList, state.plan, focusGoalPct, realHabitsPct, realHabitsTotal, listDoneCount]);
+  }, [
+    state.lifeWheel,
+    state.theList,
+    state.plan,
+    state.protocolHistory,
+    todayStr,
+    now,
+    validSessions,
+    stats?.dailyGoalSeconds,
+    realHabits,
+    realHabitsTotal,
+  ]);
 
   const remainingFocusMins = Math.max(0, Math.round((dailyGoalHoursNum - todayFocusHoursNum) * 60));
   const remainingFocusLabel =
@@ -866,7 +1009,8 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
   }, [validSessions]);
 
   const persistAndNotify = (nextState: PlannerState) => {
-    const stamped = { ...nextState, planDate: getTodayDateString(), updatedAt: Date.now() };
+    const today = getLocalDateString();
+    const stamped = { ...withTodayHistory(nextState, today), updatedAt: Date.now() };
     skipNextPersistEmitRef.current = true;
     setState(stamped);
     try {
@@ -1693,6 +1837,7 @@ export const NotAnotherPlanner: React.FC<NotAnotherPlannerProps> = ({
               <LifeWheelCard
                 areas={liveLifeWheel}
                 isLight={isLight}
+                monthLabel={dateInfo.month.charAt(0) + dateInfo.month.slice(1).toLowerCase()}
                 onReconfigure={onReconfigureLifeWheel}
                 onCycleScore={(id) => {
                   // Auto-calculated live axes ignore manual override

@@ -186,12 +186,132 @@ export const loadGuardianSyncFromCloud = async (
   }
 };
 
+export interface ProtocolHistoryEntry {
+  protocolsDone: number;
+  protocolsTotal: number;
+  body?: number;
+  mind?: number;
+  family?: number;
+  bodyTotal?: number;
+  mindTotal?: number;
+  familyTotal?: number;
+}
+
+const getLocalCalendarDate = (d: Date = new Date()): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const LIFE_WHEEL_KEYWORDS = {
+  body: ['workout', 'body', 'gym', 'run', 'exercise'],
+  mind: ['meditat', 'mind', 'breath'],
+  family: ['family'],
+};
+
+const countKeywordMatches = (plan: any[], theList: any[], keywords: string[]) => {
+  const matching = [
+    ...theList.filter((t) => keywords.some((k) => String(t?.text || '').toLowerCase().includes(k))),
+    ...plan.filter((p) =>
+      keywords.some(
+        (k) =>
+          String(p?.title || '').toLowerCase().includes(k) ||
+          String(p?.meta || '').toLowerCase().includes(k)
+      )
+    ),
+  ];
+  return {
+    done: matching.filter((m) => Boolean(m?.done)).length,
+    total: matching.length,
+  };
+};
+
+export const buildProtocolHistorySnapshot = (
+  plan: any[] = [],
+  theList: any[] = []
+): ProtocolHistoryEntry => {
+  const safePlan = Array.isArray(plan) ? plan : [];
+  const safeList = Array.isArray(theList) ? theList : [];
+  const body = countKeywordMatches(safePlan, safeList, LIFE_WHEEL_KEYWORDS.body);
+  const mind = countKeywordMatches(safePlan, safeList, LIFE_WHEEL_KEYWORDS.mind);
+  const family = countKeywordMatches(safePlan, safeList, LIFE_WHEEL_KEYWORDS.family);
+  return {
+    protocolsDone: safeList.filter((i) => Boolean(i?.done)).length,
+    protocolsTotal: safeList.length,
+    body: body.done,
+    bodyTotal: body.total,
+    mind: mind.done,
+    mindTotal: mind.total,
+    family: family.done,
+    familyTotal: family.total,
+  };
+};
+
+export const pruneProtocolHistory = (
+  raw: Record<string, ProtocolHistoryEntry> | null | undefined,
+  maxDays = 90
+): Record<string, ProtocolHistoryEntry> => {
+  if (!raw || typeof raw !== 'object') return {};
+  const validKeys = Object.keys(raw)
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && raw[k] && typeof raw[k] === 'object')
+    .sort()
+    .slice(-maxDays);
+  const out: Record<string, ProtocolHistoryEntry> = {};
+  for (const k of validKeys) {
+    out[k] = raw[k];
+  }
+  return out;
+};
+
+const pickBestHistoryEntry = (
+  a?: ProtocolHistoryEntry,
+  b?: ProtocolHistoryEntry
+): ProtocolHistoryEntry | undefined => {
+  if (!a) return b;
+  if (!b) return a;
+  if ((b.protocolsDone || 0) !== (a.protocolsDone || 0)) {
+    return (b.protocolsDone || 0) > (a.protocolsDone || 0) ? b : a;
+  }
+  const scoreA = (a.body || 0) + (a.mind || 0) + (a.family || 0);
+  const scoreB = (b.body || 0) + (b.mind || 0) + (b.family || 0);
+  if (scoreB !== scoreA) return scoreB > scoreA ? b : a;
+  return (b.protocolsTotal || 0) > (a.protocolsTotal || 0) ? b : a;
+};
+
+const mergeProtocolHistoryMaps = (
+  primary: Record<string, ProtocolHistoryEntry> | undefined,
+  secondary: Record<string, ProtocolHistoryEntry> | undefined
+): { merged: Record<string, ProtocolHistoryEntry> | undefined; secondaryAdded: boolean } => {
+  const safePrimary = pruneProtocolHistory(primary);
+  const safeSecondary = pruneProtocolHistory(secondary);
+  const allDates = new Set<string>([...Object.keys(safePrimary), ...Object.keys(safeSecondary)]);
+  if (allDates.size === 0) return { merged: undefined, secondaryAdded: false };
+
+  const combined: Record<string, ProtocolHistoryEntry> = {};
+  let secondaryAdded = false;
+  for (const dateKey of allDates) {
+    const pEntry = safePrimary[dateKey];
+    const sEntry = safeSecondary[dateKey];
+    const chosen = pickBestHistoryEntry(pEntry, sEntry);
+    if (chosen) {
+      combined[dateKey] = chosen;
+      if (chosen === sEntry && JSON.stringify(pEntry) !== JSON.stringify(sEntry)) {
+        secondaryAdded = true;
+      }
+    }
+  }
+  return { merged: pruneProtocolHistory(combined), secondaryAdded };
+};
+
 export interface PlannerCloudState {
   name?: string;
   planDate?: string;
+  protocolsDate?: string;
   plan?: any[];
   planByDate?: Record<string, any[]>;
   theList?: any[];
+  protocolHistory?: Record<string, ProtocolHistoryEntry>;
   lifeWheel?: any[];
   top3?: any[];
   water?: number;
@@ -266,6 +386,13 @@ const hasRealPlannerData = (state: any): boolean => {
   if (!state || typeof state !== 'object') return false;
   if (Array.isArray(state.plan) && state.plan.length > 0) return true;
   if (Array.isArray(state.theList) && state.theList.length > 0) return true;
+  if (
+    state.protocolHistory &&
+    typeof state.protocolHistory === 'object' &&
+    Object.keys(state.protocolHistory).length > 0
+  ) {
+    return true;
+  }
   if (
     state.planByDate &&
     typeof state.planByDate === 'object' &&
@@ -346,13 +473,85 @@ export interface PlannerMergeResult {
   shouldPushStreak: boolean;
 }
 
+const rollPlannerStateToToday = (
+  state: PlannerCloudState,
+  today: string,
+  extraHistory?: Record<string, ProtocolHistoryEntry>
+): { rolled: PlannerCloudState; didRoll: boolean } => {
+  const prevPlanDate = typeof state.planDate === 'string' ? state.planDate : undefined;
+  const prevProtocolsDate = typeof state.protocolsDate === 'string' ? state.protocolsDate : prevPlanDate;
+  const rawPlan = Array.isArray(state.plan) ? state.plan : [];
+  const rawList = Array.isArray(state.theList) ? state.theList : [];
+  const { merged: baseHist } = mergeProtocolHistoryMaps(state.protocolHistory, extraHistory);
+  const nextHistory: Record<string, ProtocolHistoryEntry> = { ...(baseHist || {}) };
+
+  const needsPlanRoll = Boolean(prevPlanDate && prevPlanDate !== today);
+  const needsProtocolsRoll = Boolean(prevProtocolsDate && prevProtocolsDate !== today);
+
+  if (!needsPlanRoll && !needsProtocolsRoll) {
+    return {
+      rolled: {
+        ...state,
+        planDate: today,
+        protocolsDate: today,
+        ...(Object.keys(nextHistory).length > 0 ? { protocolHistory: pruneProtocolHistory(nextHistory) } : {}),
+      },
+      didRoll: false,
+    };
+  }
+
+  if (prevProtocolsDate && prevProtocolsDate !== today && (rawList.length > 0 || rawPlan.length > 0)) {
+    const snap = buildProtocolHistorySnapshot(rawPlan, rawList);
+    nextHistory[prevProtocolsDate] = pickBestHistoryEntry(nextHistory[prevProtocolsDate], snap) || snap;
+  }
+
+  const basePlan = needsPlanRoll
+    ? rawPlan
+        .filter((p: any) => p && (p.isRepeating || String(p.id || '').startsWith('onboard-plan-')))
+        .map((p: any) => ({ ...p, done: false }))
+    : rawPlan;
+  const queuedForToday = Array.isArray(state.planByDate?.[today]) ? state.planByDate![today] : [];
+  const seenKeys = new Set(
+    basePlan.map((p: any) => `${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`)
+  );
+  const mergedPlan = [
+    ...basePlan,
+    ...queuedForToday.filter(
+      (p: any) => p && !seenKeys.has(`${String(p?.title || '').toLowerCase()}|${String(p?.time || '').toLowerCase()}`)
+    ),
+  ];
+  const rolledList = needsProtocolsRoll
+    ? rawList.map((item: any) => ({ ...item, done: false }))
+    : rawList;
+
+  if (mergedPlan.length > 0 || rolledList.length > 0) {
+    const todaySnap = buildProtocolHistorySnapshot(mergedPlan, rolledList);
+    nextHistory[today] = todaySnap;
+  }
+
+  return {
+    rolled: {
+      ...state,
+      planDate: today,
+      protocolsDate: today,
+      plan: mergedPlan,
+      theList: rolledList,
+      ...(needsPlanRoll ? { water: 0, sleepHours: 0, moveMins: 0, readingPages: 0 } : {}),
+      ...(Object.keys(nextHistory).length > 0 ? { protocolHistory: pruneProtocolHistory(nextHistory) } : {}),
+    },
+    didRoll: true,
+  };
+};
+
 /** Non-destructively merges local and cloud Planner state and streak dots. */
 export const mergePlannerSyncData = (
   localState: Partial<PlannerCloudState> | null | undefined,
   cloudState: Partial<PlannerCloudState> | null | undefined,
   localStreak: Record<string, boolean> | null | undefined,
-  cloudStreak: Record<string, boolean> | null | undefined
+  cloudStreak: Record<string, boolean> | null | undefined,
+  todayOverride?: string
 ): PlannerMergeResult => {
+  const today = todayOverride || getLocalCalendarDate();
   // Union streak dots so earned days are never lost
   const safeLocalStreak = localStreak && typeof localStreak === 'object' ? localStreak : {};
   const safeCloudStreak = cloudStreak && typeof cloudStreak === 'object' ? cloudStreak : {};
@@ -386,10 +585,14 @@ export const mergePlannerSyncData = (
 
   if (localHasData && !cloudHasData) {
     const updatedAt = Number(localState?.updatedAt) || Date.now();
+    const { rolled, didRoll } = rollPlannerStateToToday(
+      { ...(localState as PlannerCloudState), updatedAt },
+      today
+    );
     return {
-      mergedState: { ...(localState as PlannerCloudState), updatedAt },
+      mergedState: rolled,
       mergedStreakDays,
-      shouldHydrateState: false,
+      shouldHydrateState: didRoll,
       shouldHydrateStreak,
       shouldPushState: true,
       shouldPushStreak,
@@ -398,40 +601,75 @@ export const mergePlannerSyncData = (
 
   if (!localHasData && cloudHasData) {
     const updatedAt = Number(cloudState?.updatedAt) || Date.now();
+    const { rolled, didRoll } = rollPlannerStateToToday(
+      { ...(cloudState as PlannerCloudState), updatedAt },
+      today
+    );
     return {
-      mergedState: { ...(cloudState as PlannerCloudState), updatedAt },
+      mergedState: rolled,
       mergedStreakDays,
       shouldHydrateState: true,
       shouldHydrateStreak,
-      shouldPushState: false,
+      shouldPushState: didRoll,
       shouldPushStreak,
     };
   }
 
-  // Both sides have real data — pick newer by updatedAt and union planByDate keys
+  // Both sides have real data — never let a stale yesterday device overwrite today's fresh reset
   const localTs = Number(localState?.updatedAt) || 0;
   const cloudTs = Number(cloudState?.updatedAt) || 0;
-  const localIsNewer = localTs > cloudTs;
+  const localDay = String(localState?.protocolsDate || localState?.planDate || '');
+  const cloudDay = String(cloudState?.protocolsDate || cloudState?.planDate || '');
+  const localIsToday = localDay === today;
+  const cloudIsToday = cloudDay === today;
 
-  const primary = (localIsNewer ? localState : cloudState) as PlannerCloudState;
-  const secondary = (localIsNewer ? cloudState : localState) as PlannerCloudState;
+  let primaryIsLocal: boolean;
+  if (localIsToday && !cloudIsToday) {
+    primaryIsLocal = true;
+  } else if (cloudIsToday && !localIsToday) {
+    primaryIsLocal = false;
+  } else {
+    primaryIsLocal = localTs > cloudTs;
+  }
+
+  const primary = (primaryIsLocal ? localState : cloudState) as PlannerCloudState;
+  const secondary = (primaryIsLocal ? cloudState : localState) as PlannerCloudState;
+
+  // Archive any stale secondary day snapshot into protocolHistory so yesterday's progress isn't lost
+  const secondaryDay = String(secondary.protocolsDate || secondary.planDate || '');
+  const secondaryExtraHistory: Record<string, ProtocolHistoryEntry> = {};
+  if (
+    secondaryDay &&
+    secondaryDay !== today &&
+    ((Array.isArray(secondary.theList) && secondary.theList.length > 0) ||
+      (Array.isArray(secondary.plan) && secondary.plan.length > 0))
+  ) {
+    secondaryExtraHistory[secondaryDay] = buildProtocolHistorySnapshot(secondary.plan, secondary.theList);
+  }
+
   const { merged: mergedPlanByDate, secondaryAdded } = mergePlanByDateMaps(
     primary.planByDate,
     secondary.planByDate
   );
+  const { merged: mergedHistory, secondaryAdded: historyAddedFromSecondary } = mergeProtocolHistoryMaps(
+    primary.protocolHistory,
+    { ...(secondary.protocolHistory || {}), ...secondaryExtraHistory }
+  );
 
-  const mergedState: PlannerCloudState = {
+  const combinedBase: PlannerCloudState = {
     ...primary,
     ...(mergedPlanByDate ? { planByDate: mergedPlanByDate } : {}),
+    ...(mergedHistory ? { protocolHistory: mergedHistory } : {}),
     updatedAt: Math.max(localTs, cloudTs) || Date.now(),
   };
+  const { rolled: mergedState, didRoll } = rollPlannerStateToToday(combinedBase, today);
 
   return {
     mergedState,
     mergedStreakDays,
-    shouldHydrateState: !localIsNewer || secondaryAdded,
+    shouldHydrateState: !primaryIsLocal || didRoll || secondaryAdded || historyAddedFromSecondary,
     shouldHydrateStreak,
-    shouldPushState: localIsNewer || secondaryAdded,
+    shouldPushState: primaryIsLocal || didRoll || secondaryAdded || historyAddedFromSecondary,
     shouldPushStreak,
   };
 };
